@@ -4,5 +4,6 @@ pub mod columns;
 pub mod config;
 pub mod git;
 pub mod layout;
+pub mod sources;
 pub mod stdin;
 pub mod transcript;
