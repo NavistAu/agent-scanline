@@ -1,0 +1,133 @@
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::Path;
+
+/// Parsed summary of a Claude Code transcript.
+#[derive(Debug, Default, Clone)]
+pub struct TranscriptInfo {
+    /// The name of the most-recently active (not yet completed) tool, if any.
+    pub active_tool: Option<String>,
+    /// Number of agent subprocesses that have launched but not yet completed.
+    pub running_agents: usize,
+    /// Session name derived from a custom-title event or the slug field.
+    pub session_name: Option<String>,
+}
+
+/// Internal representation of a single JSONL line in a Claude Code transcript.
+#[derive(Debug, Deserialize)]
+struct TranscriptLine {
+    #[serde(rename = "type")]
+    line_type: Option<String>,
+    name: Option<String>,
+    id: Option<String>,
+    agent_id: Option<String>,
+    status: Option<String>,
+    title: Option<String>,
+    slug: Option<String>,
+}
+
+/// Parse a slice of raw JSON lines and return a `TranscriptInfo` summary.
+///
+/// Rules:
+/// - `tool_use` with `status == "started"` → add `id → name` to active tools map
+/// - `tool_result` → remove matching `id` from active tools map
+/// - `agent_launch` → add `agent_id` to running-agents set
+/// - `agent_complete` → remove `agent_id` from running-agents set
+/// - `custom-title` → set `session_name` from the `title` field
+/// - Fallback: any line with a `slug` field sets `session_name` if not yet set
+/// - Malformed JSON lines are silently skipped
+pub fn parse_transcript_lines(lines: &[String]) -> TranscriptInfo {
+    let mut active_tools: HashMap<String, String> = HashMap::new();
+    let mut running_agent_ids: HashSet<String> = HashSet::new();
+    let mut session_name: Option<String> = None;
+
+    for raw in lines {
+        let line: TranscriptLine = match serde_json::from_str(raw) {
+            Ok(l) => l,
+            Err(_) => continue,
+        };
+
+        match line.line_type.as_deref() {
+            Some("tool_use") => {
+                if line.status.as_deref() == Some("started") {
+                    if let (Some(id), Some(name)) = (line.id.clone(), line.name.clone()) {
+                        active_tools.insert(id, name);
+                    }
+                }
+            }
+            Some("tool_result") => {
+                if let Some(id) = &line.id {
+                    active_tools.remove(id);
+                }
+            }
+            Some("agent_launch") => {
+                if let Some(agent_id) = line.agent_id.clone() {
+                    running_agent_ids.insert(agent_id);
+                }
+            }
+            Some("agent_complete") => {
+                if let Some(agent_id) = &line.agent_id {
+                    running_agent_ids.remove(agent_id);
+                }
+            }
+            Some("custom-title") => {
+                if let Some(title) = line.title.clone() {
+                    session_name = Some(title);
+                }
+            }
+            _ => {}
+        }
+
+        // Fallback slug → session_name (only if not already set by a custom-title)
+        if session_name.is_none() {
+            if let Some(slug) = line.slug.clone() {
+                session_name = Some(slug);
+            }
+        }
+    }
+
+    let active_tool = active_tools.into_values().next();
+
+    TranscriptInfo {
+        active_tool,
+        running_agents: running_agent_ids.len(),
+        session_name,
+    }
+}
+
+/// Open the transcript file at `path`, seek to `start_offset`, read remaining
+/// lines, parse them, and return the resulting `TranscriptInfo` together with
+/// the new byte offset (end of file).
+pub fn read_transcript(path: &Path, start_offset: u64) -> (TranscriptInfo, u64) {
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return (TranscriptInfo::default(), start_offset),
+    };
+
+    let mut reader = BufReader::new(file);
+
+    if reader.seek(SeekFrom::Start(start_offset)).is_err() {
+        return (TranscriptInfo::default(), start_offset);
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut buf = String::new();
+
+    loop {
+        buf.clear();
+        match reader.read_line(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => lines.push(buf.trim_end_matches('\n').to_string()),
+            Err(_) => break,
+        }
+    }
+
+    let new_offset = reader
+        .seek(SeekFrom::Current(0))
+        .unwrap_or(start_offset);
+
+    let info = parse_transcript_lines(&lines);
+    (info, new_offset)
+}
