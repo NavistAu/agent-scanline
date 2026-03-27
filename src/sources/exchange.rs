@@ -1,6 +1,6 @@
-use crate::cache::{now_secs, write_cache_atomic, CacheEntry};
-use crate::config::AppConfig;
 use super::cache_path;
+use crate::cache::{CacheEntry, now_secs, write_cache_atomic};
+use crate::config::AppConfig;
 
 pub fn refresh_exchange(config: &AppConfig) {
     let Some(path) = cache_path("exchange.json") else {

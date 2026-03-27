@@ -1,5 +1,5 @@
 use claude_statusline::color::{
-    fg_rgb, reset, session_color, strip_ansi, threshold_color, visible_width, Rgb,
+    Rgb, fg_rgb, reset, session_color, strip_ansi, threshold_color, visible_width,
 };
 
 #[test]

@@ -6,9 +6,7 @@ fn lines(raw: &[&str]) -> Vec<String> {
 
 #[test]
 fn extract_active_tool() {
-    let input = lines(&[
-        r#"{"type":"tool_use","id":"t1","name":"Bash","status":"started"}"#,
-    ]);
+    let input = lines(&[r#"{"type":"tool_use","id":"t1","name":"Bash","status":"started"}"#]);
     let info = parse_transcript_lines(&input);
     assert_eq!(info.active_tool.as_deref(), Some("Bash"));
 }
@@ -20,7 +18,10 @@ fn tool_completed_clears_active() {
         r#"{"type":"tool_result","id":"t1"}"#,
     ]);
     let info = parse_transcript_lines(&input);
-    assert!(info.active_tool.is_none(), "active_tool should be None after tool_result");
+    assert!(
+        info.active_tool.is_none(),
+        "active_tool should be None after tool_result"
+    );
 }
 
 #[test]
@@ -46,9 +47,7 @@ fn agent_complete_decrements_count() {
 
 #[test]
 fn extract_session_name() {
-    let input = lines(&[
-        r#"{"type":"custom-title","title":"My Session"}"#,
-    ]);
+    let input = lines(&[r#"{"type":"custom-title","title":"My Session"}"#]);
     let info = parse_transcript_lines(&input);
     assert_eq!(info.session_name.as_deref(), Some("My Session"));
 }

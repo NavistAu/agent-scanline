@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::color::{dim, fg_rgb, reset, Rgb};
+use crate::color::{Rgb, dim, fg_rgb, reset};
 use crate::git::GitInfo;
 
 // Colors
@@ -31,7 +31,10 @@ pub fn shorten_path(path: &str, home: &str) -> String {
     let (root, tail) = if replaced.starts_with('/') {
         ("/", replaced.trim_start_matches('/'))
     } else if replaced.starts_with('~') {
-        ("~", replaced.trim_start_matches('~').trim_start_matches('/'))
+        (
+            "~",
+            replaced.trim_start_matches('~').trim_start_matches('/'),
+        )
     } else {
         ("", replaced.as_str())
     };
@@ -70,18 +73,8 @@ pub fn render_workspace_top(
 
     // Lines added / removed
     if lines_added > 0 || lines_removed > 0 {
-        parts.push(format!(
-            "{}+{}{}",
-            fg_rgb(GREEN),
-            lines_added,
-            reset()
-        ));
-        parts.push(format!(
-            "{}-{}{}",
-            fg_rgb(RED),
-            lines_removed,
-            reset()
-        ));
+        parts.push(format!("{}+{}{}", fg_rgb(GREEN), lines_added, reset()));
+        parts.push(format!("{}-{}{}", fg_rgb(RED), lines_removed, reset()));
     }
 
     // Dirty indicator
@@ -127,12 +120,7 @@ pub fn render_workspace_bottom(
     // Branch info
     if let Some(branch) = &git.branch {
         // U+E0A0 is the powerline branch symbol
-        parts.push(format!(
-            "{}\u{e0a0} {}{}",
-            fg_rgb(PURPLE),
-            branch,
-            reset()
-        ));
+        parts.push(format!("{}\u{e0a0} {}{}", fg_rgb(PURPLE), branch, reset()));
 
         // Ahead/behind
         if git.ahead > 0 {
@@ -145,7 +133,7 @@ pub fn render_workspace_bottom(
 
     // Worktree indicator
     if worktree_branch.is_some() {
-        parts.push(format!("\u{2325}wt"));
+        parts.push("\u{2325}wt".to_string());
     }
 
     parts.join(" ")

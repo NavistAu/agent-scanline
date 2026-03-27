@@ -1,6 +1,6 @@
-use terminal_size::{terminal_size, terminal_size_of, Width};
+use terminal_size::{Width, terminal_size, terminal_size_of};
 
-use crate::color::{fg_rgb, reset, strip_ansi, visible_width, Rgb};
+use crate::color::{Rgb, fg_rgb, reset, strip_ansi, visible_width};
 
 // ─── Column sizing types ──────────────────────────────────────────────────────
 
@@ -97,9 +97,9 @@ pub fn compute_layout(cols: &[ColumnDef], total_width: usize, min_padding: usize
         }
 
         // Find the last Droppable column in the active set.
-        let drop_pos = active.iter().rposition(|&i| {
-            matches!(cols[i].sizing, ColumnSizing::Droppable(_))
-        });
+        let drop_pos = active
+            .iter()
+            .rposition(|&i| matches!(cols[i].sizing, ColumnSizing::Droppable(_)));
 
         match drop_pos {
             Some(pos) => {
@@ -157,7 +157,11 @@ fn try_fit(
 
     // Distribute surplus space equally among Flex columns.
     let surplus = inner_width - needed;
-    let flex_bonus = if flex_count > 0 { surplus / flex_count } else { 0 };
+    let flex_bonus = if flex_count > 0 {
+        surplus / flex_count
+    } else {
+        0
+    };
 
     // Build the final widths vector (dropped columns have width 0).
     let mut widths = vec![0usize; cols.len()];

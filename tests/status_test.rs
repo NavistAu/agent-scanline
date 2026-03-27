@@ -1,6 +1,6 @@
 use claude_statusline::color::strip_ansi;
 use claude_statusline::columns::status::{
-    build_hourly_buckets, extract_components, render_sparkline, render_status_dots,
+    build_hourly_buckets, render_sparkline, render_status_dots,
     severity_to_block,
 };
 
@@ -77,7 +77,12 @@ fn status_dots_all_operational() {
     let dots: Vec<&str> = plain.split(' ').collect();
     assert_eq!(dots.len(), 3, "expected 3 dot tokens, got: {:?}", dots);
     for dot in &dots {
-        assert_eq!(dot.trim(), "●", "each token should be a dot, got: {:?}", dot);
+        assert_eq!(
+            dot.trim(),
+            "●",
+            "each token should be a dot, got: {:?}",
+            dot
+        );
     }
 }
 

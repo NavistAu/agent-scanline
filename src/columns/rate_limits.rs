@@ -34,11 +34,7 @@ pub fn render_dual_bar(
     let center_len = center.chars().count() + 2; // +2 for surrounding │
 
     // Available width for fill blocks
-    let fill_width = if total_width > center_len {
-        total_width - center_len
-    } else {
-        0
-    };
+    let fill_width = total_width.saturating_sub(center_len);
 
     let filled = ((usage_pct / 100.0) * fill_width as f64).round() as usize;
     let filled = filled.min(fill_width);
@@ -64,12 +60,7 @@ pub fn render_dual_bar(
 
 /// Renders a credit bar showing spending against a limit.
 /// Format: `████│$18│░░░░░ $48 AUD`
-pub fn render_credit_bar(
-    spent: f64,
-    limit: f64,
-    currency: &str,
-    total_width: usize,
-) -> String {
+pub fn render_credit_bar(spent: f64, limit: f64, currency: &str, total_width: usize) -> String {
     let usage_pct = if limit > 0.0 {
         (spent / limit * 100.0).min(100.0)
     } else {

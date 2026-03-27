@@ -1,4 +1,4 @@
-use crate::color::{bold, reset, fg_rgb, Rgb};
+use crate::color::{Rgb, bold, fg_rgb, reset};
 
 /// Returns (top_line, bottom_line) for the vim mode column.
 pub fn render_vim_mode(mode: Option<&str>, is_overage: bool) -> (String, String) {
@@ -7,7 +7,12 @@ pub fn render_vim_mode(mode: Option<&str>, is_overage: bool) -> (String, String)
         None => String::new(),
     };
     let bot = if is_overage {
-        format!("{}{}OVERAGE{}", bold(), fg_rgb(Rgb(0xf4, 0x47, 0x47)), reset())
+        format!(
+            "{}{}OVERAGE{}",
+            bold(),
+            fg_rgb(Rgb(0xf4, 0x47, 0x47)),
+            reset()
+        )
     } else {
         String::new()
     };

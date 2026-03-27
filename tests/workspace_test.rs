@@ -42,7 +42,10 @@ fn workspace_top_lines_and_tools() {
     // Tool name
     assert!(stripped.contains("bash"), "expected 'bash' in: {stripped}");
     // Agent count
-    assert!(stripped.contains('3'), "expected agent count in: {stripped}");
+    assert!(
+        stripped.contains('3'),
+        "expected agent count in: {stripped}"
+    );
     assert!(stripped.contains('\u{23f3}'), "expected ⏳ in: {stripped}");
 }
 
@@ -80,11 +83,11 @@ fn workspace_bottom_with_git() {
     // Branch present
     assert!(stripped.contains("main"), "expected branch in: {stripped}");
     // Ahead indicator (+3↑)
-    assert!(stripped.contains("+3"), "expected ahead count in: {stripped}");
     assert!(
-        stripped.contains('\u{2191}'),
-        "expected ↑ in: {stripped}"
+        stripped.contains("+3"),
+        "expected ahead count in: {stripped}"
     );
+    assert!(stripped.contains('\u{2191}'), "expected ↑ in: {stripped}");
 }
 
 #[test]

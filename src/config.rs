@@ -1,23 +1,14 @@
 use serde::Deserialize;
 use std::path::PathBuf;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct AppConfig {
+    #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
     pub currency: CurrencyConfig,
     #[serde(default)]
     pub credits: CreditsConfig,
-}
-
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            auth: AuthConfig::default(),
-            currency: CurrencyConfig::default(),
-            credits: CreditsConfig::default(),
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, Default)]

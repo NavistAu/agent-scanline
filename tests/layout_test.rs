@@ -1,7 +1,5 @@
 use claude_statusline::color::Rgb;
-use claude_statusline::layout::{
-    compute_layout, render_bordered_frame, ColumnDef, ColumnSizing,
-};
+use claude_statusline::layout::{ColumnDef, ColumnSizing, compute_layout, render_bordered_frame};
 
 /// Helper to build a ColumnDef quickly.
 fn fixed(w: usize) -> ColumnDef {
@@ -49,7 +47,10 @@ fn flex_column_takes_remaining() {
     assert!(result.dropped.is_empty());
     assert_eq!(result.widths[0], 5, "fixed column must be exactly 5");
     // Flex column should receive the remaining inner width minus padding.
-    assert_eq!(result.widths[1], 12, "flex column should fill remaining space");
+    assert_eq!(
+        result.widths[1], 12,
+        "flex column should fill remaining space"
+    );
 }
 
 // ─── Test 3: Droppable column is dropped when width is insufficient ───────────
@@ -61,7 +62,10 @@ fn columns_drop_when_too_narrow() {
     let cols = vec![fixed(10), droppable(15)];
     let result = compute_layout(&cols, 20, 1);
 
-    assert!(result.dropped.contains(&1), "droppable column should be dropped");
+    assert!(
+        result.dropped.contains(&1),
+        "droppable column should be dropped"
+    );
     assert_eq!(result.widths[1], 0, "dropped column must have width 0");
     assert_eq!(result.widths[0], 10, "fixed column must still be 10");
 }

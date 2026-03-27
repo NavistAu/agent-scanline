@@ -1,8 +1,8 @@
 use claude_statusline::color::{strip_ansi, visible_width};
-use claude_statusline::columns::vim_mode::render_vim_mode;
 use claude_statusline::columns::context::{
     autocompact_adjusted_usage, format_model_name, render_context_bar, render_model_line,
 };
+use claude_statusline::columns::vim_mode::render_vim_mode;
 
 // ── vim_mode tests ────────────────────────────────────────────────────────────
 
@@ -86,11 +86,7 @@ fn model_line_with_flags() {
 fn autocompact_low_raw_usage() {
     // remaining=97 → raw_used=3 which is below the 5% ramp start → scale=0 → adjusted=0
     let adjusted = autocompact_adjusted_usage(97.0);
-    assert!(
-        adjusted < 5.0,
-        "expected adjusted < 5, got {}",
-        adjusted
-    );
+    assert!(adjusted < 5.0, "expected adjusted < 5, got {}", adjusted);
 }
 
 #[test]
@@ -98,9 +94,5 @@ fn autocompact_high_raw_usage() {
     // remaining=30 → raw_used=70 → well above 50% ramp end → scale=1
     // adjusted = 70 / 83.5 * 100 ≈ 83.8 → rounded to 84
     let adjusted = autocompact_adjusted_usage(30.0);
-    assert!(
-        adjusted > 75.0,
-        "expected adjusted > 75, got {}",
-        adjusted
-    );
+    assert!(adjusted > 75.0, "expected adjusted > 75, got {}", adjusted);
 }

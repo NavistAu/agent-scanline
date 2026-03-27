@@ -1,5 +1,5 @@
-use crate::cache::{write_cache_atomic, CacheEntry, now_secs};
 use super::cache_path;
+use crate::cache::{CacheEntry, now_secs, write_cache_atomic};
 
 pub fn refresh_status() {
     let Some(path) = cache_path("status.json") else {

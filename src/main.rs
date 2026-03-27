@@ -6,19 +6,22 @@ use claude_statusline::{
     cache::{self, read_or_refresh},
     color::session_color,
     columns::{
-        context::{autocompact_adjusted_usage, format_model_name, render_context_bar, render_model_line},
+        context::{
+            autocompact_adjusted_usage, format_model_name, render_context_bar, render_model_line,
+        },
         messages::render_messages,
         rate_limits::{render_credit_bar, render_dual_bar},
         status::{build_hourly_buckets, extract_components, render_sparkline, render_status_dots},
         vim_mode::render_vim_mode,
         workspace::{render_workspace_bottom, render_workspace_top, shorten_path},
     },
-    config,
-    git,
-    layout::{compute_layout, fit_to_width, render_bordered_frame, terminal_width, ColumnDef, ColumnSizing},
+    config, git,
+    layout::{
+        ColumnDef, ColumnSizing, compute_layout, fit_to_width, render_bordered_frame,
+        terminal_width,
+    },
     sources::cache_path,
-    stdin,
-    transcript,
+    stdin, transcript,
 };
 
 fn main() {
@@ -184,7 +187,13 @@ fn main() {
     let credit_spent_aud = cost_usd * aud_rate;
 
     // ── Status / incidents data ───────────────────────────────────────────────
-    let sparkline_hours: usize = if width >= 140 { 24 } else if width >= 100 { 12 } else { 6 };
+    let sparkline_hours: usize = if width >= 140 {
+        24
+    } else if width >= 100 {
+        12
+    } else {
+        6
+    };
 
     let empty_incidents = serde_json::Value::Array(vec![]);
     let incidents_arr = incidents_data
@@ -200,17 +209,8 @@ fn main() {
     // ── Time remaining calculations ───────────────────────────────────────────
     let now_secs = cache::now_secs();
 
-    let five_hour_remaining_secs = if five_hour_resets_at > now_secs {
-        five_hour_resets_at - now_secs
-    } else {
-        0
-    };
-
-    let seven_day_remaining_secs = if seven_day_resets_at > now_secs {
-        seven_day_resets_at - now_secs
-    } else {
-        0
-    };
+    let five_hour_remaining_secs = five_hour_resets_at.saturating_sub(now_secs);
+    let seven_day_remaining_secs = seven_day_resets_at.saturating_sub(now_secs);
 
     // ── Session border color ──────────────────────────────────────────────────
     let border_color = session_color(&data.session_id);
@@ -223,12 +223,30 @@ fn main() {
     // C5: messages (Droppable 20)
     // C6: status sparkline + dots (Droppable 16)
     let cols = vec![
-        ColumnDef { sizing: ColumnSizing::Fixed(8),       min: 8  },
-        ColumnDef { sizing: ColumnSizing::Fixed(22),      min: 22 },
-        ColumnDef { sizing: ColumnSizing::Flex,           min: 20 },
-        ColumnDef { sizing: ColumnSizing::Fixed(26),      min: 26 },
-        ColumnDef { sizing: ColumnSizing::Droppable(20),  min: 20 },
-        ColumnDef { sizing: ColumnSizing::Droppable(16),  min: 16 },
+        ColumnDef {
+            sizing: ColumnSizing::Fixed(8),
+            min: 8,
+        },
+        ColumnDef {
+            sizing: ColumnSizing::Fixed(22),
+            min: 22,
+        },
+        ColumnDef {
+            sizing: ColumnSizing::Flex,
+            min: 20,
+        },
+        ColumnDef {
+            sizing: ColumnSizing::Fixed(26),
+            min: 26,
+        },
+        ColumnDef {
+            sizing: ColumnSizing::Droppable(20),
+            min: 20,
+        },
+        ColumnDef {
+            sizing: ColumnSizing::Droppable(16),
+            min: 16,
+        },
     ];
 
     let layout = compute_layout(&cols, width, 1);
@@ -321,11 +339,7 @@ fn main() {
 /// Compose a single display line from column (index, content, width) tuples.
 /// Dropped columns (width == 0 or index in dropped) are skipped.
 /// Columns are joined with `padding` spaces between each non-dropped pair.
-fn compose_line(
-    cols: &[(usize, &str, usize)],
-    dropped: &[usize],
-    padding: usize,
-) -> String {
+fn compose_line(cols: &[(usize, &str, usize)], dropped: &[usize], padding: usize) -> String {
     let pad = " ".repeat(padding);
     let mut parts: Vec<String> = Vec::new();
 

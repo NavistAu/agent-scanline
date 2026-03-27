@@ -1,6 +1,6 @@
-use crate::cache::{is_stale, now_secs, read_cache, write_cache_atomic, CacheEntry};
-use crate::config::AppConfig;
 use super::cache_path;
+use crate::cache::{CacheEntry, is_stale, now_secs, read_cache, write_cache_atomic};
+use crate::config::AppConfig;
 
 /// Resolves the admin API key to use for Anthropic requests.
 /// Checks auth cache first; if fresh, returns the cached key.

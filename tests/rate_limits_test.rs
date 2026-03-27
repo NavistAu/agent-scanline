@@ -10,7 +10,10 @@ fn dual_bar_normal() {
     let stripped = strip_ansi(&result);
     assert!(stripped.contains("5H"), "expected '5H' in: {stripped}");
     assert!(stripped.contains("38%"), "expected '38%' in: {stripped}");
-    assert!(stripped.contains("2h14m"), "expected '2h14m' in: {stripped}");
+    assert!(
+        stripped.contains("2h14m"),
+        "expected '2h14m' in: {stripped}"
+    );
 }
 
 #[test]

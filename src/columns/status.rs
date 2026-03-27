@@ -1,4 +1,4 @@
-use crate::color::{dim, fg_rgb, reset, Rgb};
+use crate::color::{Rgb, dim, fg_rgb, reset};
 
 /// Map a severity string to a block character for the sparkline.
 pub fn severity_to_block(severity: &str) -> char {
@@ -13,9 +13,9 @@ pub fn severity_to_block(severity: &str) -> char {
 /// Map a severity string to a display color.
 fn severity_color(severity: &str) -> Rgb {
     match severity {
-        "none" => Rgb(0x4e, 0xc9, 0xb0),    // green — all clear
-        "minor" => Rgb(0xe5, 0xc0, 0x7b),   // yellow
-        "major" => Rgb(0xd1, 0x9a, 0x66),   // orange
+        "none" => Rgb(0x4e, 0xc9, 0xb0),     // green — all clear
+        "minor" => Rgb(0xe5, 0xc0, 0x7b),    // yellow
+        "major" => Rgb(0xd1, 0x9a, 0x66),    // orange
         "critical" => Rgb(0xf4, 0x47, 0x47), // red
         _ => Rgb(0x4e, 0xc9, 0xb0),          // default green
     }
@@ -24,11 +24,11 @@ fn severity_color(severity: &str) -> Rgb {
 /// Map a component status string to a display color.
 fn component_status_color(status: &str) -> Rgb {
     match status {
-        "operational" => Rgb(0x4e, 0xc9, 0xb0),       // green
+        "operational" => Rgb(0x4e, 0xc9, 0xb0),          // green
         "degraded_performance" => Rgb(0xe5, 0xc0, 0x7b), // yellow
-        "partial_outage" => Rgb(0xd1, 0x9a, 0x66),    // orange
-        "major_outage" => Rgb(0xf4, 0x47, 0x47),       // red
-        _ => Rgb(0x4e, 0xc9, 0xb0),                    // default green
+        "partial_outage" => Rgb(0xd1, 0x9a, 0x66),       // orange
+        "major_outage" => Rgb(0xf4, 0x47, 0x47),         // red
+        _ => Rgb(0x4e, 0xc9, 0xb0),                      // default green
     }
 }
 
@@ -98,11 +98,11 @@ fn parse_iso_to_unix_secs(ts: &str) -> Option<i64> {
     let months = [31i64, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
 
-    let mut days = (year - 1970) * 365 + (year - 1969) / 4 - (year - 1901) / 100
-        + (year - 1601) / 400;
+    let mut days =
+        (year - 1970) * 365 + (year - 1969) / 4 - (year - 1901) / 100 + (year - 1601) / 400;
 
-    for m in 0..(month - 1) as usize {
-        days += months[m];
+    for (m, &month_days) in months.iter().enumerate().take((month - 1) as usize) {
+        days += month_days;
         if m == 1 && is_leap {
             days += 1;
         }
@@ -176,9 +176,13 @@ pub fn build_hourly_buckets(incidents: &[serde_json::Value], hours: usize) -> Ve
         let start_bucket = ((start - window_start) / 3600) as usize;
         let end_bucket = ((end - window_start) / 3600) as usize;
 
-        for b in start_bucket..=end_bucket.min(hours - 1) {
-            if severity_rank(impact) > severity_rank(&buckets[b]) {
-                buckets[b] = impact.to_string();
+        for bucket in buckets
+            .iter_mut()
+            .take(end_bucket.min(hours - 1) + 1)
+            .skip(start_bucket)
+        {
+            if severity_rank(impact) > severity_rank(bucket) {
+                *bucket = impact.to_string();
             }
         }
     }

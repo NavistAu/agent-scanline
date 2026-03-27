@@ -1,7 +1,7 @@
-pub mod status_api;
 pub mod anthropic;
 pub mod exchange;
 pub mod op;
+pub mod status_api;
 
 use crate::cache;
 use crate::config::AppConfig;

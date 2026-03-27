@@ -1,4 +1,4 @@
-use crate::color::{fg_rgb, reset, Rgb};
+use crate::color::{Rgb, fg_rgb, reset};
 
 /// Render update/notification messages.
 /// Returns (top_line, bottom_line).

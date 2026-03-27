@@ -37,8 +37,8 @@ pub fn read_cache(path: &Path) -> Option<CacheEntry> {
 /// Writes a cache entry atomically by writing to a .tmp file then renaming.
 pub fn write_cache_atomic(path: &Path, entry: &CacheEntry) -> io::Result<()> {
     let tmp_path = path.with_extension("tmp");
-    let serialized = serde_json::to_string(entry)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let serialized =
+        serde_json::to_string(entry).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;

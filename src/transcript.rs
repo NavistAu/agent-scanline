@@ -124,9 +124,7 @@ pub fn read_transcript(path: &Path, start_offset: u64) -> (TranscriptInfo, u64) 
         }
     }
 
-    let new_offset = reader
-        .seek(SeekFrom::Current(0))
-        .unwrap_or(start_offset);
+    let new_offset = reader.stream_position().unwrap_or(start_offset);
 
     let info = parse_transcript_lines(&lines);
     (info, new_offset)

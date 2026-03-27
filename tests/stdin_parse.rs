@@ -45,8 +45,14 @@ fn parse_full_stdin() {
     }"#;
     let data: StdinData = serde_json::from_str(json).unwrap();
     assert_eq!(data.vim.as_ref().unwrap().mode, "INSERT");
-    assert_eq!(data.context_window.as_ref().unwrap().context_window_size, 1_000_000);
-    assert_eq!(data.rate_limits.as_ref().unwrap().five_hour.used_percentage, 38.0);
+    assert_eq!(
+        data.context_window.as_ref().unwrap().context_window_size,
+        1_000_000
+    );
+    assert_eq!(
+        data.rate_limits.as_ref().unwrap().five_hour.used_percentage,
+        38.0
+    );
     assert_eq!(data.cost.as_ref().unwrap().total_lines_added, 87);
     assert_eq!(data.agent.as_ref().unwrap().name, "test-agent");
 }
