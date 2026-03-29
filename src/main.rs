@@ -1,25 +1,21 @@
 use std::io::Read;
 use std::path::Path;
 
-use claude_statusline::{
+use claude_scanline::{
     bridge,
     cache::{self, read_or_refresh},
-    color::session_color,
+    color::{Rgb, fg_rgb, reset, session_color},
     columns::{
         context::{
             autocompact_adjusted_usage, format_model_name, render_context_bar, render_model_line,
         },
-        messages::render_messages,
-        rate_limits::{render_credit_bar, render_dual_bar},
-        status::{build_hourly_buckets, extract_components, render_sparkline, render_status_dots},
-        vim_mode::render_vim_mode,
+        git_col::{render_git_bottom, render_git_top},
+        rate_limits::{OverageAmount, render_dual_bar, render_overage_bar},
+        status::{build_hourly_buckets, extract_components, render_sparkline, render_status_sections},
         workspace::{render_workspace_bottom, render_workspace_top, shorten_path},
     },
     config, git,
-    layout::{
-        ColumnDef, ColumnSizing, compute_layout, fit_to_width, render_bordered_frame,
-        terminal_width,
-    },
+    layout::{ColumnDef, ColumnSizing, compute_layout, fit_to_width, terminal_width},
     sources::cache_path,
     stdin, transcript,
 };
@@ -31,7 +27,7 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("refresh") {
         let source = args.get(2).map(String::as_str).unwrap_or("");
         let config = config::load_config();
-        claude_statusline::sources::run_refresh(source, &config);
+        claude_scanline::sources::run_refresh(source, &config);
         return;
     }
 
@@ -47,7 +43,13 @@ fn main() {
 
     // Load config and get terminal width
     let config = config::load_config();
-    let width = terminal_width();
+    claude_scanline::debug::init(config.debug);
+    // Claude Code shares the statusline row with a notifications area on the
+    // right (active tool, rate limit warnings, etc.). The statusline is
+    // indented by 2 spaces on the left, and notifications take ~20 chars on
+    // the right. We must leave room for both to prevent wrapping.
+    // See: https://github.com/anthropics/claude-code/issues/22115
+    let width = terminal_width().saturating_sub(24);
 
     // ── Context window data ───────────────────────────────────────────────────
     let (remaining_pct, used_pct, ctx_size) = if let Some(ref cw) = data.context_window {
@@ -63,15 +65,13 @@ fn main() {
     // Write context bridge file for GSD compaction hook
     bridge::write_bridge(&data.session_id, remaining_pct, used_pct);
 
-    // ── Vim mode ──────────────────────────────────────────────────────────────
-    let vim_mode: Option<&str> = data.vim.as_ref().map(|v| v.mode.as_str());
-
     // ── Rate limits + overage detection ──────────────────────────────────────
     let is_overage = data
         .rate_limits
         .as_ref()
         .map(|rl| rl.five_hour.used_percentage >= 100.0)
         .unwrap_or(false);
+
 
     let five_hour_pct = data
         .rate_limits
@@ -156,10 +156,6 @@ fn main() {
         .and_then(|p| read_or_refresh(&p, "incidents"))
         .map(|e| e.data);
 
-    let credits_data = cache_path("credits.json")
-        .and_then(|p| read_or_refresh(&p, "credits"))
-        .map(|e| e.data);
-
     let exchange_data = cache_path("exchange.json")
         .and_then(|p| read_or_refresh(&p, "exchange"))
         .map(|e| e.data);
@@ -175,34 +171,12 @@ fn main() {
         .and_then(|d| d["rate"].as_f64())
         .unwrap_or(1.55);
 
-    // ── Credits info ──────────────────────────────────────────────────────────
-    let credit_balance: f64 = credits_data
-        .as_ref()
-        .and_then(|d| d["balance"].as_f64())
-        .unwrap_or(0.0);
+    // ── Claude Usage script data (if available) ───────────────────────────────
+    let claude_usage_data = cache_path("claude-usage.json")
+        .and_then(|p| read_or_refresh(&p, "claude-usage"))
+        .map(|e| e.data);
 
-    let credit_limit = config.credits.limit;
-
-    let cost_usd = data.cost.as_ref().map(|c| c.total_cost_usd).unwrap_or(0.0);
-    let credit_spent_aud = cost_usd * aud_rate;
-
-    // ── Status / incidents data ───────────────────────────────────────────────
-    let sparkline_hours: usize = if width >= 140 {
-        24
-    } else if width >= 100 {
-        12
-    } else {
-        6
-    };
-
-    let empty_incidents = serde_json::Value::Array(vec![]);
-    let incidents_arr = incidents_data
-        .as_ref()
-        .and_then(|d| d.as_array().or_else(|| d["incidents"].as_array()))
-        .unwrap_or_else(|| empty_incidents.as_array().unwrap());
-
-    let sparkline_buckets = build_hourly_buckets(incidents_arr, sparkline_hours);
-
+    // ── Status / incidents data ─────────────────────────────────────────────
     let empty_status = serde_json::Value::Null;
     let components = extract_components(status_data.as_ref().unwrap_or(&empty_status));
 
@@ -216,139 +190,214 @@ fn main() {
     let border_color = session_color(&data.session_id);
 
     // ── Column layout ─────────────────────────────────────────────────────────
-    // C1: vim mode (Fixed 8)
-    // C2: context bar + model line (Fixed 22)
-    // C3: workspace (Flex min 20)
-    // C4: rate limits / credit bar (Fixed 26)
-    // C5: messages (Droppable 20)
-    // C6: status sparkline + dots (Droppable 16)
+    // Two-line layout.
+    //
+    // Line 1: context bar     | 5H rate bar | +lines/files dirty | CC lines/tool/agents | sparkline
+    // Line 2: model/flags/etc | 7D rate bar | branch ahead/behind | dir                 | status dots
+    //
+    // C1: context bar + model line (Fixed 28)
+    // C2: rate limits / credit bar (Fixed 28)
+    // C3: git diff + branch (Droppable 18)
+    // C4: workspace (Flex, shrinks to 0)
+    // C5: status sparkline + dots (Droppable 24)
+    let bar_width = 28;
+    let git_width = 18;
     let cols = vec![
         ColumnDef {
-            sizing: ColumnSizing::Fixed(8),
-            min: 8,
+            sizing: ColumnSizing::Fixed(bar_width),
+            min: bar_width,
         },
         ColumnDef {
-            sizing: ColumnSizing::Fixed(22),
-            min: 22,
+            sizing: ColumnSizing::Fixed(bar_width),
+            min: bar_width,
+        },
+        ColumnDef {
+            sizing: ColumnSizing::Droppable(git_width),
+            min: git_width,
         },
         ColumnDef {
             sizing: ColumnSizing::Flex,
-            min: 20,
+            min: 0,
         },
         ColumnDef {
-            sizing: ColumnSizing::Fixed(26),
-            min: 26,
-        },
-        ColumnDef {
-            sizing: ColumnSizing::Droppable(20),
-            min: 20,
-        },
-        ColumnDef {
-            sizing: ColumnSizing::Droppable(16),
-            min: 16,
+            sizing: ColumnSizing::Droppable(24),
+            min: 24,
         },
     ];
 
-    let layout = compute_layout(&cols, width, 1);
+    let use_borders = config.display.column_borders;
+    let n_cols = cols.len();
+    let layout = if use_borders {
+        // Each column: │ + space + content + space + │ = +4, plus 1 space between boxes, plus 2 indent
+        let border_overhead = 2 + n_cols * 4 + n_cols.saturating_sub(1);
+        compute_layout(&cols, width.saturating_sub(border_overhead), 0)
+    } else {
+        // ▐ + 3 spaces = 4, then 5-space gaps between columns
+        compute_layout(&cols, width, 5)
+    };
+
+    // ── Sparkline (needs layout for C5 width) ───────────────────────────────
+    let c5_width = layout.widths[4];
+    // Sparkline is always 24h when the column is visible (24 chars = 24 hours)
+    let sparkline_hours: usize = if c5_width == 0 { 0 } else { 24 };
+
+    let empty_incidents = serde_json::Value::Array(vec![]);
+    let incidents_arr = incidents_data
+        .as_ref()
+        .and_then(|d| d.as_array().or_else(|| d["incidents"].as_array()))
+        .unwrap_or_else(|| empty_incidents.as_array().unwrap());
+
+    let sparkline_buckets = build_hourly_buckets(incidents_arr, sparkline_hours);
 
     // ── Render each column ────────────────────────────────────────────────────
 
-    // C1: vim mode
-    let (c1_top, c1_bot) = render_vim_mode(vim_mode, is_overage);
-
-    // C2: context bar + model line
-    let c2_width = layout.widths[1];
-    // bar_chars = column width minus " XX%" label (space + up to 3 digits + %)
-    let bar_chars = c2_width.saturating_sub(5);
-    let c2_top = render_context_bar(bar_used_pct, bar_chars);
+    // C1: context bar + model line
+    let c1_width = layout.widths[0];
+    let c1_top = render_context_bar(bar_used_pct, c1_width, &config.colors);
 
     let short_dir = {
         let home = std::env::var("HOME").unwrap_or_default();
         shorten_path(cwd, &home)
     };
 
-    let is_fast = data.model.id.contains("haiku");
-    let is_thinking = data.model.id.contains("thinking");
+    // Fast mode and thinking mode not exposed in statusline JSON.
+    let is_fast = false;
+    let is_thinking = false;
     let agent_name = data.agent.as_ref().map(|a| a.name.as_str());
     let session_name = transcript_info.session_name.as_deref();
 
-    let c2_bot = render_model_line(&model_name, is_fast, is_thinking, agent_name, session_name);
+    let c1_bot = render_model_line(&model_name, is_fast, is_thinking, agent_name, session_name);
 
-    // C3: workspace
-    let worktree_branch = data.worktree.as_ref().and_then(|wt| wt.branch.as_deref());
-    let c3_top = render_workspace_top(
-        lines_added,
-        lines_removed,
-        git_info.dirty,
-        transcript_info.active_tool.as_deref(),
-        transcript_info.running_agents,
-    );
-    let c3_bot = render_workspace_bottom(&short_dir, &git_info, worktree_branch);
+    // C2: rate limits or credit bar (full width = layout.widths[1])
+    let c2_width = layout.widths[1];
+    let currency_code = &config.currency.code;
+    let currency_rate = config.currency.fixed_rate.unwrap_or(aud_rate);
 
-    // C4: rate limits or credit bar (full width = layout.widths[3])
-    let c4_width = layout.widths[3];
-    let (c4_top, c4_bot) = if is_overage {
-        let bar = render_credit_bar(credit_spent_aud, credit_limit, "AUD", c4_width);
-        (bar, format!("balance: ${:.2}", credit_balance))
+    let (c2_top, c2_bot) = if is_overage {
+        // Try claude.ai prepaid balance first (amount in cents), fall back to session spend
+        let overage_amount = if let Some(amount_cents) = claude_usage_data
+            .as_ref()
+            .and_then(|d| d["amount"].as_f64())
+        {
+            let balance_usd = amount_cents / 100.0;
+            // API returns currency — use it if it matches config, otherwise convert
+            let api_currency = claude_usage_data
+                .as_ref()
+                .and_then(|d| d["currency"].as_str())
+                .unwrap_or("USD");
+            if api_currency == currency_code.as_str() {
+                OverageAmount::Balance(balance_usd)
+            } else {
+                OverageAmount::Balance(balance_usd * currency_rate)
+            }
+        } else {
+            let cost_usd = data.cost.as_ref().map(|c| c.total_cost_usd).unwrap_or(0.0);
+            if cost_usd > 0.0 {
+                OverageAmount::Spent(cost_usd * currency_rate)
+            } else {
+                OverageAmount::None
+            }
+        };
+
+        let top = render_overage_bar(
+            &overage_amount,
+            currency_code,
+            five_hour_remaining_secs,
+            c2_width,
+            &config.colors,
+        );
+        let bot = render_dual_bar("7D", seven_day_pct, seven_day_remaining_secs, c2_width, &config.colors);
+        (top, bot)
     } else {
-        let top = render_dual_bar("5H", five_hour_pct, five_hour_remaining_secs, c4_width);
-        let bot = render_dual_bar("7D", seven_day_pct, seven_day_remaining_secs, c4_width);
+        let top = render_dual_bar("5H", five_hour_pct, five_hour_remaining_secs, c2_width, &config.colors);
+        let bot = render_dual_bar("7D", seven_day_pct, seven_day_remaining_secs, c2_width, &config.colors);
         (top, bot)
     };
 
-    // C5: messages (empty for now)
-    let messages: Vec<String> = vec![];
-    let (c5_top, c5_bot) = render_messages(&messages);
+    // C3: git diff + branch
+    let worktree_branch = data.worktree.as_ref().and_then(|wt| wt.branch.as_deref());
+    let c3_top = render_git_top(&git_info, &config.colors);
+    let c3_bot = render_git_bottom(&git_info, worktree_branch, &config.colors);
 
-    // C6: sparkline + status dots
-    let c6_top = render_sparkline(&sparkline_buckets);
-    let c6_bot = render_status_dots(&components);
-
-    // ── Compose lines ─────────────────────────────────────────────────────────
-    let line1 = compose_line(
-        &[
-            (0, &c1_top, layout.widths[0]),
-            (1, &c2_top, layout.widths[1]),
-            (2, &c3_top, layout.widths[2]),
-            (3, &c4_top, layout.widths[3]),
-            (4, &c5_top, layout.widths[4]),
-            (5, &c6_top, layout.widths[5]),
-        ],
-        &layout.dropped,
-        layout.padding,
+    // C4: workspace
+    let c4_top = render_workspace_top(
+        lines_added,
+        lines_removed,
+        transcript_info.active_tool.as_deref(),
+        transcript_info.running_agents,
+        &config.colors,
     );
+    let c4_bot = render_workspace_bottom(&short_dir, &config.colors);
 
-    let line2 = compose_line(
-        &[
-            (0, &c1_bot, layout.widths[0]),
-            (1, &c2_bot, layout.widths[1]),
-            (2, &c3_bot, layout.widths[2]),
-            (3, &c4_bot, layout.widths[3]),
-            (4, &c5_bot, layout.widths[4]),
-            (5, &c6_bot, layout.widths[5]),
-        ],
-        &layout.dropped,
-        layout.padding,
-    );
+    // C5: sparkline (top) + status sections (bottom, same width as sparkline)
+    let c5_top = render_sparkline(&sparkline_buckets, &config.colors);
+    let c5_bot = render_status_sections(&components, sparkline_hours, &config.colors);
 
-    // ── Render bordered frame ─────────────────────────────────────────────────
-    let output = render_bordered_frame(&line1, &line2, width, border_color);
-    print!("{output}");
-}
+    // ── Render output ─────────────────────────────────────────────────────────
+    let sc = fg_rgb(border_color);
+    let rst = reset();
 
-/// Compose a single display line from column (index, content, width) tuples.
-/// Dropped columns (width == 0 or index in dropped) are skipped.
-/// Columns are joined with `padding` spaces between each non-dropped pair.
-fn compose_line(cols: &[(usize, &str, usize)], dropped: &[usize], padding: usize) -> String {
-    let pad = " ".repeat(padding);
-    let mut parts: Vec<String> = Vec::new();
+    let cols_data_top = [
+        (0, c1_top.as_str(), layout.widths[0]),
+        (1, c2_top.as_str(), layout.widths[1]),
+        (2, c3_top.as_str(), layout.widths[2]),
+        (3, c4_top.as_str(), layout.widths[3]),
+        (4, c5_top.as_str(), layout.widths[4]),
+    ];
+    let cols_data_bot = [
+        (0, c1_bot.as_str(), layout.widths[0]),
+        (1, c2_bot.as_str(), layout.widths[1]),
+        (2, c3_bot.as_str(), layout.widths[2]),
+        (3, c4_bot.as_str(), layout.widths[3]),
+        (4, c5_bot.as_str(), layout.widths[4]),
+    ];
 
-    for &(idx, content, w) in cols {
-        if w == 0 || dropped.contains(&idx) {
-            continue;
-        }
-        parts.push(fit_to_width(content, w));
+    if use_borders {
+        let dim_border = Rgb(border_color.0 / 2, border_color.1 / 2, border_color.2 / 2);
+        let bc = fg_rgb(dim_border);
+
+        let active_widths: Vec<usize> = (0..5)
+            .filter(|i| !layout.dropped.contains(i) && layout.widths[*i] > 0)
+            .map(|i| layout.widths[i])
+            .collect();
+
+        let top_parts: Vec<String> = active_widths
+            .iter()
+            .map(|w| format!("{bc}┌{}┐{rst}", "─".repeat(*w + 2)))
+            .collect();
+        let bot_parts: Vec<String> = active_widths
+            .iter()
+            .map(|w| format!("{bc}└{}┘{rst}", "─".repeat(*w + 2)))
+            .collect();
+
+        let content_row = |cols: &[(usize, &str, usize)]| -> String {
+            cols.iter()
+                .filter(|(idx, _, w)| *w > 0 && !layout.dropped.contains(idx))
+                .map(|(_, content, w)| {
+                    let fitted = fit_to_width(content, *w);
+                    format!("{bc}│{rst} {fitted} {bc}│{rst}")
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        println!("{sc}▐{rst} {}", top_parts.join(" "));
+        println!("{sc}▐{rst} {}", content_row(&cols_data_top));
+        println!("{sc}▐{rst} {}", content_row(&cols_data_bot));
+        println!("{sc}▐{rst} {}", bot_parts.join(" "));
+    } else {
+        // Simple padding-based layout: ▐ + 3 spaces + columns joined by padding
+        let compose = |cols: &[(usize, &str, usize)]| -> String {
+            let pad = " ".repeat(layout.padding);
+            cols.iter()
+                .filter(|(idx, _, w)| *w > 0 && !layout.dropped.contains(idx))
+                .map(|(_, content, w)| fit_to_width(content, *w))
+                .collect::<Vec<_>>()
+                .join(&pad)
+        };
+
+        println!("{sc}▐{rst}   {}{rst}", compose(&cols_data_top));
+        println!("{sc}▐{rst}   {}{rst}", compose(&cols_data_bot));
     }
-
-    parts.join(&pad)
 }
+

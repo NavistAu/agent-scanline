@@ -1,14 +1,37 @@
 use serde::Deserialize;
 use std::path::PathBuf;
 
+use crate::color::Rgb;
+
 #[derive(Debug, Default, Deserialize)]
 pub struct AppConfig {
+    #[serde(default)]
+    pub debug: bool,
     #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
     pub currency: CurrencyConfig,
     #[serde(default)]
     pub credits: CreditsConfig,
+    #[serde(default)]
+    pub colors: ColorConfig,
+    #[serde(default)]
+    pub display: DisplayConfig,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DisplayConfig {
+    /// Draw thin box borders around each column. Default: false.
+    #[serde(default)]
+    pub column_borders: bool,
+}
+
+impl Default for DisplayConfig {
+    fn default() -> Self {
+        Self {
+            column_borders: false,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -57,12 +80,114 @@ impl Default for CreditsConfig {
     }
 }
 
+// ─── Color configuration ─────────────────────────────────────────────────────
+
+/// A hex color string like "#ff4444" that deserializes to an Rgb.
+fn parse_hex(s: &str) -> Option<Rgb> {
+    let s = s.trim_start_matches('#');
+    if s.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some(Rgb(r, g, b))
+}
+
+fn deserialize_hex_color<'de, D>(deserializer: D) -> Result<Rgb, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let s = String::deserialize(deserializer)?;
+    parse_hex(&s).ok_or_else(|| serde::de::Error::custom(format!("invalid hex color: {s}")))
+}
+
+macro_rules! hex_field {
+    ($name:ident, $default_fn:ident, $hex:expr) => {
+        fn $default_fn() -> Rgb {
+            parse_hex($hex).unwrap()
+        }
+    };
+}
+
+// Monokai-inspired defaults — pushed vibrant
+hex_field!(green, default_green, "#a6e22e");
+hex_field!(yellow, default_yellow, "#e6db74");
+hex_field!(orange, default_orange, "#fd971f");
+hex_field!(red, default_red, "#f92672");
+hex_field!(blue, default_blue, "#66d9ef");
+hex_field!(purple, default_purple, "#ae81ff");
+hex_field!(cyan, default_cyan, "#a1efe4");
+hex_field!(dir, default_dir, "#a0a090");
+hex_field!(bar_empty, default_bar_empty, "#3e3d32");
+hex_field!(bar_dark_fg, default_bar_dark_fg, "#1a1a14");
+hex_field!(bar_label_fg, default_bar_label_fg, "#ffffff");
+
+#[derive(Debug, Deserialize)]
+pub struct ColorConfig {
+    #[serde(default = "default_green", deserialize_with = "deserialize_hex_color")]
+    pub green: Rgb,
+    #[serde(default = "default_yellow", deserialize_with = "deserialize_hex_color")]
+    pub yellow: Rgb,
+    #[serde(default = "default_orange", deserialize_with = "deserialize_hex_color")]
+    pub orange: Rgb,
+    #[serde(default = "default_red", deserialize_with = "deserialize_hex_color")]
+    pub red: Rgb,
+    #[serde(default = "default_blue", deserialize_with = "deserialize_hex_color")]
+    pub blue: Rgb,
+    #[serde(default = "default_purple", deserialize_with = "deserialize_hex_color")]
+    pub purple: Rgb,
+    #[serde(default = "default_cyan", deserialize_with = "deserialize_hex_color")]
+    pub cyan: Rgb,
+    #[serde(default = "default_dir", deserialize_with = "deserialize_hex_color")]
+    pub dir: Rgb,
+    #[serde(default = "default_bar_empty", deserialize_with = "deserialize_hex_color")]
+    pub bar_empty: Rgb,
+    #[serde(default = "default_bar_dark_fg", deserialize_with = "deserialize_hex_color")]
+    pub bar_dark_fg: Rgb,
+    #[serde(default = "default_bar_label_fg", deserialize_with = "deserialize_hex_color")]
+    pub bar_label_fg: Rgb,
+}
+
+impl Default for ColorConfig {
+    fn default() -> Self {
+        Self {
+            green: default_green(),
+            yellow: default_yellow(),
+            orange: default_orange(),
+            red: default_red(),
+            blue: default_blue(),
+            purple: default_purple(),
+            cyan: default_cyan(),
+            dir: default_dir(),
+            bar_empty: default_bar_empty(),
+            bar_dark_fg: default_bar_dark_fg(),
+            bar_label_fg: default_bar_label_fg(),
+        }
+    }
+}
+
+impl ColorConfig {
+    /// Threshold color for bar fill: green < 50%, orange 50–80%, red > 80%.
+    pub fn threshold(&self, pct: f64) -> Rgb {
+        if pct < 50.0 {
+            self.green
+        } else if pct <= 80.0 {
+            self.orange
+        } else {
+            self.red
+        }
+    }
+}
+
+// ─── Config loading ──────────────────────────────────────────────────────────
+
 pub fn load_config_from_str(s: &str) -> Result<AppConfig, toml::de::Error> {
     toml::from_str(s)
 }
 
 pub fn config_path() -> Option<PathBuf> {
-    let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-statusline");
+    let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-scanline");
     Some(xdg_dirs.get_config_home()?.join("config.toml"))
 }
 

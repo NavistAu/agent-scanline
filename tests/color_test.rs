@@ -1,6 +1,5 @@
-use claude_statusline::color::{
-    Rgb, fg_rgb, reset, session_color, strip_ansi, threshold_color, visible_width,
-};
+use claude_scanline::color::{Rgb, fg_rgb, reset, session_color, strip_ansi, visible_width};
+use claude_scanline::config::ColorConfig;
 
 #[test]
 fn session_color_deterministic() {
@@ -13,23 +12,25 @@ fn session_color_deterministic() {
 fn session_color_varies() {
     let a = session_color("session-alpha");
     let b = session_color("session-beta");
-    // Different inputs should (almost certainly) map to different palette entries.
     assert_ne!(a, b);
 }
 
 #[test]
 fn threshold_color_green_below_50() {
-    assert_eq!(threshold_color(30.0), Rgb(0x4e, 0xc9, 0xb0));
+    let colors = ColorConfig::default();
+    assert_eq!(colors.threshold(30.0), colors.green);
 }
 
 #[test]
 fn threshold_color_yellow_50_to_80() {
-    assert_eq!(threshold_color(65.0), Rgb(0xd1, 0x9a, 0x66));
+    let colors = ColorConfig::default();
+    assert_eq!(colors.threshold(65.0), colors.orange);
 }
 
 #[test]
 fn threshold_color_red_above_80() {
-    assert_eq!(threshold_color(90.0), Rgb(0xf4, 0x47, 0x47));
+    let colors = ColorConfig::default();
+    assert_eq!(colors.threshold(90.0), colors.red);
 }
 
 #[test]
@@ -46,7 +47,6 @@ fn visible_width_ignores_ansi() {
 
 #[test]
 fn visible_width_handles_cjk() {
-    // ASCII 'A' and 'B' have width 1 each; '日' and '本' have width 2 each → total 6
     assert_eq!(visible_width("AB日本"), 6);
 }
 

@@ -1,5 +1,5 @@
 [package]
-name = "claude-statusline"
+name = "claude-scanline"
 version = "0.1.0"
 edition = "2024"
 
@@ -15,16 +15,17 @@ anstream = "1.0"
 unicode-width = "0.2"
 terminal_size = "0.4"
 libc = "0.2"
+beachcomber-client = { path = "../shellstate/beachcomber-client" }
 
 [dev-dependencies]
 tempfile = "3"
 
 [lib]
-name = "claude_statusline"
+name = "claude_scanline"
 path = "src/lib.rs"
 
 [[bin]]
-name = "claude-statusline"
+name = "claude-scanline"
 path = "src/main.rs"
 
 [profile.release]

@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod claude_usage;
 pub mod exchange;
 pub mod op;
 pub mod status_api;
@@ -18,6 +19,7 @@ pub fn run_refresh(source: &str, config: &AppConfig) {
         "credits" => anthropic::refresh_credits(config),
         "exchange" => exchange::refresh_exchange(config),
         "auth" => op::refresh_auth(config),
+        "claude-usage" => claude_usage::refresh_credits(),
         _ => eprintln!("Unknown refresh source: {source}"),
     }
 }

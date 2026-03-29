@@ -1,4 +1,7 @@
+use crate::debug_log;
+use beachcomber_client::{Client, ClientConfig, CombResult};
 use std::process::Command;
+use std::time::Duration;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct GitInfo {
@@ -10,11 +13,27 @@ pub struct GitInfo {
     pub added: u32,
     pub deleted: u32,
     pub untracked: u32,
+    /// Total lines added in unstaged diff (from comb, 0 on subprocess fallback).
+    pub lines_added: u64,
+    /// Total lines removed in unstaged diff (from comb, 0 on subprocess fallback).
+    pub lines_removed: u64,
+    /// Total changed file count: staged + unstaged (from comb, 0 on subprocess fallback).
+    pub files_changed: u32,
+}
+
+/// Returns git info, trying beachcomber first, falling back to `git status`.
+pub fn get_git_info(cwd: &str) -> GitInfo {
+    if let Some(info) = try_comb(cwd) {
+        debug_log!("git: comb hit — branch={:?}", info.branch);
+        return info;
+    }
+    debug_log!("git: comb miss, falling back to subprocess");
+    get_git_info_subprocess(cwd)
 }
 
 /// Runs `git status --porcelain=v2 --branch` in `cwd` and returns parsed git state.
 /// Returns a default (empty) `GitInfo` on any failure.
-pub fn get_git_info(cwd: &str) -> GitInfo {
+fn get_git_info_subprocess(cwd: &str) -> GitInfo {
     let output = Command::new("git")
         .args(["status", "--porcelain=v2", "--branch"])
         .current_dir(cwd)
@@ -26,6 +45,55 @@ pub fn get_git_info(cwd: &str) -> GitInfo {
             parse_porcelain_v2(&text)
         }
         _ => GitInfo::default(),
+    }
+}
+
+// ─── beachcomber integration ─────────────────────────────────────────────────
+
+/// Try to get git info from beachcomber via the client crate.
+fn try_comb(cwd: &str) -> Option<GitInfo> {
+    let abs_cwd = match std::path::Path::new(cwd).canonicalize() {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(e) => {
+            debug_log!("git/comb: canonicalize({cwd}) failed: {e}");
+            return None;
+        }
+    };
+
+    debug_log!("git/comb: querying path={abs_cwd}");
+
+    let client = Client::with_config(ClientConfig {
+        timeout: Duration::from_millis(50),
+        auto_start: true,
+    });
+
+    match client.get("git", Some(&abs_cwd)) {
+        Ok(CombResult::Hit { data, age_ms, stale }) => {
+            debug_log!("git/comb: hit age={age_ms}ms stale={stale}");
+            let staged = data.get_i64("staged").unwrap_or(0) as u32;
+            let unstaged = data.get_i64("unstaged").unwrap_or(0) as u32;
+            Some(GitInfo {
+                branch: data.get_str("branch").map(String::from),
+                ahead: data.get_i64("ahead").unwrap_or(0) as u32,
+                behind: data.get_i64("behind").unwrap_or(0) as u32,
+                dirty: data.get_bool("dirty").unwrap_or(false),
+                modified: unstaged,
+                added: staged,
+                deleted: 0,
+                untracked: data.get_i64("untracked").unwrap_or(0) as u32,
+                lines_added: data.get_i64("lines_added").unwrap_or(0) as u64,
+                lines_removed: data.get_i64("lines_removed").unwrap_or(0) as u64,
+                files_changed: (staged + unstaged) as u32,
+            })
+        }
+        Ok(CombResult::Miss) => {
+            debug_log!("git/comb: cache miss");
+            None
+        }
+        Err(e) => {
+            debug_log!("git/comb: error: {e}");
+            None
+        }
     }
 }
 

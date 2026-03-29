@@ -1,4 +1,4 @@
-use claude_statusline::config::load_config_from_str;
+use claude_scanline::config::load_config_from_str;
 
 #[test]
 fn parse_full_config() {

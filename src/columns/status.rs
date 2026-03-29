@@ -1,4 +1,5 @@
-use crate::color::{Rgb, dim, fg_rgb, reset};
+use crate::color::{Rgb, bg_rgb, bold, fg_rgb, reset};
+use crate::config::ColorConfig;
 
 /// Map a severity string to a block character for the sparkline.
 pub fn severity_to_block(severity: &str) -> char {
@@ -10,34 +11,31 @@ pub fn severity_to_block(severity: &str) -> char {
     }
 }
 
-/// Map a severity string to a display color.
-fn severity_color(severity: &str) -> Rgb {
+fn severity_color(severity: &str, colors: &ColorConfig) -> Rgb {
     match severity {
-        "none" => Rgb(0x4e, 0xc9, 0xb0),     // green — all clear
-        "minor" => Rgb(0xe5, 0xc0, 0x7b),    // yellow
-        "major" => Rgb(0xd1, 0x9a, 0x66),    // orange
-        "critical" => Rgb(0xf4, 0x47, 0x47), // red
-        _ => Rgb(0x4e, 0xc9, 0xb0),          // default green
+        "none" => colors.green,
+        "minor" => colors.yellow,
+        "major" => colors.orange,
+        "critical" => colors.red,
+        _ => colors.green,
     }
 }
 
-/// Map a component status string to a display color.
-fn component_status_color(status: &str) -> Rgb {
+fn component_status_color(status: &str, colors: &ColorConfig) -> Rgb {
     match status {
-        "operational" => Rgb(0x4e, 0xc9, 0xb0),          // green
-        "degraded_performance" => Rgb(0xe5, 0xc0, 0x7b), // yellow
-        "partial_outage" => Rgb(0xd1, 0x9a, 0x66),       // orange
-        "major_outage" => Rgb(0xf4, 0x47, 0x47),         // red
-        _ => Rgb(0x4e, 0xc9, 0xb0),                      // default green
+        "operational" => colors.green,
+        "degraded_performance" => colors.yellow,
+        "partial_outage" => colors.orange,
+        "major_outage" => colors.red,
+        _ => colors.green,
     }
 }
 
 /// Render a sparkline from a slice of severity strings.
-/// Each bucket is mapped to a colored block character.
-pub fn render_sparkline(buckets: &[String]) -> String {
+pub fn render_sparkline(buckets: &[String], colors: &ColorConfig) -> String {
     let mut out = String::new();
     for severity in buckets {
-        let color = severity_color(severity);
+        let color = severity_color(severity, colors);
         let block = severity_to_block(severity);
         out.push_str(&fg_rgb(color));
         out.push(block);
@@ -48,24 +46,41 @@ pub fn render_sparkline(buckets: &[String]) -> String {
     out
 }
 
-/// Render colored status dots for a list of (name, status) component pairs.
-/// Each component is shown as a colored '●', space-separated.
-pub fn render_status_dots(components: &[(String, String)]) -> String {
-    let r = reset();
-    let d = dim();
-    let parts: Vec<String> = components
-        .iter()
-        .map(|(_name, status)| {
-            let color = component_status_color(status);
-            format!("{}●{}{}", fg_rgb(color), r, d)
-        })
-        .collect();
-    let joined = parts.join(" ");
-    if joined.is_empty() {
-        joined
-    } else {
-        format!("{}{}", joined, r)
+/// Render component status as bg-colored text sections that fill the given width.
+///
+/// Each component gets a section with its abbreviated name on a bg colored
+/// by its status. The sections are evenly divided across `total_width`.
+pub fn render_status_sections(
+    components: &[(String, String)],
+    total_width: usize,
+    colors: &ColorConfig,
+) -> String {
+    if components.is_empty() || total_width == 0 {
+        return String::new();
     }
+
+    // Each section: icon + 3-char label = 4 chars, centered in 8 = " ●WEB  "
+    // 3 sections of 8 = 24 chars (matching sparkline width).
+    let mut out = String::new();
+
+    for (name, status) in components.iter() {
+        let color = component_status_color(status, colors);
+        let (icon, abbr) = match name.as_str() {
+            "claude.ai" => ("●", "WEB"),
+            "API" => ("◆", "API"),
+            "CC" => ("■", "CLI"),
+            other => ("●", other),
+        };
+        // "  ●WEB  " = 8 chars (2 left + icon + 3-char name + 2 right)
+        let label = format!("  {icon}{abbr}  ");
+        out.push_str(&bg_rgb(color));
+        out.push_str(&fg_rgb(colors.bar_dark_fg));
+        out.push_str(bold());
+        out.push_str(&label);
+        out.push_str(reset());
+    }
+
+    out
 }
 
 /// Severity ordering for keeping the highest severity in a bucket.
@@ -78,11 +93,7 @@ fn severity_rank(s: &str) -> u8 {
     }
 }
 
-/// Parse an ISO 8601 timestamp (e.g. "2024-01-15T14:30:00.000Z") into hours since
-/// an arbitrary epoch. We only need relative offsets for bucket assignment so we
-/// convert to a Unix-like hour count (approximate, ignores leap seconds/DST).
 fn parse_iso_to_unix_secs(ts: &str) -> Option<i64> {
-    // Accept "YYYY-MM-DDTHH:MM:SS..." — grab the date/time prefix
     let ts = ts.trim();
     if ts.len() < 19 {
         return None;
@@ -94,7 +105,6 @@ fn parse_iso_to_unix_secs(ts: &str) -> Option<i64> {
     let min: i64 = ts[14..16].parse().ok()?;
     let sec: i64 = ts[17..19].parse().ok()?;
 
-    // Days from 1970-01-01 using a simple approximation (Gregorian)
     let months = [31i64, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
 
@@ -113,37 +123,20 @@ fn parse_iso_to_unix_secs(ts: &str) -> Option<i64> {
 }
 
 /// Build hourly severity buckets from a list of incidents.
-///
-/// Returns a `Vec<String>` of length `hours` where each element is the highest
-/// severity that occurred in that hour window relative to now. Index 0 is the
-/// oldest hour; index `hours - 1` is the most recent (current) hour.
 pub fn build_hourly_buckets(incidents: &[serde_json::Value], hours: usize) -> Vec<String> {
     let mut buckets: Vec<String> = vec!["none".to_string(); hours];
 
-    // We need a "now" reference. Since we have no system time dependency injected,
-    // we use the latest resolved_at or created_at across all incidents as a proxy,
-    // falling back to a hardcoded value of 0 when no incidents exist.
-    // For the purpose of bucket placement we only need relative offsets from the
-    // most-recent event so this gives accurate sparklines.
-    let now_secs: i64 = {
-        let mut latest = 0i64;
-        for inc in incidents {
-            for field in &["resolved_at", "created_at", "updated_at"] {
-                if let Some(ts) = inc[field].as_str() {
-                    if let Some(s) = parse_iso_to_unix_secs(ts) {
-                        if s > latest {
-                            latest = s;
-                        }
-                    }
-                }
-            }
-        }
-        if latest == 0 {
-            // No parseable timestamps — nothing to place
-            return buckets;
-        }
-        latest
-    };
+    // Use real wall-clock time so the 24h window is always current.
+    // The old approach used the latest incident timestamp, which meant
+    // the sparkline was frozen when there were no recent incidents.
+    let now_secs: i64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    if now_secs == 0 {
+        return buckets;
+    }
 
     let window_secs = (hours as i64) * 3600;
     let window_start = now_secs - window_secs;
@@ -164,7 +157,6 @@ pub fn build_hourly_buckets(incidents: &[serde_json::Value], hours: usize) -> Ve
             .and_then(parse_iso_to_unix_secs)
             .unwrap_or(now_secs);
 
-        // Clamp to the window
         let start = created.max(window_start);
         let end = resolved.min(now_secs);
 
@@ -172,7 +164,6 @@ pub fn build_hourly_buckets(incidents: &[serde_json::Value], hours: usize) -> Ve
             continue;
         }
 
-        // Assign to buckets
         let start_bucket = ((start - window_start) / 3600) as usize;
         let end_bucket = ((end - window_start) / 3600) as usize;
 
@@ -191,13 +182,6 @@ pub fn build_hourly_buckets(incidents: &[serde_json::Value], hours: usize) -> Ve
 }
 
 /// Extract known component statuses from a status page JSON payload.
-///
-/// Looks for the three Anthropic component IDs:
-/// - "rwppv331jlwc" → "claude.ai"
-/// - "k8w3r06qmzrp" → "API"
-/// - "yyzkbfz2thpt" → "CC" (Claude Code)
-///
-/// Returns a vec of (label, status) tuples in the order found.
 pub fn extract_components(data: &serde_json::Value) -> Vec<(String, String)> {
     const KNOWN: &[(&str, &str)] = &[
         ("rwppv331jlwc", "claude.ai"),

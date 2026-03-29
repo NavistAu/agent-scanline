@@ -1,4 +1,5 @@
 pub mod context;
+pub mod git_col;
 pub mod messages;
 pub mod rate_limits;
 pub mod status;

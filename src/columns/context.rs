@@ -1,65 +1,70 @@
-use crate::color::{bold, fg_rgb, reset, threshold_color};
+use crate::color::{bg_rgb, bold, fg_rgb, reset};
+use crate::config::ColorConfig;
 
-/// Claude Code reserves ~16.5% of the context window as an autocompact buffer.
-/// This function adjusts the visible "remaining %" for that buffer and returns the
-/// rounded percentage of usable context that has been consumed.
-///
-/// - `remaining_pct`: raw remaining context percentage (0–100), as reported by
-///   Claude Code.
-///
-/// Steps:
-/// 1. Derive raw used % = 100 - remaining_pct.
-/// 2. Compute a scale factor that ramps linearly from 0 (at 5% raw usage) to 1
-///    (at 50% raw usage), clamped to [0, 1].  This smooths out the "dead zone"
-///    near 0 so the bar doesn't jump immediately.
-/// 3. Apply the 16.5% autocompact buffer: usable = (1 - 0.165) × 100 = 83.5%.
-/// 4. Adjusted used % = scale × raw_used / usable × 100, rounded.
+/// Autocompact-adjusted context usage percentage.
 pub fn autocompact_adjusted_usage(remaining_pct: f64) -> f64 {
     let raw_used = 100.0 - remaining_pct;
-
-    // Scale factor: 0 below 5% raw usage, 1 above 50%, linear between.
     let scale = ((raw_used - 5.0) / (50.0 - 5.0)).clamp(0.0, 1.0);
-
-    // Usable window after the autocompact buffer.
-    let usable_pct = (1.0 - 0.165) * 100.0; // 83.5
-
+    let usable_pct = (1.0 - 0.165) * 100.0;
     let adjusted = scale * raw_used / usable_pct * 100.0;
     adjusted.round()
 }
 
-/// Renders a horizontal progress bar with colour coding and a percentage label.
+/// Renders a context bar with percentage text tracking the fill boundary.
 ///
-/// - `used_pct`:  0–100 value for how full the bar should appear.
-/// - `bar_width`: number of block characters in the bar (not counting the label).
-pub fn render_context_bar(used_pct: f64, bar_width: usize) -> String {
-    let filled = ((used_pct / 100.0) * bar_width as f64).round() as usize;
-    let filled = filled.min(bar_width);
-    let empty = bar_width - filled;
+/// The percentage label sits at the right edge of the filled region,
+/// so it moves rightward as usage increases.
+pub fn render_context_bar(used_pct: f64, total_width: usize, colors: &ColorConfig) -> String {
+    let pct_str = format!("{:.0}% ", used_pct); // trailing space for readability
+    let pct_len = pct_str.len();
 
-    let color = fg_rgb(threshold_color(used_pct));
-    let bar: String = format!(
-        "{}{}{}{}",
-        color,
-        "▰".repeat(filled),
-        "░".repeat(empty),
-        reset(),
-    );
+    let filled = ((used_pct / 100.0) * total_width as f64).round() as usize;
+    let filled = filled.min(total_width);
 
-    format!("{} {}{}%{}", bar, color, used_pct.round() as u64, reset())
+    // Position the percentage text so it ends at the fill boundary.
+    // If the fill is too narrow, push it to start at position 0.
+    let pct_start = if filled >= pct_len {
+        filled - pct_len
+    } else {
+        0
+    };
+    let pct_end = pct_start + pct_len;
+
+    let color = colors.threshold(used_pct);
+    let mut out = String::new();
+
+    for i in 0..total_width {
+        let is_filled = i < filled;
+        let ch = if i >= pct_start && i < pct_end {
+            pct_str.as_bytes()[i - pct_start] as char
+        } else {
+            ' '
+        };
+
+        if is_filled {
+            out.push_str(&bg_rgb(color));
+            out.push_str(&fg_rgb(colors.bar_dark_fg));
+            out.push_str(bold());
+            out.push(ch);
+            out.push_str(reset());
+        } else {
+            out.push_str(&bg_rgb(colors.bar_empty));
+            if ch != ' ' {
+                out.push_str(&fg_rgb(color));
+                out.push_str(bold());
+                out.push(ch);
+            } else {
+                out.push(' ');
+            }
+            out.push_str(reset());
+        }
+    }
+
+    out
 }
 
-/// Formats a short human-readable model identifier from its API model ID,
-/// display name, and context window size.
-///
-/// Examples:
-/// - `"claude-opus-4-6"`, `"Opus"`, `1_000_000` → `"Opus4.6-1M"`
-/// - `"claude-sonnet-4-6"`, `"Sonnet"`, `200_000` → `"Sonnet4.6-200K"`
-/// - `"claude-haiku-4-5-20251001"`, `"Haiku"`, `200_000` → `"Haiku4.5-200K"`
+/// Formats a short model identifier.
 pub fn format_model_name(model_id: &str, display_name: &str, context_size: u64) -> String {
-    // Extract the version from the model ID.
-    // IDs follow the pattern: "claude-<name>-<major>-<minor>[-<date>]"
-    // We strip the leading "claude-<name>-" prefix, take the next two numeric
-    // segments, and join them with a dot.
     let version = extract_version(model_id);
 
     let tier = if context_size >= 1_000_000 {
@@ -69,16 +74,17 @@ pub fn format_model_name(model_id: &str, display_name: &str, context_size: u64) 
         format!("{}K", k)
     };
 
-    format!("{}{}-{}", display_name, version, tier)
+    let family = display_name
+        .split_whitespace()
+        .next()
+        .unwrap_or(display_name);
+
+    format!("{}{}-{}", family, version, tier)
 }
 
-/// Extracts "major.minor" version string from a Claude model ID.
-///
-/// Given "claude-opus-4-6" or "claude-haiku-4-5-20251001", returns "4.6" / "4.5".
 fn extract_version(model_id: &str) -> String {
-    // Split by '-', skip "claude" and the model name word(s), then collect
-    // numeric-only tokens.
-    let parts: Vec<&str> = model_id.split('-').collect();
+    let clean = model_id.split('[').next().unwrap_or(model_id);
+    let parts: Vec<&str> = clean.split('-').collect();
     let numeric_parts: Vec<&str> = parts
         .iter()
         .copied()
@@ -94,13 +100,7 @@ fn extract_version(model_id: &str) -> String {
     }
 }
 
-/// Renders the model line shown in the status bar.
-///
-/// Combines the model name, optional capability flags, agent name, and session
-/// name into a single string.
-///
-/// - `⚡` is appended when `is_fast` is true.
-/// - `💭` is appended when `is_thinking` is true.
+/// Renders the model line.
 pub fn render_model_line(
     model_name: &str,
     is_fast: bool,
@@ -121,7 +121,13 @@ pub fn render_model_line(
 
     if let Some(agent) = agent_name {
         if !agent.is_empty() {
-            parts.push(agent.to_string());
+            // Truncate long agent names to 8 chars
+            let short = if agent.len() > 8 {
+                format!("{}…", &agent[..7])
+            } else {
+                agent.to_string()
+            };
+            parts.push(short);
         }
     }
 

@@ -3,6 +3,7 @@ pub mod cache;
 pub mod color;
 pub mod columns;
 pub mod config;
+pub mod debug;
 pub mod git;
 pub mod layout;
 pub mod sources;

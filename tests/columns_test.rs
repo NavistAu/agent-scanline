@@ -1,8 +1,9 @@
-use claude_statusline::color::{strip_ansi, visible_width};
-use claude_statusline::columns::context::{
+use claude_scanline::color::{strip_ansi, visible_width};
+use claude_scanline::columns::context::{
     autocompact_adjusted_usage, format_model_name, render_context_bar, render_model_line,
 };
-use claude_statusline::columns::vim_mode::render_vim_mode;
+use claude_scanline::columns::vim_mode::render_vim_mode;
+use claude_scanline::config::ColorConfig;
 
 // ── vim_mode tests ────────────────────────────────────────────────────────────
 
@@ -37,14 +38,14 @@ fn vim_mode_none() {
 
 #[test]
 fn context_bar_low_usage() {
-    let bar = render_context_bar(20.0, 10);
+    let bar = render_context_bar(20.0, 10, &ColorConfig::default());
     let visible = strip_ansi(&bar);
     assert!(visible.contains("20%"), "expected '20%' in '{}'", visible);
 }
 
 #[test]
 fn context_bar_high_usage() {
-    let bar = render_context_bar(85.0, 10);
+    let bar = render_context_bar(85.0, 10, &ColorConfig::default());
     let visible = strip_ansi(&bar);
     assert!(visible.contains("85%"), "expected '85%' in '{}'", visible);
 }

@@ -1,4 +1,4 @@
-use claude_statusline::git::{GitInfo, parse_porcelain_v2};
+use claude_scanline::git::{GitInfo, parse_porcelain_v2};
 
 #[test]
 fn parse_clean_repo() {

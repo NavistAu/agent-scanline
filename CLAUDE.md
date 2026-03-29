@@ -1,20 +1,71 @@
-# claude-statusline
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Toolchain
 
-This project uses **mise** for toolchain management (see `mise.toml`).
+This project uses **mise** for toolchain management (see `mise.toml` for Rust version).
 Run `mise install` if a required tool version is missing.
 
-## Build
+## Build & Test
 
-- `cargo build` for debug
-- `cargo build --release` for optimized binary
-- `cargo test` to run all tests
+- `cargo build` — debug build
+- `cargo build --release` — optimized binary (LTO, strip, size-optimized)
+- `cargo test` — run all tests
+- `cargo test <test_name>` — run a single test (e.g. `cargo test test_compute_layout_basic`)
+
+Tests live in `tests/` as integration tests against the `claude_scanline` library crate.
 
 ## Architecture
 
-Single binary, two modes:
-- Default: reads Claude Code JSON from stdin, outputs ANSI statusline to stdout
-- `refresh <source>`: background subprocess that fetches one cached data source
+Single Rust binary (`claude-scanline`) with a companion library crate (`claude_scanline`).
 
-Render path is synchronous only — no network calls. Network happens in detached refresh subprocesses.
+### Two execution modes
+
+1. **Statusline mode** (default): reads Claude Code's JSON status blob from stdin, renders a 2-line ANSI statusline to stdout. This path is **synchronous only** — no network calls.
+2. **Refresh mode** (`claude-scanline refresh <source>`): fetches one external data source and writes it to the XDG cache. Spawned as a detached background subprocess by the statusline path when cached data is stale.
+
+### Data flow
+
+```
+Claude Code JSON (stdin)
+  → stdin.rs (StdinData deserialization)
+  → main.rs (orchestrates everything)
+    → config.rs     (TOML config from XDG config dir)
+    → git.rs        (git status from cwd)
+    → transcript.rs (JSONL transcript parsing with seek offsets)
+    → cache.rs      (read cached network data, spawn refresh if stale)
+    → bridge.rs     (writes context % to tmpfile for external hooks)
+    → columns/*     (6 column renderers produce top/bottom line strings)
+    → layout.rs     (column width allocation, fit-to-width, bordered frame)
+  → stdout (2-line ANSI output)
+```
+
+### Layout engine (`layout.rs`)
+
+Columns have three sizing modes: `Fixed(n)`, `Flex` (fills remaining space), and `Droppable(n)` (dropped right-to-left when terminal is too narrow). The layout reserves 1 char for the left border (`▐`). `fit_to_width()` handles ANSI-aware string padding/truncation with Unicode width support.
+
+### Column renderers (`src/columns/`)
+
+Each column module exposes functions that return `String` (top line) and `String` (bottom line):
+- `vim_mode` — vim mode indicator (C1, fixed 8)
+- `context` — context window bar + model name (C2, fixed 22)
+- `workspace` — git/tool status + path/branch (C3, flex)
+- `rate_limits` — 5H/7D rate bars or credit bar when in overage (C4, fixed 26)
+- `messages` — notification messages (C5, droppable 20)
+- `status` — Anthropic API sparkline + component dots (C6, droppable 16)
+
+### Network sources (`src/sources/`)
+
+Background-refreshed via `cache.rs` read-or-refresh pattern. Each source writes a `CacheEntry` (JSON + TTL + timestamp) to XDG cache:
+- `status_api` — Anthropic statuspage components + incidents
+- `anthropic` — API credit balance
+- `exchange` — currency exchange rates
+- `op` — 1Password auth token refresh
+
+### Key design constraints
+
+- The render path (stdin → stdout) must never block on network I/O. All external data comes from the cache, and stale-while-revalidate is the pattern.
+- ANSI color output uses raw truecolor escapes (`\x1b[38;2;r;g;bm`). The `color.rs` module provides `strip_ansi()` and `visible_width()` for correct width calculations in the presence of escape sequences.
+- Config is TOML loaded from `$XDG_CONFIG_HOME/claude-scanline/config.toml`.
+- Cache files live in `$XDG_CACHE_HOME/claude-scanline/`.

@@ -10,7 +10,7 @@ pub fn render_vim_mode(mode: Option<&str>, is_overage: bool) -> (String, String)
         format!(
             "{}{}OVERAGE{}",
             bold(),
-            fg_rgb(Rgb(0xf4, 0x47, 0x47)),
+            fg_rgb(Rgb(0xff, 0x22, 0x22)),
             reset()
         )
     } else {

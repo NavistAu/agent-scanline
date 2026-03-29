@@ -40,30 +40,15 @@ pub struct LayoutResult {
 /// Returns the current terminal width in columns.
 ///
 /// Detection order:
-/// 1. `terminal_size` on stdout (this already probes stdout, stderr, stdin)
-/// 2. `terminal_size_of` on stderr explicitly (handles piped stdout cases where
-///    the crate's internal ordering might miss it)
-/// 3. `$COLUMNS` environment variable
-/// 4. Fallback: 80
+/// 1. `$COLUMNS` — preferred because Claude Code sets this to the statusline
+///    area width; `/dev/tty` would return the outer terminal (tmux pane) width,
+///    which is wider than the statusline area and causes line wrapping.
+/// 2. `terminal_size` on stdout/stderr/stdin (works for direct terminal use).
+/// 3. `terminal_size_of` on stderr explicitly.
+/// 4. `/dev/tty` as last resort when all fds are pipes.
+/// 5. Fallback: 80
 pub fn terminal_width() -> usize {
-    // 1. Try via the crate's built-in probe (stdout → stderr → stdin).
-    if let Some((Width(w), _)) = terminal_size() {
-        return w as usize;
-    }
-
-    // 2. Explicitly try stderr using a borrowed fd — no ownership transferred,
-    //    so the fd is never closed.
-    #[cfg(unix)]
-    {
-        use std::os::unix::io::BorrowedFd;
-        // SAFETY: fd 2 (stderr) is valid and open for the entire process lifetime.
-        let borrowed = unsafe { BorrowedFd::borrow_raw(2) };
-        if let Some((Width(w), _)) = terminal_size_of(borrowed) {
-            return w as usize;
-        }
-    }
-
-    // 3. $COLUMNS
+    // 1. $COLUMNS — Claude Code sets this for statusline commands.
     if let Ok(val) = std::env::var("COLUMNS") {
         if let Ok(w) = val.trim().parse::<usize>() {
             if w > 0 {
@@ -72,7 +57,38 @@ pub fn terminal_width() -> usize {
         }
     }
 
-    // 4. Hardcoded fallback.
+    // 2. Try via the crate's built-in probe (stdout → stderr → stdin).
+    if let Some((Width(w), _)) = terminal_size() {
+        return w as usize;
+    }
+
+    // 3. Explicitly try stderr using a borrowed fd.
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::BorrowedFd;
+        let borrowed = unsafe { BorrowedFd::borrow_raw(2) };
+        if let Some((Width(w), _)) = terminal_size_of(borrowed) {
+            return w as usize;
+        }
+    }
+
+    // 4. Open /dev/tty directly — works when all fds are pipes (e.g. Claude
+    //    Code statusline commands where stdin/stdout/stderr are all piped).
+    #[cfg(unix)]
+    {
+        use std::fs::File;
+        use std::os::unix::io::AsRawFd;
+        if let Ok(tty) = File::open("/dev/tty") {
+            let borrowed = unsafe {
+                std::os::unix::io::BorrowedFd::borrow_raw(tty.as_raw_fd())
+            };
+            if let Some((Width(w), _)) = terminal_size_of(borrowed) {
+                return w as usize;
+            }
+        }
+    }
+
+    // 5. Hardcoded fallback.
     80
 }
 
@@ -82,8 +98,12 @@ pub fn terminal_width() -> usize {
 ///
 /// `min_padding` is the minimum number of spaces between adjacent columns.
 pub fn compute_layout(cols: &[ColumnDef], total_width: usize, min_padding: usize) -> LayoutResult {
-    // Reserve 2 characters for the left thick border (▐ is a 1-column wide
-    // block element) and the right thin border (│).
+    // Reserve 2 chars for leading indent. Per-column borders (│ │) are
+    // handled separately — each column costs +2 for its left/right borders,
+    // plus 1 space between adjacent columns. With N columns:
+    // overhead = 2 (indent) + 2*N (borders) + (N-1) (gaps)
+    // This is accounted for here by reserving a generous base and letting
+    // the column count determine the rest.
     let inner_width = total_width.saturating_sub(2);
 
     // Build the working set — we may progressively drop Droppable columns.
@@ -250,46 +270,54 @@ pub fn fit_to_width(s: &str, width: usize) -> String {
 
 // ─── Bordered frame rendering ─────────────────────────────────────────────────
 
-/// Renders a two-row bordered frame.
+/// Renders a two-row frame with only a left accent border.
 ///
-/// Returns a 4-line string (each line terminated with `\n`):
-///   1. Top border
-///   2. First content row
-///   3. Second content row
-///   4. Bottom border
+/// Returns a 2-line string (each line terminated with `\n`):
+///   1. First content row
+///   2. Second content row
 ///
-/// Border characters:
-///   - Left:           `▐` (FULL RIGHT HALF BLOCK, colored with `border_color`)
-///   - Top/bottom fill: `─`
-///   - Top-right corner: `┐`
-///   - Bottom-right corner: `┘`
-///   - Right border:   `│`
+/// The left border is `▐` (FULL RIGHT HALF BLOCK) colored with `border_color`.
+/// Content fills to the terminal edge with no right/top/bottom borders.
 pub fn render_bordered_frame(
     line1: &str,
     line2: &str,
     total_width: usize,
     border_color: Rgb,
 ) -> String {
-    // inner_width is the space between the left border char and right border char.
-    let inner_width = total_width.saturating_sub(2);
+    let inner_width = total_width.saturating_sub(1);
 
     let color = fg_rgb(border_color);
     let rst = reset();
 
-    // Top border: color + ▐ + ─×inner + ┐ + reset
-    let top_fill = "─".repeat(inner_width);
-    let top = format!("{color}▐{top_fill}┐{rst}");
-
-    // Bottom border: color + ▐ + ─×inner + ┘ + reset
-    let bottom_fill = "─".repeat(inner_width);
-    let bottom = format!("{color}▐{bottom_fill}┘{rst}");
-
-    // Content rows: left border + padded content + right border
     let content1 = fit_to_width(line1, inner_width);
     let content2 = fit_to_width(line2, inner_width);
 
-    let row1 = format!("{color}▐{rst}{content1}{color}│{rst}");
-    let row2 = format!("{color}▐{rst}{content2}{color}│{rst}");
+    let row1 = format!("{color}▐{rst}{content1}");
+    let row2 = format!("{color}▐{rst}{content2}");
 
-    format!("{top}\n{row1}\n{row2}\n{bottom}\n")
+    format!("{row1}\n{row2}\n")
+}
+
+/// Like `render_bordered_frame` but returns the two rows separately.
+///
+/// This is used when each row must be written via a separate `println!`
+/// call (Claude Code counts each print statement as a separate status row).
+pub fn render_bordered_rows(
+    line1: &str,
+    line2: &str,
+    total_width: usize,
+    border_color: Rgb,
+) -> (String, String) {
+    let inner_width = total_width.saturating_sub(1);
+
+    let color = fg_rgb(border_color);
+    let rst = reset();
+
+    let content1 = fit_to_width(line1, inner_width);
+    let content2 = fit_to_width(line2, inner_width);
+
+    (
+        format!("{color}▐{rst}{content1}"),
+        format!("{color}▐{rst}{content2}"),
+    )
 }

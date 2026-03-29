@@ -1,9 +1,9 @@
-use crate::color::{Rgb, fg_rgb, reset};
+use crate::color::{fg_rgb, reset};
+use crate::config::ColorConfig;
 
 /// Render update/notification messages.
-/// Returns (top_line, bottom_line).
-pub fn render_messages(messages: &[String]) -> (String, String) {
-    let warn_color = fg_rgb(Rgb(0xe5, 0xc0, 0x7b));
+pub fn render_messages(messages: &[String], colors: &ColorConfig) -> (String, String) {
+    let warn_color = fg_rgb(colors.yellow);
     let r = reset();
 
     let top = messages

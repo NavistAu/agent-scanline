@@ -1,4 +1,4 @@
-use claude_statusline::transcript::parse_transcript_lines;
+use claude_scanline::transcript::parse_transcript_lines;
 
 fn lines(raw: &[&str]) -> Vec<String> {
     raw.iter().map(|s| s.to_string()).collect()

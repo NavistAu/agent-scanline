@@ -1,4 +1,4 @@
-use claude_statusline::cache::{CacheEntry, is_stale, now_secs, read_cache, write_cache_atomic};
+use claude_scanline::cache::{CacheEntry, is_stale, now_secs, read_cache, write_cache_atomic};
 use serde_json::json;
 use tempfile::TempDir;
 

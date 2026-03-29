@@ -1,4 +1,4 @@
-use claude_statusline::stdin::StdinData;
+use claude_scanline::stdin::StdinData;
 
 #[test]
 fn parse_minimal_stdin() {
