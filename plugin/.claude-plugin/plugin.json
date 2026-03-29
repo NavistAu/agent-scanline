@@ -1,0 +1,20 @@
+{
+  "name": "claude-scanline",
+  "version": "0.1.0",
+  "description": "Rich ANSI statusline for Claude Code — context usage, workspace info, rate limits, API status, and notifications",
+  "author": {
+    "name": "Joshua Hogendorn"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/ensure-binary.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
