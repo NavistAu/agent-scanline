@@ -6,9 +6,7 @@ use claude_scanline::{
     cache::{self, read_or_refresh},
     color::{Rgb, fg_rgb, reset, session_color},
     columns::{
-        context::{
-            autocompact_adjusted_usage, format_model_name, render_context_bar, render_model_line,
-        },
+        context::{format_model_name, render_context_bar, render_model_line},
         git_col::{render_git_bottom, render_git_top},
         rate_limits::{OverageAmount, render_dual_bar, render_overage_bar},
         status::{build_hourly_buckets, extract_components, render_sparkline, render_status_sections},
@@ -60,7 +58,7 @@ fn main() {
         (100.0, 0.0, 200_000u64)
     };
 
-    let bar_used_pct = autocompact_adjusted_usage(remaining_pct);
+    let bar_used_pct = used_pct;
 
     // Write context bridge file for GSD compaction hook
     bridge::write_bridge(&data.session_id, remaining_pct, used_pct);

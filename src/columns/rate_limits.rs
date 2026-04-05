@@ -1,4 +1,4 @@
-use crate::color::{Rgb, bg_rgb, bold, fg_rgb, reset};
+use crate::color::{Rgb, bg_rgb, bold, dim, fg_rgb, reset};
 use crate::config::ColorConfig;
 
 /// Formats a duration in seconds to a human-readable string.
@@ -26,12 +26,14 @@ fn window_duration_secs(label: &str) -> u64 {
 
 /// Renders a bar segment with bold text overlaid on fill.
 /// `fill_from_right`: if true, fill grows from the right edge toward the left.
+/// `marker`: optional char index to render a `▏` pace marker with inverted contrast.
 fn render_bar_segment(
     text: &str,
     filled: usize,
     color: Rgb,
     colors: &ColorConfig,
     fill_from_right: bool,
+    marker: Option<usize>,
 ) -> String {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
@@ -45,18 +47,31 @@ fn render_bar_segment(
             i < filled
         };
 
+        let is_marker = marker.map_or(false, |idx| i == idx);
+        let display_ch = if is_marker { '▏' } else { ch };
+
         if is_filled {
             out.push_str(&bg_rgb(color));
-            out.push_str(&fg_rgb(colors.bar_dark_fg));
+            if is_marker {
+                // Dark on colored bg — same contrast as bar text
+                out.push_str(&fg_rgb(colors.bar_dark_fg));
+            } else {
+                out.push_str(&fg_rgb(colors.bar_dark_fg));
+            }
             out.push_str(bold());
-            out.push(ch);
+            out.push(display_ch);
             out.push_str(reset());
         } else {
             out.push_str(&bg_rgb(colors.bar_empty));
-            if ch != ' ' {
-                out.push_str(&fg_rgb(color));
+            if is_marker {
+                // Bright on dark bg — same contrast as bar text
+                out.push_str(&fg_rgb(colors.bar_label_fg));
                 out.push_str(bold());
-                out.push(ch);
+                out.push(display_ch);
+            } else if display_ch != ' ' {
+                out.push_str(&fg_rgb(color));
+                out.push_str(dim());
+                out.push(display_ch);
             } else {
                 out.push(' ');
             }
@@ -69,9 +84,14 @@ fn render_bar_segment(
 
 /// Renders a dual-bar with usage percentage and time remaining.
 ///
-/// Left half: fill grows right-to-left, percentage text overlaid.
-/// Center: `  LABEL  ` with 2-space padding, bold white on bar color.
-/// Right half: fill grows left-to-right, time text overlaid.
+/// Left half: usage fill grows right-to-left, with a `│` pace marker showing
+/// where usage *should* be based on elapsed time. Color reflects deviation:
+/// green (on pace), orange/red (overuse), cyan/purple (underuse).
+///
+/// Center: `  LABEL  ` with 2-space padding, bold dark text on usage color.
+///
+/// Right half: time elapsed fill grows left-to-right. Color is inverted —
+/// green near reset (good), red when far from reset.
 pub fn render_dual_bar(
     label: &str,
     usage_pct: f64,
@@ -90,30 +110,44 @@ pub fn render_dual_bar(
     let left_width = available / 2;
     let right_width = available - left_width;
 
-    let color = colors.threshold(usage_pct);
-
-    // Left half: usage fill grows from right (center) toward left
-    let left_filled = ((usage_pct / 100.0) * left_width as f64).round() as usize;
-    let left_text = format!("{:>width$}", pct_str, width = left_width);
-    let left = render_bar_segment(&left_text, left_filled, color, colors, true);
-
-    // Right half: time elapsed fill grows from left (center) toward right
+    // Compute time elapsed as percentage of window
     let window_secs = window_duration_secs(label);
     let elapsed_secs = window_secs.saturating_sub(time_remaining_secs);
-    let elapsed_pct = if window_secs > 0 {
-        elapsed_secs as f64 / window_secs as f64
+    let time_pct = if window_secs > 0 {
+        (elapsed_secs as f64 / window_secs as f64) * 100.0
     } else {
         0.0
     };
-    let right_filled = (elapsed_pct * right_width as f64).round() as usize;
-    let right_text = format!("{:<width$}", time_str, width = right_width);
-    let right = render_bar_segment(&right_text, right_filled, color, colors, false);
+    let remaining_pct = 100.0 - time_pct;
 
-    // Center label: bold dark text on bar color (matches filled bar segments)
+    // Left bar: usage — colored by deviation from expected pace
+    let usage_color = colors.usage_color(usage_pct, time_pct);
+    let left_filled = ((usage_pct / 100.0) * left_width as f64).round() as usize;
+    let left_text = format!("{:>width$} ", pct_str, width = left_width.saturating_sub(1));
+
+    // Pace marker: position in left bar showing where time_pct maps to.
+    // Left bar fills from right, so 0% is rightmost, 100% is leftmost.
+    let marker = if left_width > 0 && time_pct > 0.0 {
+        let expected_filled = ((time_pct / 100.0) * left_width as f64).round() as usize;
+        let marker_idx = left_width.saturating_sub(expected_filled);
+        let marker_idx = marker_idx.min(left_width.saturating_sub(1));
+        Some(marker_idx)
+    } else {
+        None
+    };
+    let left = render_bar_segment(&left_text, left_filled, usage_color, colors, true, marker);
+
+    // Right bar: time remaining — green near reset, red when far
+    let time_color = colors.time_remaining_color(remaining_pct);
+    let right_filled = ((time_pct / 100.0) * right_width as f64).round() as usize;
+    let right_text = format!(" {:<width$}", time_str, width = right_width.saturating_sub(1));
+    let right = render_bar_segment(&right_text, right_filled, time_color, colors, false, None);
+
+    // Center label: bright text on neutral bar-empty background (divider between bars)
     format!(
         "{left}{}{}{}{center}{}{right}",
-        bg_rgb(color),
-        fg_rgb(colors.bar_dark_fg),
+        bg_rgb(colors.bar_empty),
+        fg_rgb(colors.bar_label_fg),
         bold(),
         reset()
     )
@@ -172,7 +206,7 @@ pub fn render_overage_bar(
     };
     let right_filled = (elapsed_pct * right_width as f64).round() as usize;
     let right_text = format!("{:^width$}", time_str, width = right_width);
-    let right_bar = render_bar_segment(&right_text, right_filled, colors.green, colors, false);
+    let right_bar = render_bar_segment(&right_text, right_filled, colors.green, colors, false, None);
 
     // Left: red bold text on default background
     let label_ansi = format!(

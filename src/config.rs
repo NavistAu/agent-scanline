@@ -178,6 +178,38 @@ impl ColorConfig {
             self.red
         }
     }
+
+    /// Color for usage bar based on how usage tracks against time elapsed.
+    /// Both values on 0–100 scale. Thresholds tighten as the session progresses —
+    /// early deviations are noise, late deviations matter.
+    pub fn usage_color(&self, usage_pct: f64, time_pct: f64) -> Rgb {
+        let remaining = ((100.0 - time_pct) / 100.0).clamp(0.0, 1.0);
+        let green_band = 10.0 * remaining;
+        let warn_band = 20.0 * remaining;
+        let deviation = usage_pct - time_pct;
+        if deviation.abs() < green_band {
+            self.green
+        } else if deviation > 0.0 {
+            if deviation < warn_band { self.orange } else { self.red }
+        } else if deviation > -warn_band {
+            self.cyan
+        } else {
+            self.purple
+        }
+    }
+
+    /// Color for time-remaining bar — green near reset, red when far from reset.
+    pub fn time_remaining_color(&self, remaining_pct: f64) -> Rgb {
+        if remaining_pct < 20.0 {
+            self.green
+        } else if remaining_pct < 50.0 {
+            self.yellow
+        } else if remaining_pct < 80.0 {
+            self.orange
+        } else {
+            self.red
+        }
+    }
 }
 
 // ─── Config loading ──────────────────────────────────────────────────────────
