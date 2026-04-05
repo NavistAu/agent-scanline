@@ -1,5 +1,5 @@
 use crate::debug_log;
-use beachcomber_client::{Client, ClientConfig, CombResult};
+use libbeachcomber::{Client, ClientConfig, CombResult};
 use std::process::Command;
 use std::time::Duration;
 
