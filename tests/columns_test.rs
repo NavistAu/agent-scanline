@@ -81,6 +81,63 @@ fn model_line_with_flags() {
     assert!(!line.contains('💭'));
 }
 
+// ── context_bar narrow-width tests ───────────────────────────────────────────
+
+#[test]
+fn context_bar_narrow_width_100pct() {
+    // total_width=3, pct_str="100% " is 5 chars — should not panic
+    // output must be exactly 3 visible chars wide
+    let bar = render_context_bar(100.0, 3, &ColorConfig::default());
+    let visible = strip_ansi(&bar);
+    assert_eq!(
+        visible.chars().count(),
+        3,
+        "bar width must be exactly total_width=3, got: {:?}",
+        visible
+    );
+}
+
+#[test]
+fn context_bar_narrow_width_75pct() {
+    // total_width=5, pct_str="75% " is 4 chars — should fit and % must appear
+    let bar = render_context_bar(75.0, 5, &ColorConfig::default());
+    let visible = strip_ansi(&bar);
+    assert!(
+        visible.contains('%'),
+        "percent sign must appear in bar of width >= pct_str.len(), got: {:?}",
+        visible
+    );
+}
+
+#[test]
+fn context_bar_wide_no_regression() {
+    // total_width=20 — normal wide bar, must contain the percentage
+    let bar = render_context_bar(75.0, 20, &ColorConfig::default());
+    let visible = strip_ansi(&bar);
+    assert!(
+        visible.contains("75%"),
+        "expected '75%' in wide bar, got: {:?}",
+        visible
+    );
+    assert_eq!(
+        visible.chars().count(),
+        20,
+        "wide bar must be exactly 20 chars wide"
+    );
+}
+
+#[test]
+fn context_bar_zero_pct_no_panic() {
+    // total_width=10, 0% — should return 10-char string without panic
+    let bar = render_context_bar(0.0, 10, &ColorConfig::default());
+    let visible = strip_ansi(&bar);
+    assert_eq!(
+        visible.chars().count(),
+        10,
+        "zero-pct bar must be exactly 10 chars wide"
+    );
+}
+
 // ── autocompact_adjusted_usage tests ─────────────────────────────────────────
 
 #[test]
