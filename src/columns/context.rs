@@ -16,7 +16,8 @@ pub fn autocompact_adjusted_usage(remaining_pct: f64) -> f64 {
 /// so it moves rightward as usage increases.
 pub fn render_context_bar(used_pct: f64, total_width: usize, colors: &ColorConfig) -> String {
     let pct_str = format!("{:.0}% ", used_pct); // trailing space for readability
-    let pct_len = pct_str.len();
+    let pct_chars: Vec<char> = pct_str.chars().collect();
+    let pct_len = pct_chars.len();
 
     let filled = ((used_pct / 100.0) * total_width as f64).round() as usize;
     let filled = filled.min(total_width);
@@ -28,7 +29,7 @@ pub fn render_context_bar(used_pct: f64, total_width: usize, colors: &ColorConfi
     } else {
         0
     };
-    let pct_end = pct_start + pct_len;
+    let pct_end = (pct_start + pct_len).min(total_width);
 
     let color = colors.threshold(used_pct);
     let mut out = String::new();
@@ -36,7 +37,7 @@ pub fn render_context_bar(used_pct: f64, total_width: usize, colors: &ColorConfi
     for i in 0..total_width {
         let is_filled = i < filled;
         let ch = if i >= pct_start && i < pct_end {
-            pct_str.as_bytes()[i - pct_start] as char
+            pct_chars[i - pct_start]
         } else {
             ' '
         };
