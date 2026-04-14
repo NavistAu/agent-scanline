@@ -33,10 +33,25 @@ pub fn get_git_info(cwd: &str) -> GitInfo {
 
 /// Runs `git status --porcelain=v2 --branch` in `cwd` and returns parsed git state.
 /// Returns a default (empty) `GitInfo` on any failure.
+/// Builds a `git` command with defensive env vars for statusline-safe invocation:
+/// - `GIT_OPTIONAL_LOCKS=0`: prevents `.git/index.lock` contention with concurrent user git ops.
+/// - `GIT_TERMINAL_PROMPT=0`: never prompt on tty for credentials.
+/// - `GIT_ASKPASS=true` / `SSH_ASKPASS=true`: suppress GUI credential prompts.
+/// - `GCM_INTERACTIVE=Never`: disables interactive Git Credential Manager flows.
+fn git_cmd(cwd: &str) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "true")
+        .env("SSH_ASKPASS", "true")
+        .env("GCM_INTERACTIVE", "Never")
+        .current_dir(cwd);
+    cmd
+}
+
 fn get_git_info_subprocess(cwd: &str) -> GitInfo {
-    let output = Command::new("git")
+    let output = git_cmd(cwd)
         .args(["status", "--porcelain=v2", "--branch"])
-        .current_dir(cwd)
         .output();
 
     match output {
@@ -68,7 +83,11 @@ fn try_comb(cwd: &str) -> Option<GitInfo> {
     });
 
     match client.get("git", Some(&abs_cwd)) {
-        Ok(CombResult::Hit { data, age_ms, stale }) => {
+        Ok(CombResult::Hit {
+            data,
+            age_ms,
+            stale,
+        }) => {
             debug_log!("git/comb: hit age={age_ms}ms stale={stale}");
             let staged = data.get_i64("staged").unwrap_or(0) as u32;
             let unstaged = data.get_i64("unstaged").unwrap_or(0) as u32;
