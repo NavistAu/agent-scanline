@@ -54,8 +54,18 @@ pub fn render_workspace_top(
     let mut parts: Vec<String> = Vec::new();
 
     if lines_added > 0 || lines_removed > 0 {
-        parts.push(format!("{}+{}{}", fg_rgb(colors.green), lines_added, reset()));
-        parts.push(format!("{}-{}{}", fg_rgb(colors.red), lines_removed, reset()));
+        parts.push(format!(
+            "{}+{}{}",
+            fg_rgb(colors.green),
+            lines_added,
+            reset()
+        ));
+        parts.push(format!(
+            "{}-{}{}",
+            fg_rgb(colors.red),
+            lines_removed,
+            reset()
+        ));
     }
 
     if let Some(tool) = active_tool {
@@ -64,7 +74,13 @@ pub fn render_workspace_top(
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let spinner = SPINNER_CHARS[(secs % 4) as usize];
-        parts.push(format!("{}{} {}{}", fg_rgb(colors.blue), spinner, tool, reset()));
+        parts.push(format!(
+            "{}{} {}{}",
+            fg_rgb(colors.blue),
+            spinner,
+            tool,
+            reset()
+        ));
     }
 
     if running_agents > 0 {
@@ -74,9 +90,6 @@ pub fn render_workspace_top(
     parts.join(" ")
 }
 
-pub fn render_workspace_bottom(
-    short_dir: &str,
-    colors: &ColorConfig,
-) -> String {
+pub fn render_workspace_bottom(short_dir: &str, colors: &ColorConfig) -> String {
     format!("{}{}{}", fg_rgb(colors.dir), short_dir, reset())
 }

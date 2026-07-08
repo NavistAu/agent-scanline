@@ -8,8 +8,10 @@ use claude_scanline::{
     columns::{
         context::{format_model_name, render_context_bar, render_model_line},
         git_col::{render_git_bottom, render_git_top},
-        rate_limits::{OverageAmount, render_dual_bar, render_overage_bar},
-        status::{build_hourly_buckets, extract_components, render_sparkline, render_status_sections},
+        rate_limits::{OverageAmount, consistent_text_align, render_dual_bar, render_overage_bar},
+        status::{
+            build_hourly_buckets, extract_components, render_sparkline, render_status_sections,
+        },
         workspace::{render_workspace_bottom, render_workspace_top, shorten_path},
     },
     config, git,
@@ -69,7 +71,6 @@ fn main() {
         .as_ref()
         .map(|rl| rl.five_hour.used_percentage >= 100.0)
         .unwrap_or(false);
-
 
     let five_hour_pct = data
         .rate_limits
@@ -297,6 +298,11 @@ fn main() {
             }
         };
 
+        let align = consistent_text_align(
+            None, // overage replaces the 5H bar
+            Some((seven_day_pct, seven_day_remaining_secs)),
+            c2_width,
+        );
         let top = render_overage_bar(
             &overage_amount,
             currency_code,
@@ -304,11 +310,37 @@ fn main() {
             c2_width,
             &config.colors,
         );
-        let bot = render_dual_bar("7D", seven_day_pct, seven_day_remaining_secs, c2_width, &config.colors);
+        let bot = render_dual_bar(
+            "7D",
+            seven_day_pct,
+            seven_day_remaining_secs,
+            c2_width,
+            &config.colors,
+            align,
+        );
         (top, bot)
     } else {
-        let top = render_dual_bar("5H", five_hour_pct, five_hour_remaining_secs, c2_width, &config.colors);
-        let bot = render_dual_bar("7D", seven_day_pct, seven_day_remaining_secs, c2_width, &config.colors);
+        let align = consistent_text_align(
+            Some((five_hour_pct, five_hour_remaining_secs)),
+            Some((seven_day_pct, seven_day_remaining_secs)),
+            c2_width,
+        );
+        let top = render_dual_bar(
+            "5H",
+            five_hour_pct,
+            five_hour_remaining_secs,
+            c2_width,
+            &config.colors,
+            align,
+        );
+        let bot = render_dual_bar(
+            "7D",
+            seven_day_pct,
+            seven_day_remaining_secs,
+            c2_width,
+            &config.colors,
+            align,
+        );
         (top, bot)
     };
 
@@ -398,4 +430,3 @@ fn main() {
         println!("{sc}▐{rst}   {}{rst}", compose(&cols_data_bot));
     }
 }
-

@@ -1,5 +1,14 @@
-use crate::color::{Rgb, bg_rgb, bold, dim, fg_rgb, reset};
+use crate::color::{Rgb, bg_rgb, bold, fg_rgb, reset};
 use crate::config::ColorConfig;
+
+/// Controls horizontal placement of the percentage label in the usage bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAlign {
+    /// Right-aligned with trailing space (default): `"  75% "`
+    Right,
+    /// Left-aligned with leading space: `" 75%  "`
+    Left,
+}
 
 /// Formats a duration in seconds to a human-readable string.
 pub fn format_time_remaining(secs: u64) -> String {
@@ -26,7 +35,7 @@ fn window_duration_secs(label: &str) -> u64 {
 
 /// Renders a bar segment with bold text overlaid on fill.
 /// `fill_from_right`: if true, fill grows from the right edge toward the left.
-/// `marker`: optional char index to render a `▏` pace marker with inverted contrast.
+/// `marker`: optional char index to render a `▏` pace marker.
 fn render_bar_segment(
     text: &str,
     filled: usize,
@@ -52,25 +61,19 @@ fn render_bar_segment(
 
         if is_filled {
             out.push_str(&bg_rgb(color));
-            if is_marker {
-                // Dark on colored bg — same contrast as bar text
-                out.push_str(&fg_rgb(colors.bar_dark_fg));
-            } else {
-                out.push_str(&fg_rgb(colors.bar_dark_fg));
-            }
+            out.push_str(&fg_rgb(colors.bar_dark_fg));
             out.push_str(bold());
             out.push(display_ch);
             out.push_str(reset());
         } else {
             out.push_str(&bg_rgb(colors.bar_empty));
             if is_marker {
-                // Bright on dark bg — same contrast as bar text
                 out.push_str(&fg_rgb(colors.bar_label_fg));
                 out.push_str(bold());
                 out.push(display_ch);
             } else if display_ch != ' ' {
-                out.push_str(&fg_rgb(color));
-                out.push_str(dim());
+                out.push_str(&fg_rgb(colors.bar_label_fg));
+                out.push_str(bold());
                 out.push(display_ch);
             } else {
                 out.push(' ');
@@ -80,6 +83,72 @@ fn render_bar_segment(
     }
 
     out
+}
+
+/// Formats text within a bar of `width` chars using the given alignment.
+fn format_bar_text(text: &str, width: usize, align: TextAlign) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    match align {
+        TextAlign::Right => format!("{:>width$} ", text, width = width.saturating_sub(1)),
+        TextAlign::Left => format!(" {:<width$}", text, width = width.saturating_sub(1)),
+    }
+}
+
+/// Computes the pace marker index for the left (usage) bar, given bar width and time_pct.
+fn pace_marker_idx(left_width: usize, time_pct: f64) -> Option<usize> {
+    if left_width > 0 && time_pct > 0.0 {
+        let expected_filled = ((time_pct / 100.0) * left_width as f64).round() as usize;
+        let idx = left_width.saturating_sub(expected_filled);
+        Some(idx.min(left_width.saturating_sub(1)))
+    } else {
+        None
+    }
+}
+
+/// Returns true if the right-aligned percentage text would collide with the marker.
+fn marker_collides_with_text(pct_str: &str, left_width: usize, marker: Option<usize>) -> bool {
+    marker.map_or(false, |m| {
+        let text_len = pct_str.len();
+        let start = left_width.saturating_sub(1).saturating_sub(text_len);
+        let end = start + text_len;
+        m >= start && m < end
+    })
+}
+
+/// Checks whether either of two dual bars needs left-aligned text due to marker collision.
+/// Returns the alignment that both bars should use for visual consistency.
+pub fn consistent_text_align(
+    five_hour: Option<(f64, u64)>, // (usage_pct, time_remaining_secs)
+    seven_day: Option<(f64, u64)>,
+    total_width: usize,
+) -> TextAlign {
+    let center_len = 6; // "  XX  "
+    let available = total_width.saturating_sub(center_len);
+    let left_width = available / 2;
+
+    let check = |usage_pct: f64, time_remaining_secs: u64, label: &str| -> bool {
+        let window_secs = window_duration_secs(label);
+        let elapsed_secs = window_secs.saturating_sub(time_remaining_secs);
+        let time_pct = if window_secs > 0 {
+            (elapsed_secs as f64 / window_secs as f64) * 100.0
+        } else {
+            0.0
+        };
+        let pct_str = format!("{:.0}%", usage_pct);
+        let marker = pace_marker_idx(left_width, time_pct);
+        marker_collides_with_text(&pct_str, left_width, marker)
+    };
+
+    let fh_collides = five_hour.map_or(false, |(u, t)| check(u, t, "5H"));
+    let sd_collides = seven_day.map_or(false, |(u, t)| check(u, t, "7D"));
+
+    if fh_collides || sd_collides {
+        TextAlign::Left
+    } else {
+        TextAlign::Right
+    }
 }
 
 /// Renders a dual-bar with usage percentage and time remaining.
@@ -98,6 +167,7 @@ pub fn render_dual_bar(
     time_remaining_secs: u64,
     total_width: usize,
     colors: &ColorConfig,
+    text_align: TextAlign,
 ) -> String {
     let time_str = format_time_remaining(time_remaining_secs);
     let pct_str = format!("{:.0}%", usage_pct);
@@ -123,24 +193,19 @@ pub fn render_dual_bar(
     // Left bar: usage — colored by deviation from expected pace
     let usage_color = colors.usage_color(usage_pct, time_pct);
     let left_filled = ((usage_pct / 100.0) * left_width as f64).round() as usize;
-    let left_text = format!("{:>width$} ", pct_str, width = left_width.saturating_sub(1));
 
-    // Pace marker: position in left bar showing where time_pct maps to.
-    // Left bar fills from right, so 0% is rightmost, 100% is leftmost.
-    let marker = if left_width > 0 && time_pct > 0.0 {
-        let expected_filled = ((time_pct / 100.0) * left_width as f64).round() as usize;
-        let marker_idx = left_width.saturating_sub(expected_filled);
-        let marker_idx = marker_idx.min(left_width.saturating_sub(1));
-        Some(marker_idx)
-    } else {
-        None
-    };
+    let marker = pace_marker_idx(left_width, time_pct);
+    let left_text = format_bar_text(&pct_str, left_width, text_align);
     let left = render_bar_segment(&left_text, left_filled, usage_color, colors, true, marker);
 
     // Right bar: time remaining — green near reset, red when far
     let time_color = colors.time_remaining_color(remaining_pct);
     let right_filled = ((time_pct / 100.0) * right_width as f64).round() as usize;
-    let right_text = format!(" {:<width$}", time_str, width = right_width.saturating_sub(1));
+    let right_text = format!(
+        " {:<width$}",
+        time_str,
+        width = right_width.saturating_sub(1)
+    );
     let right = render_bar_segment(&right_text, right_filled, time_color, colors, false, None);
 
     // Center label: bright text on neutral bar-empty background (divider between bars)
@@ -187,13 +252,7 @@ pub fn render_overage_bar(
     let right_width = total_width.saturating_sub(label_len);
     if right_width == 0 {
         // Terminal too narrow for the bar, just show the label
-        let label_ansi = format!(
-            "{}{}{}{}",
-            fg_rgb(colors.red),
-            bold(),
-            label,
-            reset()
-        );
+        let label_ansi = format!("{}{}{}{}", fg_rgb(colors.red), bold(), label, reset());
         return label_ansi;
     }
 
@@ -206,16 +265,11 @@ pub fn render_overage_bar(
     };
     let right_filled = (elapsed_pct * right_width as f64).round() as usize;
     let right_text = format!("{:^width$}", time_str, width = right_width);
-    let right_bar = render_bar_segment(&right_text, right_filled, colors.green, colors, false, None);
+    let right_bar =
+        render_bar_segment(&right_text, right_filled, colors.green, colors, false, None);
 
     // Left: red bold text on default background
-    let label_ansi = format!(
-        "{}{}{}{}",
-        fg_rgb(colors.red),
-        bold(),
-        label,
-        reset()
-    );
+    let label_ansi = format!("{}{}{}{}", fg_rgb(colors.red), bold(), label, reset());
 
     format!("{label_ansi}{right_bar}")
 }

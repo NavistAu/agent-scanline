@@ -40,7 +40,10 @@ fn workspace_top_lines_and_tools() {
     assert!(stripped.contains("+42"), "expected +42 in: {stripped}");
     assert!(stripped.contains("-7"), "expected -7 in: {stripped}");
     assert!(stripped.contains("bash"), "expected 'bash' in: {stripped}");
-    assert!(stripped.contains('3'), "expected agent count in: {stripped}");
+    assert!(
+        stripped.contains('3'),
+        "expected agent count in: {stripped}"
+    );
     assert!(stripped.contains('\u{23f3}'), "expected ⏳ in: {stripped}");
 }
 

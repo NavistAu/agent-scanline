@@ -33,7 +33,6 @@ pub fn session_color(session_id: &str) -> Rgb {
     SESSION_PALETTE[idx]
 }
 
-
 /// Returns an ANSI truecolor foreground escape sequence for the given RGB value.
 pub fn fg_rgb(c: Rgb) -> String {
     format!("\x1b[38;2;{};{};{}m", c.0, c.1, c.2)

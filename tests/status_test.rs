@@ -1,7 +1,6 @@
 use claude_scanline::color::strip_ansi;
 use claude_scanline::columns::status::{
-    build_hourly_buckets, render_sparkline, render_status_sections,
-    severity_to_block,
+    build_hourly_buckets, render_sparkline, render_status_sections, severity_to_block,
 };
 use claude_scanline::config::ColorConfig;
 

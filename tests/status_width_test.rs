@@ -44,6 +44,14 @@ fn sparkline_and_status_sections_are_24_chars() {
     ];
     let sections = render_status_sections(&components, 24, &colors);
 
-    assert_eq!(visible_width(&sparkline), 24, "sparkline should be 24 chars");
-    assert_eq!(visible_width(&sections), 24, "status sections should be 24 chars");
+    assert_eq!(
+        visible_width(&sparkline),
+        24,
+        "sparkline should be 24 chars"
+    );
+    assert_eq!(
+        visible_width(&sections),
+        24,
+        "status sections should be 24 chars"
+    );
 }

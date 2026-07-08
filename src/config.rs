@@ -141,11 +141,20 @@ pub struct ColorConfig {
     pub cyan: Rgb,
     #[serde(default = "default_dir", deserialize_with = "deserialize_hex_color")]
     pub dir: Rgb,
-    #[serde(default = "default_bar_empty", deserialize_with = "deserialize_hex_color")]
+    #[serde(
+        default = "default_bar_empty",
+        deserialize_with = "deserialize_hex_color"
+    )]
     pub bar_empty: Rgb,
-    #[serde(default = "default_bar_dark_fg", deserialize_with = "deserialize_hex_color")]
+    #[serde(
+        default = "default_bar_dark_fg",
+        deserialize_with = "deserialize_hex_color"
+    )]
     pub bar_dark_fg: Rgb,
-    #[serde(default = "default_bar_label_fg", deserialize_with = "deserialize_hex_color")]
+    #[serde(
+        default = "default_bar_label_fg",
+        deserialize_with = "deserialize_hex_color"
+    )]
     pub bar_label_fg: Rgb,
 }
 
@@ -190,7 +199,11 @@ impl ColorConfig {
         if deviation.abs() < green_band {
             self.green
         } else if deviation > 0.0 {
-            if deviation < warn_band { self.orange } else { self.red }
+            if deviation < warn_band {
+                self.orange
+            } else {
+                self.red
+            }
         } else if deviation > -warn_band {
             self.cyan
         } else {

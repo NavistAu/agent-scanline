@@ -79,9 +79,7 @@ pub fn terminal_width() -> usize {
         use std::fs::File;
         use std::os::unix::io::AsRawFd;
         if let Ok(tty) = File::open("/dev/tty") {
-            let borrowed = unsafe {
-                std::os::unix::io::BorrowedFd::borrow_raw(tty.as_raw_fd())
-            };
+            let borrowed = unsafe { std::os::unix::io::BorrowedFd::borrow_raw(tty.as_raw_fd()) };
             if let Some((Width(w), _)) = terminal_size_of(borrowed) {
                 return w as usize;
             }
