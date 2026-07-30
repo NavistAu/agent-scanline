@@ -34,10 +34,10 @@ pub fn render_git_top(git: &GitInfo, colors: &ColorConfig) -> String {
     parts.join(" ")
 }
 
-/// Bottom line: branch + ahead/behind + worktree marker.
+/// Bottom line: branch + ahead/behind + worktree name.
 pub fn render_git_bottom(
     git: &GitInfo,
-    worktree_branch: Option<&str>,
+    worktree: Option<&str>,
     colors: &ColorConfig,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -58,8 +58,13 @@ pub fn render_git_bottom(
         }
     }
 
-    if worktree_branch.is_some() {
-        parts.push("\u{2325}wt".to_string());
+    if let Some(name) = worktree {
+        parts.push(format!(
+            "{}\u{2325}{}{}",
+            fg_rgb(colors.cyan),
+            name,
+            reset()
+        ));
     }
 
     parts.join(" ")

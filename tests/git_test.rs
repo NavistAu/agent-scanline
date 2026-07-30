@@ -64,3 +64,62 @@ fn parse_empty_output() {
     assert_eq!(info.behind, 0);
     assert!(!info.dirty);
 }
+
+// ─── worktree detection ──────────────────────────────────────────────────────
+
+use claude_scanline::git::{detect_worktree_name, worktree_name_from_gitdir};
+
+#[test]
+fn gitdir_linked_worktree() {
+    let content = "gitdir: /home/u/repo/.git/worktrees/my-feature\n";
+    assert_eq!(
+        worktree_name_from_gitdir(content),
+        Some("my-feature".to_string())
+    );
+}
+
+#[test]
+fn gitdir_not_a_worktree_path() {
+    // e.g. a submodule gitdir pointer
+    assert_eq!(
+        worktree_name_from_gitdir("gitdir: /home/u/repo/.git/modules/sub\n"),
+        None
+    );
+}
+
+#[test]
+fn gitdir_garbage_content() {
+    assert_eq!(worktree_name_from_gitdir("not a gitdir file"), None);
+    assert_eq!(worktree_name_from_gitdir(""), None);
+}
+
+#[test]
+fn detect_main_worktree_is_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join(".git")).unwrap();
+    let sub = tmp.path().join("src");
+    std::fs::create_dir(&sub).unwrap();
+    assert_eq!(detect_worktree_name(sub.to_str().unwrap()), None);
+}
+
+#[test]
+fn detect_linked_worktree_walks_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join(".git"),
+        "gitdir: /main/repo/.git/worktrees/fix-123\n",
+    )
+    .unwrap();
+    let sub = tmp.path().join("src/columns");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert_eq!(
+        detect_worktree_name(sub.to_str().unwrap()),
+        Some("fix-123".to_string())
+    );
+}
+
+#[test]
+fn detect_no_repo_is_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_eq!(detect_worktree_name(tmp.path().to_str().unwrap()), None);
+}

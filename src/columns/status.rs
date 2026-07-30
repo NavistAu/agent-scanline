@@ -126,6 +126,12 @@ fn parse_iso_to_unix_secs(ts: &str) -> Option<i64> {
 pub fn build_hourly_buckets(incidents: &[serde_json::Value], hours: usize) -> Vec<String> {
     let mut buckets: Vec<String> = vec!["none".to_string(); hours];
 
+    // hours == 0 when the status column is dropped; `hours - 1` below would
+    // underflow.
+    if hours == 0 {
+        return buckets;
+    }
+
     // Use real wall-clock time so the 24h window is always current.
     // The old approach used the latest incident timestamp, which meant
     // the sparkline was frozen when there were no recent incidents.

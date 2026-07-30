@@ -116,6 +116,39 @@ fn try_comb(cwd: &str) -> Option<GitInfo> {
     }
 }
 
+/// Returns the linked-worktree name for `cwd`, or `None` in a main worktree.
+///
+/// Pure filesystem detection (no subprocess): walks up from `cwd` looking for
+/// `.git`. In a linked worktree `.git` is a file containing
+/// `gitdir: <main>/.git/worktrees/<name>`; the final path component is the
+/// worktree name.
+pub fn detect_worktree_name(cwd: &str) -> Option<String> {
+    let mut dir = std::path::Path::new(cwd);
+    loop {
+        let dotgit = dir.join(".git");
+        if dotgit.is_file() {
+            let content = std::fs::read_to_string(&dotgit).ok()?;
+            return worktree_name_from_gitdir(&content);
+        }
+        if dotgit.is_dir() {
+            return None;
+        }
+        dir = dir.parent()?;
+    }
+}
+
+/// Extracts the worktree name from the contents of a `.git` gitdir file.
+pub fn worktree_name_from_gitdir(content: &str) -> Option<String> {
+    let path = content.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    let mut parts = path.split('/').rev();
+    let name = parts.next()?;
+    if parts.next()? == "worktrees" && !name.is_empty() {
+        Some(name.to_string())
+    } else {
+        None
+    }
+}
+
 /// Parses the output of `git status --porcelain=v2 --branch`.
 pub fn parse_porcelain_v2(output: &str) -> GitInfo {
     let mut info = GitInfo::default();

@@ -108,3 +108,14 @@ fn build_hourly_buckets_empty_incidents() {
         "all buckets should be 'none' with no incidents"
     );
 }
+
+#[test]
+fn build_hourly_buckets_zero_hours() {
+    // hours == 0 (status column dropped) must not underflow
+    let incidents = vec![serde_json::json!({
+        "impact": "major",
+        "created_at": "2026-01-01T00:00:00Z",
+        "resolved_at": null
+    })];
+    assert!(build_hourly_buckets(&incidents, 0).is_empty());
+}

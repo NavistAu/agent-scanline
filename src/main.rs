@@ -4,7 +4,7 @@ use std::path::Path;
 use claude_scanline::{
     bridge,
     cache::{self, read_or_refresh},
-    color::{Rgb, fg_rgb, reset, session_color},
+    color::{Rgb, fg_rgb, reset, session_color, visible_width},
     columns::{
         context::{format_model_name, render_context_bar, render_model_line},
         git_col::{render_git_bottom, render_git_top},
@@ -199,8 +199,23 @@ fn main() {
     // C3: git diff + branch (Droppable 18)
     // C4: workspace (Flex, shrinks to 0)
     // C5: status sparkline + dots (Droppable 24)
+    // C3: git diff + branch (rendered before layout so the column can size to
+    // content — a worktree name would be useless truncated to a fixed 18).
+    // Worktree name: stdin (Claude-managed worktrees) first, else filesystem
+    // detection so manually-entered `git worktree` checkouts show too.
+    let detected_worktree = git::detect_worktree_name(cwd);
+    let worktree_name = data
+        .worktree
+        .as_ref()
+        .and_then(|wt| wt.name.as_deref().or(wt.branch.as_deref()))
+        .or(detected_worktree.as_deref());
+    let c3_top = render_git_top(&git_info, &config.colors);
+    let c3_bot = render_git_bottom(&git_info, worktree_name, &config.colors);
+
     let bar_width = 28;
-    let git_width = 18;
+    let git_width = visible_width(&c3_top)
+        .max(visible_width(&c3_bot))
+        .clamp(18, 36);
     let cols = vec![
         ColumnDef {
             sizing: ColumnSizing::Fixed(bar_width),
@@ -343,11 +358,6 @@ fn main() {
         );
         (top, bot)
     };
-
-    // C3: git diff + branch
-    let worktree_branch = data.worktree.as_ref().and_then(|wt| wt.branch.as_deref());
-    let c3_top = render_git_top(&git_info, &config.colors);
-    let c3_bot = render_git_bottom(&git_info, worktree_branch, &config.colors);
 
     // C4: workspace
     let c4_top = render_workspace_top(
