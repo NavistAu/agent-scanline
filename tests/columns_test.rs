@@ -154,3 +154,19 @@ fn autocompact_high_raw_usage() {
     let adjusted = autocompact_adjusted_usage(30.0);
     assert!(adjusted > 75.0, "expected adjusted > 75, got {}", adjusted);
 }
+
+#[test]
+fn git_bottom_shows_worktree_name() {
+    use claude_scanline::columns::git_col::render_git_bottom;
+    use claude_scanline::git::GitInfo;
+    let colors = ColorConfig::default();
+    let git = GitInfo {
+        branch: Some("feat/x".to_string()),
+        ..Default::default()
+    };
+    let bot = render_git_bottom(&git, Some("feat-x"), &colors);
+    assert_eq!(strip_ansi(&bot), "\u{e0a0} feat/x \u{2325}feat-x");
+
+    let bot_none = render_git_bottom(&git, None, &colors);
+    assert_eq!(strip_ansi(&bot_none), "\u{e0a0} feat/x");
+}
