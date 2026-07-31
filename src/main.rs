@@ -6,7 +6,10 @@ use claude_scanline::{
     cache::{self, read_or_refresh},
     color::{Rgb, fg_rgb, reset, session_color, visible_width},
     columns::{
-        context::{format_model_name, render_context_bar, render_model_line},
+        context::{
+            find_model_meter, format_model_name, render_context_bar, render_model_line,
+            render_model_quota_bar,
+        },
         git_col::{render_git_bottom, render_git_top},
         rate_limits::{OverageAmount, consistent_text_align, render_dual_bar, render_overage_bar},
         status::{
@@ -175,6 +178,11 @@ fn main() {
         .and_then(|p| read_or_refresh(&p, "claude-usage"))
         .map(|e| e.data);
 
+    // ── OAuth usage data (per-model quota meters) ─────────────────────────────
+    let oauth_usage_data = cache_path("oauth-usage.json")
+        .and_then(|p| read_or_refresh(&p, "oauth-usage"))
+        .map(|e| e.data);
+
     // ── Status / incidents data ─────────────────────────────────────────────
     let empty_status = serde_json::Value::Null;
     let components = extract_components(status_data.as_ref().unwrap_or(&empty_status));
@@ -280,7 +288,19 @@ fn main() {
     let agent_name = data.agent.as_ref().map(|a| a.name.as_str());
     let session_name = transcript_info.session_name.as_deref();
 
-    let c1_bot = render_model_line(&model_name, is_fast, is_thinking, agent_name, session_name);
+    // When the current model has its own quota meter, the model line becomes a
+    // quota bar (name + percentage); otherwise the plain model line.
+    let model_meter = oauth_usage_data
+        .as_ref()
+        .and_then(|d| find_model_meter(d, &data.model.id, &data.model.display_name));
+    let c1_bot = if let Some(meter) = model_meter {
+        let remaining = meter
+            .resets_at_secs
+            .map(|r| (r.max(0) as u64).saturating_sub(now_secs));
+        render_model_quota_bar(&model_name, meter.pct, remaining, c1_width, &config.colors)
+    } else {
+        render_model_line(&model_name, is_fast, is_thinking, agent_name, session_name)
+    };
 
     // C2: rate limits or credit bar (full width = layout.widths[1])
     let c2_width = layout.widths[1];

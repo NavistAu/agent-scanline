@@ -170,3 +170,97 @@ fn git_bottom_shows_worktree_name() {
     let bot_none = render_git_bottom(&git, None, &colors);
     assert_eq!(strip_ansi(&bot_none), "\u{e0a0} feat/x");
 }
+
+// ─── model quota bar ─────────────────────────────────────────────────────────
+
+use claude_scanline::columns::context::{ModelMeter, find_model_meter, render_model_quota_bar};
+
+fn usage_fixture() -> serde_json::Value {
+    serde_json::json!({
+        "limits": [
+            {"kind": "session", "percent": 8, "resets_at": "2026-07-30T12:40:00+00:00", "scope": null},
+            {"kind": "weekly_all", "percent": 18, "resets_at": "2026-08-01T08:00:00+00:00", "scope": null},
+            {"kind": "weekly_scoped", "percent": 11, "resets_at": "2026-08-01T07:59:59+00:00",
+             "scope": {"model": {"id": null, "display_name": "Fable"}, "surface": null}}
+        ]
+    })
+}
+
+#[test]
+fn find_model_meter_matches_by_id() {
+    let meter = find_model_meter(&usage_fixture(), "claude-fable-5", "Fable 5").unwrap();
+    assert_eq!(meter.pct, 11.0);
+    assert!(meter.resets_at_secs.is_some());
+}
+
+#[test]
+fn find_model_meter_no_match_for_unmetered_model() {
+    assert_eq!(
+        find_model_meter(&usage_fixture(), "claude-opus-5", "Opus 5"),
+        None
+    );
+}
+
+#[test]
+fn find_model_meter_ignores_unscoped_limits() {
+    // weekly_all/session must never match even though they have no scope
+    let usage = serde_json::json!({"limits": [
+        {"kind": "weekly_all", "percent": 50, "resets_at": null, "scope": null}
+    ]});
+    assert_eq!(find_model_meter(&usage, "claude-fable-5", "Fable 5"), None);
+}
+
+#[test]
+fn find_model_meter_null_data() {
+    assert_eq!(
+        find_model_meter(&serde_json::Value::Null, "claude-fable-5", "Fable 5"),
+        None
+    );
+}
+
+#[test]
+fn model_quota_bar_shows_name_and_pct() {
+    let colors = ColorConfig::default();
+    // 3.5 days remaining of the 7-day window
+    let bar = render_model_quota_bar("Fable5-200K", 42.0, Some(302400), 28, &colors);
+    let visible = strip_ansi(&bar);
+    assert_eq!(visible_width(&bar), 28);
+    assert!(visible.contains("Fable5-200K"));
+    assert!(visible.contains("42%"));
+    // pace marker at ~50% of width
+    assert!(visible.contains('▏'));
+}
+
+#[test]
+fn model_quota_bar_no_marker_without_reset() {
+    let colors = ColorConfig::default();
+    let bar = render_model_quota_bar("Fable5-200K", 42.0, None, 28, &colors);
+    let visible = strip_ansi(&bar);
+    assert!(!visible.contains('▏'));
+    assert!(visible.contains("42%"));
+}
+
+#[test]
+fn model_quota_bar_marker_collision_moves_pct() {
+    let colors = ColorConfig::default();
+    // ~89% of the window elapsed: marker index 25 lands inside the
+    // right-aligned pct region (24..27), so the pct must move next to the name.
+    let bar = render_model_quota_bar("Fable5-200K", 42.0, Some(64_700), 28, &colors);
+    let visible = strip_ansi(&bar);
+    let name_end = visible.find("Fable5-200K").unwrap() + "Fable5-200K".len();
+    let pct_pos = visible.find("42%").unwrap();
+    assert!(pct_pos <= name_end + 2, "pct should sit next to the name: {visible:?}");
+}
+
+#[test]
+fn model_quota_bar_zero_width() {
+    let colors = ColorConfig::default();
+    assert_eq!(render_model_quota_bar("Fable5-200K", 42.0, Some(1), 0, &colors), "");
+}
+
+#[test]
+fn model_quota_bar_meter_type_is_public() {
+    // ModelMeter fields are part of the public API used by main.rs
+    let m = ModelMeter { pct: 1.0, resets_at_secs: None };
+    assert_eq!(m.pct, 1.0);
+}
