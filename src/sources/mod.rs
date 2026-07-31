@@ -1,6 +1,7 @@
 pub mod anthropic;
 pub mod claude_usage;
 pub mod exchange;
+pub mod oauth_usage;
 pub mod op;
 pub mod status_api;
 
@@ -20,6 +21,7 @@ pub fn run_refresh(source: &str, config: &AppConfig) {
         "exchange" => exchange::refresh_exchange(config),
         "auth" => op::refresh_auth(config),
         "claude-usage" => claude_usage::refresh_credits(),
+        "oauth-usage" => oauth_usage::refresh_usage(),
         _ => eprintln!("Unknown refresh source: {source}"),
     }
 }

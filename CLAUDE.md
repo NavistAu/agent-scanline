@@ -62,6 +62,8 @@ Background-refreshed via `cache.rs` read-or-refresh pattern. Each source writes 
 - `anthropic` — API credit balance
 - `exchange` — currency exchange rates
 - `op` — 1Password auth token refresh
+- `claude_usage` — claude.ai prepaid credit balance (session key from the Claude Usage app script)
+- `oauth_usage` — `/api/oauth/usage` rate-limit meters incl. per-model quotas (Claude Code OAuth token from `~/.claude/.credentials.json` or macOS Keychain)
 
 ### Key design constraints
 

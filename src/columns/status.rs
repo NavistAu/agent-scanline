@@ -93,7 +93,7 @@ fn severity_rank(s: &str) -> u8 {
     }
 }
 
-fn parse_iso_to_unix_secs(ts: &str) -> Option<i64> {
+pub fn parse_iso_to_unix_secs(ts: &str) -> Option<i64> {
     let ts = ts.trim();
     if ts.len() < 19 {
         return None;

@@ -36,7 +36,7 @@ fn window_duration_secs(label: &str) -> u64 {
 /// Renders a bar segment with bold text overlaid on fill.
 /// `fill_from_right`: if true, fill grows from the right edge toward the left.
 /// `marker`: optional char index to render a `▏` pace marker.
-fn render_bar_segment(
+pub(crate) fn render_bar_segment(
     text: &str,
     filled: usize,
     color: Rgb,
