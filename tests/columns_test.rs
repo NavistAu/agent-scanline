@@ -164,11 +164,40 @@ fn git_bottom_shows_worktree_name() {
         branch: Some("feat/x".to_string()),
         ..Default::default()
     };
+    // Name not a substring of the branch: icon in the reserved slot + name appended
     let bot = render_git_bottom(&git, Some("feat-x"), &colors);
-    assert_eq!(strip_ansi(&bot), "\u{e0a0} feat/x \u{2325}feat-x");
+    assert_eq!(strip_ansi(&bot), "\u{e0a0}\u{2325}feat/x feat-x");
 
+    // No worktree: the icon slot stays as a space so the branch doesn't shift
     let bot_none = render_git_bottom(&git, None, &colors);
     assert_eq!(strip_ansi(&bot_none), "\u{e0a0} feat/x");
+}
+
+#[test]
+fn git_bottom_compacts_worktree_substring_of_branch() {
+    use claude_scanline::color::fg_rgb;
+    use claude_scanline::columns::git_col::render_git_bottom;
+    use claude_scanline::git::GitInfo;
+    let colors = ColorConfig::default();
+    let git = GitInfo {
+        branch: Some("feat/worktree-display".to_string()),
+        ..Default::default()
+    };
+    let bot = render_git_bottom(&git, Some("worktree-display"), &colors);
+    // No repeated name — just the branch with the substring recoloured
+    assert_eq!(strip_ansi(&bot), "\u{e0a0}\u{2325}feat/worktree-display");
+    // The matched substring is preceded by the cyan escape
+    let cyan_name = format!("{}worktree-display", fg_rgb(colors.cyan));
+    assert!(bot.contains(&cyan_name), "substring not recoloured: {bot:?}");
+}
+
+#[test]
+fn git_bottom_worktree_without_branch() {
+    use claude_scanline::columns::git_col::render_git_bottom;
+    use claude_scanline::git::GitInfo;
+    let colors = ColorConfig::default();
+    let bot = render_git_bottom(&GitInfo::default(), Some("demo"), &colors);
+    assert_eq!(strip_ansi(&bot), "\u{2325}demo");
 }
 
 // ─── model quota bar ─────────────────────────────────────────────────────────
