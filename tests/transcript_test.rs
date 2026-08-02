@@ -126,3 +126,62 @@ fn touched_files_dedupe_consecutive() {
     let info = parse_transcript_lines(&input);
     assert_eq!(info.touched_files, vec!["/repo/a.rs"]);
 }
+
+// --- scan_agent_touches tests ---
+
+use claude_scanline::transcript::scan_agent_touches;
+use std::collections::HashMap;
+
+#[test]
+fn scan_agents_missing_dir_is_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut offsets = HashMap::new();
+    let touched = scan_agent_touches(&tmp.path().join("subagents"), &mut offsets);
+    assert!(touched.is_empty());
+    assert!(offsets.is_empty());
+}
+
+#[test]
+fn scan_agents_collects_and_advances_offsets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("subagents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("agent-1.jsonl");
+    std::fs::write(
+        &f,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/repo/a.rs"}}]}}
+"#,
+    )
+    .unwrap();
+
+    let mut offsets = HashMap::new();
+    let touched = scan_agent_touches(&dir, &mut offsets);
+    assert_eq!(touched, vec!["/repo/a.rs"]);
+    let off = *offsets.get("agent-1.jsonl").unwrap();
+    assert!(off > 0);
+
+    // second scan from stored offset: nothing new
+    let touched2 = scan_agent_touches(&dir, &mut offsets);
+    assert!(touched2.is_empty());
+
+    // append a new line; only the delta is returned
+    use std::io::Write;
+    let mut fh = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
+    writeln!(
+        fh,
+        r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Write","input":{{"file_path":"/repo/b.rs"}}}}]}}}}"#
+    )
+    .unwrap();
+    let touched3 = scan_agent_touches(&dir, &mut offsets);
+    assert_eq!(touched3, vec!["/repo/b.rs"]);
+}
+
+#[test]
+fn scan_agents_ignores_non_jsonl() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("subagents");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("agent-1.meta.json"), "{}").unwrap();
+    let mut offsets = HashMap::new();
+    assert!(scan_agent_touches(&dir, &mut offsets).is_empty());
+}

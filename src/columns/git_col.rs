@@ -41,11 +41,7 @@ pub fn render_git_top(git: &GitInfo, colors: &ColorConfig) -> String {
 /// branch text never shifts. When the worktree name is a substring of the
 /// branch, that part of the branch is recoloured cyan instead of repeating
 /// the name; otherwise the name is appended in cyan.
-pub fn render_git_bottom(
-    git: &GitInfo,
-    worktree: Option<&str>,
-    colors: &ColorConfig,
-) -> String {
+pub fn render_git_bottom(git: &GitInfo, worktree: Option<&str>, colors: &ColorConfig) -> String {
     let worktree = worktree.filter(|n| !n.is_empty());
     let mut parts: Vec<String> = Vec::new();
 
@@ -89,7 +85,12 @@ pub fn render_git_bottom(
             parts.push(format!("{}{}{}", fg_rgb(colors.cyan), name, reset()));
         }
     } else if let Some(name) = worktree {
-        parts.push(format!("{}\u{2325}{}{}", fg_rgb(colors.cyan), name, reset()));
+        parts.push(format!(
+            "{}\u{2325}{}{}",
+            fg_rgb(colors.cyan),
+            name,
+            reset()
+        ));
     }
 
     parts.join(" ")
