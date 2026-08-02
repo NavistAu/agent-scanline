@@ -90,6 +90,40 @@ pub fn render_workspace_top(
     parts.join(" ")
 }
 
-pub fn render_workspace_bottom(short_dir: &str, colors: &ColorConfig) -> String {
-    format!("{}{}{}", fg_rgb(colors.dir), short_dir, reset())
+/// Shorten a root-relative subdir to its last two components.
+fn shorten_subdir(subdir: &str) -> String {
+    let parts: Vec<&str> = subdir.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() <= 2 {
+        parts.join("/")
+    } else {
+        format!("\u{2026}/{}", parts[parts.len() - 2..].join("/"))
+    }
+}
+
+/// Bottom line: `project/subdir` where `subdir` is where the agent is
+/// actually working, relative to the repo/worktree root. When the activity is
+/// inside a linked worktree the subdir is drawn in cyan (matching the
+/// worktree indicator in the git column) — the worktree path segment itself
+/// is elided, so `project/.worktrees/tree/subdir` reads as `project/subdir`.
+pub fn render_workspace_bottom(
+    short_dir: &str,
+    subdir: Option<&str>,
+    subdir_in_worktree: bool,
+    colors: &ColorConfig,
+) -> String {
+    let mut out = format!("{}{}{}", fg_rgb(colors.dir), short_dir, reset());
+    if let Some(sub) = subdir.filter(|s| !s.is_empty()) {
+        let color = if subdir_in_worktree {
+            colors.cyan
+        } else {
+            colors.dir
+        };
+        out.push_str(&format!(
+            "{}/{}{}",
+            fg_rgb(color),
+            shorten_subdir(sub),
+            reset()
+        ));
+    }
+    out
 }

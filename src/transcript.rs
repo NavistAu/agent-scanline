@@ -13,6 +13,12 @@ pub struct TranscriptInfo {
     pub running_agents: usize,
     /// Session name derived from a custom-title event or the slug field.
     pub session_name: Option<String>,
+    /// Paths touched by Edit/Write/NotebookEdit tool_uses, in transcript
+    /// order (consecutive repeats deduped) — where the agent's work actually
+    /// is, which may differ from the session cwd (models that work via
+    /// absolute paths in worktrees never move the cwd). The consumer walks
+    /// this back-to-front for the most recent path it can accept.
+    pub touched_files: Vec<String>,
 }
 
 /// Internal representation of a single JSONL line in a Claude Code transcript.
@@ -26,6 +32,40 @@ struct TranscriptLine {
     status: Option<String>,
     title: Option<String>,
     slug: Option<String>,
+    message: Option<serde_json::Value>,
+}
+
+/// Tool names whose `file_path`-style input marks where work is happening.
+const FILE_TOUCH_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
+
+/// Append the file paths touched by Edit/Write/NotebookEdit tool_uses inside
+/// an `assistant` line's `message.content` array, deduping consecutive
+/// repeats.
+fn collect_touched_in_message(message: &serde_json::Value, out: &mut Vec<String>) {
+    let Some(content) = message.get("content").and_then(|c| c.as_array()) else {
+        return;
+    };
+    for item in content {
+        if item["type"].as_str() != Some("tool_use") {
+            continue;
+        }
+        if !item["name"]
+            .as_str()
+            .is_some_and(|n| FILE_TOUCH_TOOLS.contains(&n))
+        {
+            continue;
+        }
+        let Some(input) = item.get("input") else {
+            continue;
+        };
+        if let Some(path) = input["file_path"]
+            .as_str()
+            .or_else(|| input["notebook_path"].as_str())
+            && out.last().map(String::as_str) != Some(path)
+        {
+            out.push(path.to_string());
+        }
+    }
 }
 
 /// Parse a slice of raw JSON lines and return a `TranscriptInfo` summary.
@@ -42,6 +82,7 @@ pub fn parse_transcript_lines(lines: &[String]) -> TranscriptInfo {
     let mut active_tools: HashMap<String, String> = HashMap::new();
     let mut running_agent_ids: HashSet<String> = HashSet::new();
     let mut session_name: Option<String> = None;
+    let mut touched_files: Vec<String> = Vec::new();
 
     for raw in lines {
         let line: TranscriptLine = match serde_json::from_str(raw) {
@@ -77,6 +118,11 @@ pub fn parse_transcript_lines(lines: &[String]) -> TranscriptInfo {
                     session_name = Some(title);
                 }
             }
+            Some("assistant") => {
+                if let Some(message) = line.message.as_ref() {
+                    collect_touched_in_message(message, &mut touched_files);
+                }
+            }
             _ => {}
         }
 
@@ -94,6 +140,7 @@ pub fn parse_transcript_lines(lines: &[String]) -> TranscriptInfo {
         active_tool,
         running_agents: running_agent_ids.len(),
         session_name,
+        touched_files,
     }
 }
 

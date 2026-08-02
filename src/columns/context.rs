@@ -78,7 +78,11 @@ pub fn render_model_quota_bar(
     let filled = (((usage_pct / 100.0) * width as f64).round() as usize).min(width);
     let marker = time_pct.and_then(|t| {
         let idx = ((t / 100.0) * width as f64).round() as usize;
-        if t > 0.0 { Some(idx.min(width - 1)) } else { None }
+        if t > 0.0 {
+            Some(idx.min(width - 1))
+        } else {
+            None
+        }
     });
 
     let pct_str = format!("{:.0}%", usage_pct);

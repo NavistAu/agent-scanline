@@ -188,7 +188,10 @@ fn git_bottom_compacts_worktree_substring_of_branch() {
     assert_eq!(strip_ansi(&bot), "\u{e0a0}\u{2325}feat/worktree-display");
     // The matched substring is preceded by the cyan escape
     let cyan_name = format!("{}worktree-display", fg_rgb(colors.cyan));
-    assert!(bot.contains(&cyan_name), "substring not recoloured: {bot:?}");
+    assert!(
+        bot.contains(&cyan_name),
+        "substring not recoloured: {bot:?}"
+    );
 }
 
 #[test]
@@ -278,18 +281,27 @@ fn model_quota_bar_marker_collision_moves_pct() {
     let visible = strip_ansi(&bar);
     let name_end = visible.find("Fable5-200K").unwrap() + "Fable5-200K".len();
     let pct_pos = visible.find("42%").unwrap();
-    assert!(pct_pos <= name_end + 2, "pct should sit next to the name: {visible:?}");
+    assert!(
+        pct_pos <= name_end + 2,
+        "pct should sit next to the name: {visible:?}"
+    );
 }
 
 #[test]
 fn model_quota_bar_zero_width() {
     let colors = ColorConfig::default();
-    assert_eq!(render_model_quota_bar("Fable5-200K", 42.0, Some(1), 0, &colors), "");
+    assert_eq!(
+        render_model_quota_bar("Fable5-200K", 42.0, Some(1), 0, &colors),
+        ""
+    );
 }
 
 #[test]
 fn model_quota_bar_meter_type_is_public() {
     // ModelMeter fields are part of the public API used by main.rs
-    let m = ModelMeter { pct: 1.0, resets_at_secs: None };
+    let m = ModelMeter {
+        pct: 1.0,
+        resets_at_secs: None,
+    };
     assert_eq!(m.pct, 1.0);
 }
