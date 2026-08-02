@@ -139,7 +139,10 @@ pub fn detect_worktree_name(cwd: &str) -> Option<String> {
 
 /// Extracts the worktree name from the contents of a `.git` gitdir file.
 pub fn worktree_name_from_gitdir(content: &str) -> Option<String> {
-    let path = content.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    let path = content
+        .lines()
+        .find_map(|l| l.strip_prefix("gitdir:"))?
+        .trim();
     let mut parts = path.split('/').rev();
     let name = parts.next()?;
     if parts.next()? == "worktrees" && !name.is_empty() {
@@ -147,6 +150,98 @@ pub fn worktree_name_from_gitdir(content: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Where the agent's file activity actually is, resolved against `cwd`'s
+/// repo family. Lets git status/branch/worktree come from the place work is
+/// happening rather than the (often stale) session cwd.
+#[derive(Debug, PartialEq)]
+pub struct ActivityLocus {
+    /// Repo or worktree root to run git queries in.
+    pub root: String,
+    /// Activity dir relative to `root` ("" when at root).
+    pub subdir: String,
+    /// True when `root` is a linked worktree (`.git` is a gitdir file).
+    pub in_worktree: bool,
+    /// Main-repo root of the family — the "project" for path display.
+    pub project_root: String,
+}
+
+/// Walks up from `dir` to the nearest directory containing `.git`
+/// (dir or gitdir file).
+fn find_repo_root(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut cur = dir;
+    loop {
+        if cur.join(".git").exists() {
+            return Some(cur.to_path_buf());
+        }
+        cur = cur.parent()?;
+    }
+}
+
+/// Extracts the main-repo root from a linked worktree's gitdir file contents
+/// (`gitdir: <main>/.git/worktrees/<name>` → `<main>`).
+pub fn main_repo_from_gitdir(content: &str) -> Option<String> {
+    let path = content
+        .lines()
+        .find_map(|l| l.strip_prefix("gitdir:"))?
+        .trim();
+    let (main, _) = path.split_once("/.git/worktrees/")?;
+    if main.is_empty() {
+        None
+    } else {
+        Some(main.to_string())
+    }
+}
+
+/// Main-repo root for a repo/worktree root: the gitdir target's repo for a
+/// linked worktree, the root itself otherwise.
+fn family_root(root: &std::path::Path) -> std::path::PathBuf {
+    let dotgit = root.join(".git");
+    if dotgit.is_file()
+        && let Ok(content) = std::fs::read_to_string(&dotgit)
+        && let Some(main) = main_repo_from_gitdir(&content)
+    {
+        return std::path::PathBuf::from(main);
+    }
+    root.to_path_buf()
+}
+
+/// Resolves the activity locus for `touched_file` (last file the agent
+/// edited) against the session `cwd`. Returns `None` — meaning "fall back to
+/// cwd behavior" — when the touched file's dir no longer exists, either side
+/// isn't a git repo, or the two belong to different repo families.
+pub fn resolve_activity_locus(cwd: &str, touched_file: &str) -> Option<ActivityLocus> {
+    let locus_dir = std::path::Path::new(touched_file).parent()?;
+    if !locus_dir.is_dir() {
+        return None;
+    }
+    let locus_root = find_repo_root(locus_dir)?;
+    let cwd_root = find_repo_root(std::path::Path::new(cwd))?;
+
+    let locus_family = family_root(&locus_root);
+    let cwd_family = family_root(&cwd_root);
+    let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    if canon(&locus_family) != canon(&cwd_family) {
+        debug_log!(
+            "git/locus: family mismatch {:?} vs {:?}",
+            locus_family,
+            cwd_family
+        );
+        return None;
+    }
+
+    let subdir = locus_dir
+        .strip_prefix(&locus_root)
+        .ok()?
+        .to_string_lossy()
+        .into_owned();
+    Some(ActivityLocus {
+        root: locus_root.to_string_lossy().into_owned(),
+        subdir,
+        in_worktree: locus_root.join(".git").is_file(),
+        project_root: cwd_family.to_string_lossy().into_owned(),
+    })
 }
 
 /// Parses the output of `git status --porcelain=v2 --branch`.

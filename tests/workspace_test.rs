@@ -63,10 +63,43 @@ fn workspace_top_no_agents() {
 
 #[test]
 fn workspace_bottom_shows_dir() {
-    let result = render_workspace_bottom("~/ws/myproject", &colors());
+    let result = render_workspace_bottom("~/ws/myproject", None, false, &colors());
     let stripped = strip_ansi(&result);
     assert!(
         stripped.contains("~/ws/myproject"),
         "expected dir in: {stripped}"
     );
+}
+
+#[test]
+fn workspace_bottom_appends_subdir() {
+    let result = render_workspace_bottom("~/ws/myproject", Some("src/columns"), false, &colors());
+    let stripped = strip_ansi(&result);
+    assert_eq!(stripped, "~/ws/myproject/src/columns");
+}
+
+#[test]
+fn workspace_bottom_empty_subdir_is_plain() {
+    let result = render_workspace_bottom("~/ws/myproject", Some(""), true, &colors());
+    let stripped = strip_ansi(&result);
+    assert_eq!(stripped, "~/ws/myproject");
+}
+
+#[test]
+fn workspace_bottom_worktree_subdir_is_cyan() {
+    let c = colors();
+    let result = render_workspace_bottom("~/ws/myproject", Some("src"), true, &c);
+    let cyan = claude_scanline::color::fg_rgb(c.cyan);
+    assert!(
+        result.contains(&format!("{cyan}/src")),
+        "expected cyan subdir in: {result:?}"
+    );
+    assert_eq!(strip_ansi(&result), "~/ws/myproject/src");
+}
+
+#[test]
+fn workspace_bottom_long_subdir_shortened() {
+    let result = render_workspace_bottom("~/p", Some("a/b/c/d"), false, &colors());
+    let stripped = strip_ansi(&result);
+    assert_eq!(stripped, "~/p/\u{2026}/c/d");
 }

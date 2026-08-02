@@ -101,15 +101,6 @@ fn main() {
         .map(|w| w.resets_at)
         .unwrap_or(0);
 
-    // ── Git info ──────────────────────────────────────────────────────────────
-    let cwd = data
-        .workspace
-        .as_ref()
-        .and_then(|w| w.current_dir.as_deref())
-        .unwrap_or(".");
-
-    let git_info = git::get_git_info(cwd);
-
     // ── Transcript ────────────────────────────────────────────────────────────
     let (transcript_info, new_offset) = if let Some(ref path_str) = data.transcript_path {
         let path = Path::new(path_str);
@@ -138,6 +129,46 @@ fn main() {
         (transcript::TranscriptInfo::default(), 0)
     };
     let _ = new_offset; // used indirectly via cache write above
+
+    // ── Git info / activity locus ─────────────────────────────────────────────
+    let cwd = data
+        .workspace
+        .as_ref()
+        .and_then(|w| w.current_dir.as_deref())
+        .unwrap_or(".");
+
+    // Where the agent last edited a file — fresh from this transcript delta,
+    // else remembered from earlier renders. The session cwd goes stale with
+    // models that never cd and work in worktrees via absolute paths; the edit
+    // trail is the accurate signal for branch/worktree/path display.
+    // Only accepted loci are persisted, so a stray edit outside the repo
+    // family (e.g. ~/.claude/CLAUDE.md) doesn't evict a good worktree locus.
+    let touched_cache_key = format!("activity-{}.json", data.session_id);
+    let locus = transcript_info
+        .touched_files
+        .iter()
+        .rev()
+        .find_map(|f| git::resolve_activity_locus(cwd, f).map(|l| (f.as_str(), l)))
+        .map(|(path, l)| {
+            if let Some(cache_p) = cache_path(&touched_cache_key) {
+                let entry = cache::CacheEntry {
+                    fetched_at: cache::now_secs(),
+                    ttl_secs: 86400,
+                    data: serde_json::Value::String(path.to_string()),
+                };
+                let _ = cache::write_cache_atomic(&cache_p, &entry);
+            }
+            l
+        })
+        .or_else(|| {
+            cache_path(&touched_cache_key)
+                .and_then(|p| cache::read_cache(&p))
+                .and_then(|e| e.data.as_str().map(String::from))
+                .and_then(|f| git::resolve_activity_locus(cwd, &f))
+        });
+    let git_dir: &str = locus.as_ref().map(|l| l.root.as_str()).unwrap_or(cwd);
+
+    let git_info = git::get_git_info(git_dir);
 
     // ── Lines changed from cost ───────────────────────────────────────────────
     let (lines_added, lines_removed) = data
@@ -211,7 +242,7 @@ fn main() {
     // content — a worktree name would be useless truncated to a fixed 18).
     // Worktree name: stdin (Claude-managed worktrees) first, else filesystem
     // detection so manually-entered `git worktree` checkouts show too.
-    let detected_worktree = git::detect_worktree_name(cwd);
+    let detected_worktree = git::detect_worktree_name(git_dir);
     let worktree_name = data
         .worktree
         .as_ref()
@@ -277,9 +308,14 @@ fn main() {
     let c1_width = layout.widths[0];
     let c1_top = render_context_bar(bar_used_pct, c1_width, &config.colors);
 
+    // Path display does two jobs: which project (main-repo root), and where
+    // in it the agent is working (locus subdir, cyan when in a worktree).
     let short_dir = {
         let home = std::env::var("HOME").unwrap_or_default();
-        shorten_path(cwd, &home)
+        match &locus {
+            Some(l) => shorten_path(&l.project_root, &home),
+            None => shorten_path(cwd, &home),
+        }
     };
 
     // Fast mode and thinking mode not exposed in statusline JSON.
@@ -387,7 +423,12 @@ fn main() {
         transcript_info.running_agents,
         &config.colors,
     );
-    let c4_bot = render_workspace_bottom(&short_dir, &config.colors);
+    let c4_bot = render_workspace_bottom(
+        &short_dir,
+        locus.as_ref().map(|l| l.subdir.as_str()),
+        locus.as_ref().is_some_and(|l| l.in_worktree),
+        &config.colors,
+    );
 
     // C5: sparkline (top) + status sections (bottom, same width as sparkline)
     let c5_top = render_sparkline(&sparkline_buckets, &config.colors);

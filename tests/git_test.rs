@@ -123,3 +123,89 @@ fn detect_no_repo_is_none() {
     let tmp = tempfile::tempdir().unwrap();
     assert_eq!(detect_worktree_name(tmp.path().to_str().unwrap()), None);
 }
+
+// --- activity locus tests ---
+
+use claude_scanline::git::{main_repo_from_gitdir, resolve_activity_locus};
+
+/// Builds tmp/repo (main repo with src/) and tmp/repo/.worktrees/feat
+/// (linked worktree with src/columns/), returning (tmp, repo_path).
+fn locus_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    let wt = repo.join(".worktrees/feat");
+    std::fs::create_dir_all(wt.join("src/columns")).unwrap();
+    std::fs::write(
+        wt.join(".git"),
+        format!("gitdir: {}/.git/worktrees/feat\n", repo.display()),
+    )
+    .unwrap();
+    (tmp, repo)
+}
+
+#[test]
+fn locus_same_repo_subdir() {
+    let (_tmp, repo) = locus_fixture();
+    let touched = repo.join("src/a.rs");
+    let locus = resolve_activity_locus(repo.to_str().unwrap(), touched.to_str().unwrap()).unwrap();
+    assert_eq!(locus.root, repo.to_str().unwrap());
+    assert_eq!(locus.subdir, "src");
+    assert!(!locus.in_worktree);
+    assert_eq!(locus.project_root, repo.to_str().unwrap());
+}
+
+#[test]
+fn locus_in_linked_worktree() {
+    let (_tmp, repo) = locus_fixture();
+    let touched = repo.join(".worktrees/feat/src/columns/x.rs");
+    let locus = resolve_activity_locus(repo.to_str().unwrap(), touched.to_str().unwrap()).unwrap();
+    assert_eq!(locus.root, repo.join(".worktrees/feat").to_str().unwrap());
+    assert_eq!(locus.subdir, "src/columns");
+    assert!(locus.in_worktree);
+    assert_eq!(locus.project_root, repo.to_str().unwrap());
+}
+
+#[test]
+fn locus_foreign_repo_rejected() {
+    let (tmp, repo) = locus_fixture();
+    let other = tmp.path().join("other");
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    std::fs::create_dir_all(other.join("lib")).unwrap();
+    let touched = other.join("lib/y.rs");
+    assert_eq!(
+        resolve_activity_locus(repo.to_str().unwrap(), touched.to_str().unwrap()),
+        None
+    );
+}
+
+#[test]
+fn locus_missing_dir_rejected() {
+    let (_tmp, repo) = locus_fixture();
+    let touched = repo.join(".worktrees/removed/src/z.rs");
+    assert_eq!(
+        resolve_activity_locus(repo.to_str().unwrap(), touched.to_str().unwrap()),
+        None
+    );
+}
+
+#[test]
+fn locus_cwd_in_worktree_edit_in_main() {
+    let (_tmp, repo) = locus_fixture();
+    let cwd = repo.join(".worktrees/feat");
+    let touched = repo.join("src/a.rs");
+    let locus = resolve_activity_locus(cwd.to_str().unwrap(), touched.to_str().unwrap()).unwrap();
+    assert_eq!(locus.root, repo.to_str().unwrap());
+    assert!(!locus.in_worktree);
+}
+
+#[test]
+fn main_repo_from_gitdir_parses() {
+    assert_eq!(
+        main_repo_from_gitdir("gitdir: /home/u/repo/.git/worktrees/feat\n"),
+        Some("/home/u/repo".to_string())
+    );
+    assert_eq!(main_repo_from_gitdir("gitdir: /home/u/repo/.git\n"), None);
+    assert_eq!(main_repo_from_gitdir("junk"), None);
+}

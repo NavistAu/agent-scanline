@@ -32,7 +32,7 @@ Claude Code JSON (stdin)
   → stdin.rs (StdinData deserialization)
   → main.rs (orchestrates everything)
     → config.rs     (TOML config from XDG config dir)
-    → git.rs        (git status from cwd)
+    → git.rs        (git status from activity locus, falling back to cwd)
     → transcript.rs (JSONL transcript parsing with seek offsets)
     → cache.rs      (read cached network data, spawn refresh if stale)
     → bridge.rs     (writes context % to tmpfile for external hooks)
@@ -40,6 +40,19 @@ Claude Code JSON (stdin)
     → layout.rs     (column width allocation, fit-to-width, bordered frame)
   → stdout (2-line ANSI output)
 ```
+
+### Activity locus (`git.rs` + `transcript.rs`)
+
+The session cwd goes stale with models that never `cd` and do branch work in
+worktrees via absolute paths. The transcript's Edit/Write/NotebookEdit
+`file_path`s are the accurate signal: the most recent touched path in the same
+repo family as the cwd (same main repo, matched via linked-worktree `gitdir:`
+pointers) becomes the *activity locus*. Git status/branch/worktree detection
+run at the locus root, and the workspace path renders as
+`<project-root>/<locus subdir>` — subdir in cyan when the locus is inside a
+worktree. Accepted loci persist per-session in the cache
+(`activity-<session>.json`); paths outside the repo family are ignored rather
+than evicting a good locus. No locus → plain cwd behavior.
 
 ### Layout engine (`layout.rs`)
 
