@@ -54,6 +54,18 @@ worktree. Accepted loci persist per-session in the cache
 (`activity-<session>.json`); paths outside the repo family are ignored rather
 than evicting a good locus. No locus → plain cwd behavior.
 
+Two extra signal paths keep this accurate in practice:
+- **Seeding**: when a session has no activity entry (first render with this
+  binary, or a wiped cache), the whole transcript is rescanned once from
+  offset 0 — the shared `transcript-pos` offset may already be at EOF. A
+  null-data marker is written when nothing resolves so the full scan never
+  repeats.
+- **Subagent transcripts**: agent edits live in
+  `<transcript dir>/<session>/subagents/*.jsonl`, not the main transcript.
+  Each render scans their deltas (per-file offsets in
+  `agent-pos-<session>.json`, mtime-ordered) and their touches take
+  precedence over main-loop ones in the reverse walk.
+
 ### Layout engine (`layout.rs`)
 
 Columns have three sizing modes: `Fixed(n)`, `Flex` (fills remaining space), and `Droppable(n)` (dropped right-to-left when terminal is too narrow). The layout reserves 1 char for the left border (`▐`). `fit_to_width()` handles ANSI-aware string padding/truncation with Unicode width support.

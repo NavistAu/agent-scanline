@@ -144,8 +144,58 @@ fn main() {
     // Only accepted loci are persisted, so a stray edit outside the repo
     // family (e.g. ~/.claude/CLAUDE.md) doesn't evict a good worktree locus.
     let touched_cache_key = format!("activity-{}.json", data.session_id);
-    let locus = transcript_info
-        .touched_files
+    let agent_pos_key = format!("agent-pos-{}.json", data.session_id);
+
+    let activity_entry = cache_path(&touched_cache_key).and_then(|p| cache::read_cache(&p));
+    // No activity entry means this session's earlier transcript lines were
+    // consumed without touch extraction (first render with this binary, or a
+    // fresh cache) — rescan the whole transcript once to seed the locus. A
+    // null-data marker is written when nothing resolves, so the full scan
+    // never repeats.
+    let seeding = activity_entry.is_none();
+
+    let mut agent_offsets: std::collections::HashMap<String, u64> = if seeding {
+        Default::default()
+    } else {
+        cache_path(&agent_pos_key)
+            .and_then(|p| cache::read_cache(&p))
+            .and_then(|e| serde_json::from_value(e.data).ok())
+            .unwrap_or_default()
+    };
+    let offsets_before = agent_offsets.clone();
+
+    let mut candidates: Vec<String> = if seeding {
+        data.transcript_path
+            .as_deref()
+            .map(|p| transcript::read_transcript(Path::new(p), 0).0.touched_files)
+            .unwrap_or_default()
+    } else {
+        transcript_info.touched_files.clone()
+    };
+
+    // Subagent edits never appear in the main transcript; scan the session's
+    // agent transcripts too. They come after the main-loop touches so the
+    // reverse walk below prefers the most recently active agent's edits.
+    if let Some(path_str) = data.transcript_path.as_deref() {
+        let subagents_dir = Path::new(path_str).with_extension("").join("subagents");
+        candidates.extend(transcript::scan_agent_touches(
+            &subagents_dir,
+            &mut agent_offsets,
+        ));
+    }
+    if agent_offsets != offsets_before
+        && let Some(cache_p) = cache_path(&agent_pos_key)
+        && let Ok(v) = serde_json::to_value(&agent_offsets)
+    {
+        let entry = cache::CacheEntry {
+            fetched_at: cache::now_secs(),
+            ttl_secs: 86400,
+            data: v,
+        };
+        let _ = cache::write_cache_atomic(&cache_p, &entry);
+    }
+
+    let locus = candidates
         .iter()
         .rev()
         .find_map(|f| git::resolve_activity_locus(cwd, f).map(|l| (f.as_str(), l)))
@@ -161,11 +211,23 @@ fn main() {
             l
         })
         .or_else(|| {
-            cache_path(&touched_cache_key)
-                .and_then(|p| cache::read_cache(&p))
-                .and_then(|e| e.data.as_str().map(String::from))
-                .and_then(|f| git::resolve_activity_locus(cwd, &f))
+            activity_entry
+                .as_ref()
+                .and_then(|e| e.data.as_str())
+                .and_then(|f| git::resolve_activity_locus(cwd, f))
         });
+
+    if seeding
+        && locus.is_none()
+        && let Some(cache_p) = cache_path(&touched_cache_key)
+    {
+        let entry = cache::CacheEntry {
+            fetched_at: cache::now_secs(),
+            ttl_secs: 86400,
+            data: serde_json::Value::Null,
+        };
+        let _ = cache::write_cache_atomic(&cache_p, &entry);
+    }
     let git_dir: &str = locus.as_ref().map(|l| l.root.as_str()).unwrap_or(cwd);
 
     let git_info = git::get_git_info(git_dir);

@@ -176,3 +176,37 @@ pub fn read_transcript(path: &Path, start_offset: u64) -> (TranscriptInfo, u64) 
     let info = parse_transcript_lines(&lines);
     (info, new_offset)
 }
+
+/// Scan subagent transcripts (`<session dir>/subagents/*.jsonl`) for touched
+/// file paths. Each file is read from its cached offset in `offsets` (keyed
+/// by file name, updated in place); files are visited in mtime order so the
+/// returned paths end with the most recently active agent's touches. Returns
+/// an empty Vec when the directory doesn't exist.
+pub fn scan_agent_touches(subagents_dir: &Path, offsets: &mut HashMap<String, u64>) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(subagents_dir) else {
+        return Vec::new();
+    };
+
+    let mut files: Vec<(std::time::SystemTime, String, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+                return None;
+            }
+            let name = path.file_name()?.to_str()?.to_string();
+            let mtime = e.metadata().ok()?.modified().ok()?;
+            Some((mtime, name, path))
+        })
+        .collect();
+    files.sort();
+
+    let mut touched: Vec<String> = Vec::new();
+    for (_, name, path) in files {
+        let start = offsets.get(&name).copied().unwrap_or(0);
+        let (info, new_off) = read_transcript(&path, start);
+        touched.extend(info.touched_files);
+        offsets.insert(name, new_off);
+    }
+    touched
+}
