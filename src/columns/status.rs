@@ -83,19 +83,17 @@ pub fn render_status_sections(
     out
 }
 
-/// Compact component status for narrow layouts: ` W A C ` (7 visible cols),
-/// one bold letter per component on a bg colored by its status.
+/// Compact component status for narrow layouts: ` W A C ` (7 visible cols).
+/// Each component is a 2-char segment (space + bold letter) whose background
+/// carries the status color — a miniature of the full bg-strip widget —
+/// followed by one plain trailing space.
 pub fn render_status_compact(components: &[(String, String)], colors: &ColorConfig) -> String {
     if components.is_empty() {
         return String::new();
     }
 
     let mut out = String::new();
-    out.push(' ');
-    for (i, (name, status)) in components.iter().enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
+    for (name, status) in components.iter() {
         let color = component_status_color(status, colors);
         let letter = match name.as_str() {
             "claude.ai" => 'W',
@@ -106,6 +104,7 @@ pub fn render_status_compact(components: &[(String, String)], colors: &ColorConf
         out.push_str(&bg_rgb(color));
         out.push_str(&fg_rgb(colors.bar_dark_fg));
         out.push_str(bold());
+        out.push(' ');
         out.push(letter);
         out.push_str(reset());
     }

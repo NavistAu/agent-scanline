@@ -9,27 +9,44 @@ Shell-script statuslines integrate it by piping their stdin through it;
 scanline is a compiled binary with a render path that must never block, so
 there is no injection point today.
 
-**Planned approach — config-driven widget column via the refresh pattern:**
+**Planned approach — beachcomber as the widget host.** scanline already
+queries the beachcomber daemon with a 50ms budget for git status (`git.rs`
+`try_comb`); widgets fit the same shape, and beachcomber's demand-driven
+lifecycle (warm on query, decay when sessions go quiet) handles scheduling
+for free:
+
+1. **Blob push**: each render, scanline pushes the relevant stdin fields
+   (session_id, model.id, …) into the cache as a virtual provider write,
+   keyed by session. Cheap, non-blocking.
+2. **Widget execution**: a beachcomber script provider runs the widget
+   command — e.g. the chronoclaude fragment fed a reconstructed stdin blob —
+   on beachcomber's poll cadence and writes the fragment back into the cache
+   (`widget:chronoclaude`, per-session path).
+3. **Render**: scanline queries `widget:<name>` alongside the git query and
+   splices the cached fragment into a column. Output is opaque ANSI text;
+   `visible_width()` already handles escapes for layout. Stale values render
+   as-is (beachcomber never blocks a read).
+
+Config sketch on the scanline side:
 
 ```toml
 [[widget]]
 name = "chronoclaude"
-command = ["node", "/path/to/chronoclaude/scripts/statusline-fragment.js"]
-ttl_secs = 5
+comb_key = "widget:chronoclaude"
 ```
 
-- The render path reads `widget-<name>-<session>.json` from the XDG cache and
-  splices the cached fragment into a column (probably alongside the workspace
-  column top line); stale-while-revalidate like every other source.
-- When stale, the statusline spawns `claude-scanline refresh widget:<name>`
-  detached, forwarding the current stdin blob (write to a tmpfile and pass its
-  path, since the refresh subprocess is detached from our stdin). The refresh
-  runs the widget command with the blob on stdin and caches its stdout.
-- Widget output is treated as opaque ANSI text; `visible_width()` already
-  handles escape sequences for layout.
+with the provider definition living in beachcomber config (script provider),
+so scanline stays a pure consumer.
+
+Fallback if the provider route proves awkward (e.g. per-session stdin
+plumbing): spawn `claude-scanline refresh widget:<name>` detached with the
+blob in a tmpfile and cache the output in XDG like other sources — same
+consumer path, without the shared scheduling.
 
 Open questions:
-- Latency tolerance: a time-elapsed widget cached for ~5s is fine; per-render
-  accuracy would need the fragment rewritten in-process (not worth it).
-- Multiple widgets → one column with joined fragments, or one column each
-  (droppable) — decide when a second widget shows up.
+- Per-session keying: chronoclaude tracks elapsed time per session_id, so
+  the provider needs each session's blob — that's what the push step is for.
+- A time-elapsed widget cached for a few seconds is fine; per-render
+  accuracy would need the fragment logic reimplemented in-process.
+- Multiple widgets → one column with joined fragments, or one droppable
+  column each — decide when a second widget shows up.

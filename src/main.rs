@@ -48,12 +48,9 @@ fn main() {
     // Load config and get terminal width
     let config = config::load_config();
     claude_scanline::debug::init(config.debug);
-    // Claude Code shares the statusline row with a notifications area on the
-    // right (active tool, rate limit warnings, etc.). The statusline is
-    // indented by 2 spaces on the left, and notifications take ~20 chars on
-    // the right. We must leave room for both to prevent wrapping.
-    // See: https://github.com/anthropics/claude-code/issues/22115
-    let width = terminal_width().saturating_sub(24);
+    // Claude Code prints its notification area on its own row below the
+    // statusline, so the full width is ours.
+    let width = terminal_width();
 
     // ── Context window data ───────────────────────────────────────────────────
     let (remaining_pct, used_pct, ctx_size) = if let Some(ref cw) = data.context_window {

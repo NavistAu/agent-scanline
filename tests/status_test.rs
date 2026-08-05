@@ -155,6 +155,23 @@ fn compact_status_colors_by_component_state() {
 }
 
 #[test]
+fn compact_status_background_covers_segment() {
+    // The bg must span the space + letter pair, not just the letter.
+    let cfg = claude_scanline::config::ColorConfig::default();
+    let out = render_status_compact(&compact_components(), &cfg);
+    let seg = format!(
+        "{}{}{} W",
+        claude_scanline::color::bg_rgb(cfg.green),
+        claude_scanline::color::fg_rgb(cfg.bar_dark_fg),
+        claude_scanline::color::bold(),
+    );
+    assert!(
+        out.contains(&seg),
+        "bg must open before the leading space of the segment: {out:?}"
+    );
+}
+
+#[test]
 fn compact_status_empty_components() {
     let cfg = claude_scanline::config::ColorConfig::default();
     assert_eq!(render_status_compact(&[], &cfg), "");
