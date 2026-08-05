@@ -13,12 +13,13 @@ use claude_scanline::{
         git_col::{render_git_bottom, render_git_top},
         rate_limits::{OverageAmount, consistent_text_align, render_dual_bar, render_overage_bar},
         status::{
-            build_hourly_buckets, extract_components, render_sparkline, render_status_sections,
+            build_hourly_buckets, extract_components, render_sparkline, render_status_compact,
+            render_status_sections,
         },
         workspace::{render_workspace_bottom, render_workspace_top, shorten_path},
     },
     config, git,
-    layout::{ColumnDef, ColumnSizing, compute_layout, fit_to_width, terminal_width},
+    layout::{ColumnDef, ColumnSizing, compute_layout_adaptive, fit_to_width, terminal_width},
     sources::cache_path,
     stdin, transcript,
 };
@@ -314,6 +315,12 @@ fn main() {
     let c3_bot = render_git_bottom(&git_info, worktree_name, &config.colors);
 
     let bar_width = 28;
+    // The workspace column (path) must keep a useful width before the status
+    // column claims space; below this the status column goes compact (7) and
+    // then drops entirely.
+    const WORKSPACE_MIN: usize = 20;
+    const STATUS_FULL: usize = 24;
+    const STATUS_COMPACT: usize = 7;
     let git_width = visible_width(&c3_top)
         .max(visible_width(&c3_bot))
         .clamp(18, 36);
@@ -332,29 +339,45 @@ fn main() {
         },
         ColumnDef {
             sizing: ColumnSizing::Flex,
-            min: 0,
+            min: WORKSPACE_MIN,
         },
         ColumnDef {
-            sizing: ColumnSizing::Droppable(24),
-            min: 24,
+            sizing: ColumnSizing::Droppable(STATUS_FULL),
+            min: STATUS_FULL,
         },
     ];
 
     let use_borders = config.display.column_borders;
     let n_cols = cols.len();
-    let layout = if use_borders {
+    let (layout, status_compact) = if use_borders {
         // Each column: │ + space + content + space + │ = +4, plus 1 space between boxes, plus 2 indent
         let border_overhead = 2 + n_cols * 4 + n_cols.saturating_sub(1);
-        compute_layout(&cols, width.saturating_sub(border_overhead), 0)
+        compute_layout_adaptive(
+            &cols,
+            width.saturating_sub(border_overhead),
+            0,
+            4,
+            STATUS_COMPACT,
+        )
     } else {
-        // ▐ + 3 spaces = 4, then 5-space gaps between columns
-        compute_layout(&cols, width, 5)
+        // ▐ + 3 spaces = 4 leading chars; compute_layout reserves 2 itself,
+        // so pass width-2 to make the inner budget width-4.
+        compute_layout_adaptive(&cols, width.saturating_sub(2), 5, 4, STATUS_COMPACT)
     };
 
+    claude_scanline::debug_log!(
+        "layout: width={} git_width={} widths={:?} dropped={:?} compact={}",
+        width,
+        git_width,
+        layout.widths,
+        layout.dropped,
+        status_compact
+    );
+
     // ── Sparkline (needs layout for C5 width) ───────────────────────────────
+    // Sparkline chars map 1:1 to hours: 24 normally, 7 in compact mode.
     let c5_width = layout.widths[4];
-    // Sparkline is always 24h when the column is visible (24 chars = 24 hours)
-    let sparkline_hours: usize = if c5_width == 0 { 0 } else { 24 };
+    let sparkline_hours: usize = c5_width;
 
     let empty_incidents = serde_json::Value::Array(vec![]);
     let incidents_arr = incidents_data
@@ -494,7 +517,11 @@ fn main() {
 
     // C5: sparkline (top) + status sections (bottom, same width as sparkline)
     let c5_top = render_sparkline(&sparkline_buckets, &config.colors);
-    let c5_bot = render_status_sections(&components, sparkline_hours, &config.colors);
+    let c5_bot = if status_compact {
+        render_status_compact(&components, &config.colors)
+    } else {
+        render_status_sections(&components, sparkline_hours, &config.colors)
+    };
 
     // ── Render output ─────────────────────────────────────────────────────────
     let sc = fg_rgb(border_color);
@@ -549,14 +576,19 @@ fn main() {
         println!("{sc}▐{rst} {}", content_row(&cols_data_bot));
         println!("{sc}▐{rst} {}", bot_parts.join(" "));
     } else {
-        // Simple padding-based layout: ▐ + 3 spaces + columns joined by padding
+        // Simple padding-based layout: ▐ + 3 spaces + columns joined by padding.
+        // The final clamp keeps a force-fit (or overestimated terminal width)
+        // from overflowing and wrapping; truncation is ANSI-preserving.
+        let row_width = width.saturating_sub(4);
         let compose = |cols: &[(usize, &str, usize)]| -> String {
             let pad = " ".repeat(layout.padding);
-            cols.iter()
+            let row = cols
+                .iter()
                 .filter(|(idx, _, w)| *w > 0 && !layout.dropped.contains(idx))
                 .map(|(_, content, w)| fit_to_width(content, *w))
                 .collect::<Vec<_>>()
-                .join(&pad)
+                .join(&pad);
+            fit_to_width(&row, row_width)
         };
 
         println!("{sc}▐{rst}   {}{rst}", compose(&cols_data_top));

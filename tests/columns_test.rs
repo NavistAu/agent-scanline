@@ -188,7 +188,10 @@ fn git_bottom_compacts_worktree_substring_of_branch() {
     assert_eq!(strip_ansi(&bot), "\u{e0a0}\u{2325}feat/worktree-display");
     // The matched substring is preceded by the cyan escape
     let cyan_name = format!("{}worktree-display", fg_rgb(colors.cyan));
-    assert!(bot.contains(&cyan_name), "substring not recoloured: {bot:?}");
+    assert!(
+        bot.contains(&cyan_name),
+        "substring not recoloured: {bot:?}"
+    );
 }
 
 #[test]
@@ -278,18 +281,80 @@ fn model_quota_bar_marker_collision_moves_pct() {
     let visible = strip_ansi(&bar);
     let name_end = visible.find("Fable5-200K").unwrap() + "Fable5-200K".len();
     let pct_pos = visible.find("42%").unwrap();
-    assert!(pct_pos <= name_end + 2, "pct should sit next to the name: {visible:?}");
+    assert!(
+        pct_pos <= name_end + 2,
+        "pct should sit next to the name: {visible:?}"
+    );
 }
 
 #[test]
 fn model_quota_bar_zero_width() {
     let colors = ColorConfig::default();
-    assert_eq!(render_model_quota_bar("Fable5-200K", 42.0, Some(1), 0, &colors), "");
+    assert_eq!(
+        render_model_quota_bar("Fable5-200K", 42.0, Some(1), 0, &colors),
+        ""
+    );
 }
 
 #[test]
 fn model_quota_bar_meter_type_is_public() {
     // ModelMeter fields are part of the public API used by main.rs
-    let m = ModelMeter { pct: 1.0, resets_at_secs: None };
+    let m = ModelMeter {
+        pct: 1.0,
+        resets_at_secs: None,
+    };
     assert_eq!(m.pct, 1.0);
+}
+
+// --- color survival through column truncation ---
+// The git and workspace columns render multi-color content; when the layout
+// hands them less width than their content, colors must survive the cut
+// (regression: fit_to_width used to strip all ANSI on overflow).
+
+use claude_scanline::color::{fg_rgb as fg_esc, strip_ansi as strip2, visible_width as vis2};
+use claude_scanline::layout::fit_to_width as fit;
+
+#[test]
+fn worktree_branch_keeps_colors_when_truncated() {
+    let colors = claude_scanline::config::ColorConfig::default();
+    let git = claude_scanline::git::GitInfo {
+        branch: Some("feat/some-long-worktree-branch".to_string()),
+        ahead: 2,
+        ..Default::default()
+    };
+    let bottom = claude_scanline::columns::git_col::render_git_bottom(
+        &git,
+        Some("some-long-worktree-branch"),
+        &colors,
+    );
+    assert!(vis2(&bottom) > 18, "fixture must actually overflow");
+    let fitted = fit(&bottom, 18);
+    assert_eq!(vis2(&fitted), 18);
+    assert!(
+        fitted.contains(&fg_esc(colors.purple)),
+        "branch purple must survive: {fitted:?}"
+    );
+    assert!(
+        fitted.contains(&fg_esc(colors.cyan)),
+        "worktree cyan must survive: {fitted:?}"
+    );
+    assert!(fitted.ends_with("\x1b[0m"));
+}
+
+#[test]
+fn workspace_path_keeps_colors_when_truncated() {
+    let colors = claude_scanline::config::ColorConfig::default();
+    let bottom = claude_scanline::columns::workspace::render_workspace_bottom(
+        "~/ws/some/longish/project",
+        Some("src/columns"),
+        true,
+        &colors,
+    );
+    let fitted = fit(&bottom, 20);
+    assert_eq!(vis2(&fitted), 20);
+    assert!(
+        fitted.contains(&fg_esc(colors.dir)),
+        "dir color must survive: {fitted:?}"
+    );
+    assert_eq!(strip2(&fitted), "~/ws/some/longish/pr");
 }

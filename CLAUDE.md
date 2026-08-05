@@ -68,7 +68,9 @@ Two extra signal paths keep this accurate in practice:
 
 ### Layout engine (`layout.rs`)
 
-Columns have three sizing modes: `Fixed(n)`, `Flex` (fills remaining space), and `Droppable(n)` (dropped right-to-left when terminal is too narrow). The layout reserves 1 char for the left border (`▐`). `fit_to_width()` handles ANSI-aware string padding/truncation with Unicode width support.
+Columns have three sizing modes: `Fixed(n)`, `Flex` (fills remaining space), and `Droppable(n)` (dropped right-to-left when terminal is too narrow). The layout reserves 1 char for the left border (`▐`). `fit_to_width()` handles ANSI-aware string padding/truncation with Unicode width support; truncation copies escape sequences through and appends a reset, so colors survive any cut.
+
+Width budget: `terminal_width()` (from `$COLUMNS`, set per-pane by Claude Code) minus 24 reserved for Claude Code's right-side notification area. The status column is adaptive via `compute_layout_adaptive`: full (24) → compact (7, ` W A C ` + 7-hour sparkline) → dropped, always before the workspace path column gives up its 20-col minimum. A final ANSI-safe row clamp prevents wrapping when the detected width is wrong (e.g. `$COLUMNS` absent → `/dev/tty` returns the outer terminal width).
 
 ### Column renderers (`src/columns/`)
 

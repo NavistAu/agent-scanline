@@ -1,5 +1,7 @@
 use claude_scanline::color::Rgb;
-use claude_scanline::layout::{ColumnDef, ColumnSizing, compute_layout, render_bordered_frame};
+use claude_scanline::layout::{
+    ColumnDef, ColumnSizing, compute_layout, fit_to_width, render_bordered_frame,
+};
 
 /// Helper to build a ColumnDef quickly.
 fn fixed(w: usize) -> ColumnDef {
@@ -88,5 +90,163 @@ fn bordered_frame_has_correct_width() {
             vw, total_width,
             "line {i} visible width should be {total_width}, got {vw}"
         );
+    }
+}
+
+// --- ANSI-preserving truncation ---
+
+use claude_scanline::color::{strip_ansi as strip, visible_width as vis};
+
+#[test]
+fn fit_truncate_preserves_colors() {
+    let s = format!(
+        "{}hello{} {}world{}",
+        claude_scanline::color::fg_rgb(claude_scanline::color::Rgb(255, 0, 0)),
+        claude_scanline::color::reset(),
+        claude_scanline::color::fg_rgb(claude_scanline::color::Rgb(0, 255, 0)),
+        claude_scanline::color::reset(),
+    );
+    let out = fit_to_width(&s, 8);
+    assert_eq!(vis(&out), 8, "visible width must be exact");
+    assert_eq!(strip(&out), "hello wo");
+    assert!(
+        out.contains("\x1b[38;2;255;0;0m"),
+        "red escape must survive truncation: {out:?}"
+    );
+    assert!(
+        out.contains("\x1b[38;2;0;255;0m"),
+        "green escape must survive truncation: {out:?}"
+    );
+    assert!(out.ends_with("\x1b[0m"), "must end with reset: {out:?}");
+}
+
+#[test]
+fn fit_truncate_no_color_bleed() {
+    // Cut INSIDE a colored span: the reset must still terminate the color.
+    let s = format!(
+        "ab{}cdefgh",
+        claude_scanline::color::fg_rgb(claude_scanline::color::Rgb(1, 2, 3))
+    );
+    let out = fit_to_width(&s, 4);
+    assert_eq!(strip(&out), "abcd");
+    assert!(
+        out.ends_with("\x1b[0m"),
+        "open color must be reset: {out:?}"
+    );
+}
+
+#[test]
+fn fit_truncate_plain_text_unchanged_semantics() {
+    let out = fit_to_width("plain text here", 5);
+    assert_eq!(out, "plain");
+}
+
+#[test]
+fn fit_truncate_wide_chars_with_ansi() {
+    let s = format!(
+        "{}日本語テスト{}",
+        claude_scanline::color::fg_rgb(claude_scanline::color::Rgb(9, 9, 9)),
+        claude_scanline::color::reset()
+    );
+    // 5 cols cuts mid-wide-char: 2 chars (4 cols) + 1 pad space
+    let out = fit_to_width(&s, 5);
+    assert_eq!(vis(&out), 5);
+    assert_eq!(strip(&out), "日本 ");
+}
+
+#[test]
+fn fit_pad_and_exact_still_work() {
+    assert_eq!(fit_to_width("ab", 4), "ab  ");
+    assert_eq!(fit_to_width("abcd", 4), "abcd");
+}
+
+// --- adaptive layout (compact status) ---
+
+use claude_scanline::layout::compute_layout_adaptive;
+
+fn scanline_cols(git_w: usize) -> Vec<ColumnDef> {
+    vec![
+        ColumnDef {
+            sizing: ColumnSizing::Fixed(28),
+            min: 28,
+        },
+        ColumnDef {
+            sizing: ColumnSizing::Fixed(28),
+            min: 28,
+        },
+        ColumnDef {
+            sizing: ColumnSizing::Droppable(git_w),
+            min: git_w,
+        },
+        ColumnDef {
+            sizing: ColumnSizing::Flex,
+            min: 20,
+        },
+        ColumnDef {
+            sizing: ColumnSizing::Droppable(24),
+            min: 24,
+        },
+    ]
+}
+
+#[test]
+fn adaptive_wide_keeps_full_status() {
+    let (layout, compact) = compute_layout_adaptive(&scanline_cols(20), 200, 5, 4, 7);
+    assert!(!compact);
+    assert_eq!(layout.widths[4], 24);
+    assert!(layout.dropped.is_empty());
+    assert!(layout.widths[3] >= 20, "workspace keeps its minimum");
+}
+
+#[test]
+fn adaptive_medium_switches_to_compact() {
+    // full: 28+28+20+20+24 + 4*5 = 140 > 138-2 inner → retry compact:
+    // 28+28+20+20+7 + 20 = 123 <= 136 → compact wins, nothing dropped
+    let (layout, compact) = compute_layout_adaptive(&scanline_cols(20), 140, 5, 4, 7);
+    assert!(compact, "status must go compact before dropping");
+    assert_eq!(layout.widths[4], 7);
+    assert!(layout.dropped.is_empty());
+    assert!(
+        layout.widths[3] >= 20,
+        "workspace keeps its minimum in compact"
+    );
+}
+
+#[test]
+fn adaptive_narrow_drops_status_before_git() {
+    // Too narrow even for compact status: status drops, git survives.
+    let (layout, compact) = compute_layout_adaptive(&scanline_cols(20), 118, 5, 4, 7);
+    assert!(!compact);
+    assert!(layout.dropped.contains(&4), "status dropped");
+    assert!(!layout.dropped.contains(&2), "git column survives");
+    assert_eq!(layout.widths[4], 0);
+}
+
+#[test]
+fn adaptive_very_narrow_drops_git_too() {
+    let (layout, _) = compute_layout_adaptive(&scanline_cols(20), 90, 5, 4, 7);
+    assert!(layout.dropped.contains(&4));
+    assert!(layout.dropped.contains(&2));
+}
+
+#[test]
+fn adaptive_sweep_no_width_ever_overflows() {
+    // At every width the allocated columns + padding must fit (except the
+    // force-fit floor where nothing more can be dropped).
+    for w in 60..=300 {
+        let (layout, _) = compute_layout_adaptive(&scanline_cols(30), w, 5, 4, 7);
+        let active: Vec<usize> = (0..5).filter(|i| !layout.dropped.contains(i)).collect();
+        let content: usize = active.iter().map(|&i| layout.widths[i]).sum();
+        let pads = layout.padding * active.len().saturating_sub(1);
+        // Undroppable minimum: indent 2 + fixed 28+28 + flex min 20 + 2 gaps.
+        // Below this force_fit overflows by design (the row clamp truncates).
+        let floor: usize = 2 + 28 + 28 + 20 + 2 * 5;
+        if w >= floor {
+            assert!(
+                content + pads <= w.saturating_sub(2),
+                "width {w}: {content}+{pads} overflows inner {}",
+                w - 2
+            );
+        }
     }
 }

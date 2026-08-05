@@ -119,3 +119,43 @@ fn build_hourly_buckets_zero_hours() {
     })];
     assert!(build_hourly_buckets(&incidents, 0).is_empty());
 }
+
+// --- compact status widget ---
+
+use claude_scanline::color::visible_width;
+use claude_scanline::columns::status::render_status_compact;
+
+fn compact_components() -> Vec<(String, String)> {
+    vec![
+        ("claude.ai".to_string(), "operational".to_string()),
+        ("API".to_string(), "major_outage".to_string()),
+        ("CC".to_string(), "operational".to_string()),
+    ]
+}
+
+#[test]
+fn compact_status_is_seven_cols() {
+    let cfg = claude_scanline::config::ColorConfig::default();
+    let out = render_status_compact(&compact_components(), &cfg);
+    assert_eq!(strip_ansi(&out), " W A C ");
+    assert_eq!(visible_width(&out), 7);
+}
+
+#[test]
+fn compact_status_colors_by_component_state() {
+    let cfg = claude_scanline::config::ColorConfig::default();
+    let out = render_status_compact(&compact_components(), &cfg);
+    let green_bg = claude_scanline::color::bg_rgb(cfg.green);
+    let red_bg = claude_scanline::color::bg_rgb(cfg.red);
+    assert!(
+        out.contains(&green_bg),
+        "operational must be green: {out:?}"
+    );
+    assert!(out.contains(&red_bg), "major_outage must be red: {out:?}");
+}
+
+#[test]
+fn compact_status_empty_components() {
+    let cfg = claude_scanline::config::ColorConfig::default();
+    assert_eq!(render_status_compact(&[], &cfg), "");
+}

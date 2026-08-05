@@ -1,6 +1,6 @@
 use terminal_size::{Width, terminal_size, terminal_size_of};
 
-use crate::color::{Rgb, fg_rgb, reset, strip_ansi, visible_width};
+use crate::color::{Rgb, fg_rgb, reset, visible_width};
 
 // ─── Column sizing types ──────────────────────────────────────────────────────
 
@@ -222,14 +222,41 @@ fn force_fit(
     }
 }
 
+/// Like `compute_layout`, but when the column at `adapt_idx` would be
+/// dropped, retries the layout with that column shrunk to `compact_width`
+/// before giving up on it. Returns the layout plus whether the compact
+/// variant is in effect (callers render different content for it).
+pub fn compute_layout_adaptive(
+    cols: &[ColumnDef],
+    total_width: usize,
+    min_padding: usize,
+    adapt_idx: usize,
+    compact_width: usize,
+) -> (LayoutResult, bool) {
+    let first = compute_layout(cols, total_width, min_padding);
+    if !first.dropped.contains(&adapt_idx) {
+        return (first, false);
+    }
+
+    let mut compact_cols = cols.to_vec();
+    compact_cols[adapt_idx] = ColumnDef {
+        sizing: ColumnSizing::Droppable(compact_width),
+        min: compact_width,
+    };
+    let second = compute_layout(&compact_cols, total_width, min_padding);
+    let used_compact = !second.dropped.contains(&adapt_idx);
+    (second, used_compact)
+}
+
 // ─── String fitting ───────────────────────────────────────────────────────────
 
 /// Fits `s` into exactly `width` visible columns.
 ///
 /// - If the visible width is already `width`, returns the string unchanged.
 /// - If shorter, pads with trailing spaces.
-/// - If longer, strips ANSI codes, truncates the plain text to `width`, then
-///   pads back to `width` (no re-coloring after truncation).
+/// - If longer, truncates to `width` visible columns while copying ANSI
+///   escape sequences through verbatim (colors survive truncation), then
+///   appends a reset so an open color never bleeds past the cut.
 pub fn fit_to_width(s: &str, width: usize) -> String {
     let vw = visible_width(s);
     if vw == width {
@@ -245,23 +272,45 @@ pub fn fit_to_width(s: &str, width: usize) -> String {
         return out;
     }
 
-    // vw > width: strip ANSI, truncate by character until visible width fits,
-    // then pad to `width` if necessary (wide chars can overshoot by 1).
-    let plain = strip_ansi(s);
+    // vw > width: walk the string, copying escape sequences (zero visible
+    // width) and counting printable chars until the budget is spent. Escape
+    // parsing mirrors `strip_ansi`.
     let mut out = String::new();
     let mut current_width = 0usize;
-    for ch in plain.chars() {
-        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+    let mut had_ansi = false;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            had_ansi = true;
+            out.push(c);
+            if chars.peek() == Some(&'[') {
+                out.push(chars.next().unwrap()); // '['
+                for ch in chars.by_ref() {
+                    out.push(ch);
+                    if ('@'..='~').contains(&ch) {
+                        break;
+                    }
+                }
+            } else if let Some(ch) = chars.next() {
+                // Non-CSI: ESC plus a single byte (e.g. ESC c)
+                out.push(ch);
+            }
+            continue;
+        }
+        let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
         if current_width + cw > width {
             break;
         }
-        out.push(ch);
+        out.push(c);
         current_width += cw;
     }
     // If a wide character caused us to stop one short, pad with a space.
     while current_width < width {
         out.push(' ');
         current_width += 1;
+    }
+    if had_ansi {
+        out.push_str(reset());
     }
     out
 }
