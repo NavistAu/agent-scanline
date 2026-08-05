@@ -83,6 +83,36 @@ pub fn render_status_sections(
     out
 }
 
+/// Compact component status for narrow layouts: ` W A C ` (7 visible cols),
+/// one bold letter per component on a bg colored by its status.
+pub fn render_status_compact(components: &[(String, String)], colors: &ColorConfig) -> String {
+    if components.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::new();
+    out.push(' ');
+    for (i, (name, status)) in components.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let color = component_status_color(status, colors);
+        let letter = match name.as_str() {
+            "claude.ai" => 'W',
+            "API" => 'A',
+            "CC" => 'C',
+            other => other.chars().next().unwrap_or('?').to_ascii_uppercase(),
+        };
+        out.push_str(&bg_rgb(color));
+        out.push_str(&fg_rgb(colors.bar_dark_fg));
+        out.push_str(bold());
+        out.push(letter);
+        out.push_str(reset());
+    }
+    out.push(' ');
+    out
+}
+
 /// Severity ordering for keeping the highest severity in a bucket.
 fn severity_rank(s: &str) -> u8 {
     match s {
