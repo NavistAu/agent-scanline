@@ -1,6 +1,7 @@
-use claude_scanline::color::Rgb;
+use claude_scanline::color::{Rgb, visible_width};
 use claude_scanline::layout::{
-    ColumnDef, ColumnSizing, compute_layout, fit_to_width, render_bordered_frame,
+    CC_STATUSLINE_INSET, ColumnDef, ColumnSizing, compute_layout, fit_to_width,
+    render_bordered_frame, statusline_width,
 };
 
 /// Helper to build a ColumnDef quickly.
@@ -248,5 +249,63 @@ fn adaptive_sweep_no_width_ever_overflows() {
                 w - 2
             );
         }
+    }
+}
+
+// ─── Claude Code statusline budget ────────────────────────────────────────────
+
+#[test]
+fn statusline_width_reserves_claude_code_inset() {
+    // Claude Code sets $COLUMNS to the full pane width but only renders
+    // $COLUMNS - 4 columns of statusline content.
+    assert_eq!(statusline_width(271), 267);
+    assert_eq!(statusline_width(100), 96);
+    assert_eq!(CC_STATUSLINE_INSET, 4);
+}
+
+#[test]
+fn statusline_width_saturates_on_tiny_terminals() {
+    for w in 0..=CC_STATUSLINE_INSET {
+        assert_eq!(statusline_width(w), 0, "width {w} must saturate, not wrap");
+    }
+    assert_eq!(statusline_width(CC_STATUSLINE_INSET + 1), 1);
+}
+
+#[test]
+fn rendered_row_never_exceeds_claude_code_budget() {
+    // Regression: the render path once spent the full $COLUMNS, so Claude Code
+    // truncated the right-most column with an ellipsis. Walk the same
+    // arithmetic main.rs uses — budget, layout, compose, prefix — and check
+    // the finished row still fits what Claude Code will actually print.
+    // Measured against Claude Code 2.1.x: in a 271-column pane it printed at
+    // most 267 columns of statusline before truncating with `…`. Hard-coded so
+    // this test still fails if CC_STATUSLINE_INSET is changed to a wrong value
+    // — deriving the budget from the constant would make it tautological.
+    const OBSERVED_INSET: usize = 4;
+
+    for term_w in 60..=300 {
+        let width = statusline_width(term_w);
+        let (layout, _) =
+            compute_layout_adaptive(&scanline_cols(18), width.saturating_sub(2), 5, 4, 7);
+
+        // main.rs joins the surviving columns with `layout.padding` spaces and
+        // clamps the result to `width - 4`.
+        let row_width = width.saturating_sub(4);
+        let pad = " ".repeat(layout.padding);
+        let row: String = (0..5)
+            .filter(|i| layout.widths[*i] > 0 && !layout.dropped.contains(i))
+            .map(|i| fit_to_width("x", layout.widths[i]))
+            .collect::<Vec<_>>()
+            .join(&pad);
+        let clamped = fit_to_width(&row, row_width);
+
+        // The printed row is `▐` + 3 spaces + the clamped content.
+        let printed = 1 + 3 + visible_width(&clamped);
+        assert!(
+            printed + OBSERVED_INSET <= term_w,
+            "terminal {term_w}: printed {printed} columns, but Claude Code only \
+             prints {} before truncating with an ellipsis",
+            term_w - OBSERVED_INSET
+        );
     }
 }

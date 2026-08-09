@@ -19,7 +19,10 @@ use claude_scanline::{
         workspace::{render_workspace_bottom, render_workspace_top, shorten_path},
     },
     config, git,
-    layout::{ColumnDef, ColumnSizing, compute_layout_adaptive, fit_to_width, terminal_width},
+    layout::{
+        ColumnDef, ColumnSizing, compute_layout_adaptive, fit_to_width, statusline_width,
+        terminal_width,
+    },
     sources::cache_path,
     stdin, transcript,
 };
@@ -49,12 +52,9 @@ fn main() {
     let config = config::load_config();
     claude_scanline::debug::init(config.debug);
     // Claude Code prints its notification area on its own row below the
-    // statusline, but it still insets the statusline itself: a 2-column left
-    // indent and a 2-column right margin, truncating anything longer than
-    // `$COLUMNS - 4` with an ellipsis. Reserve those 4 columns so the
-    // right-most column isn't cut off.
-    const CC_STATUSLINE_INSET: usize = 4;
-    let width = terminal_width().saturating_sub(CC_STATUSLINE_INSET);
+    // statusline, but it still insets the statusline itself — see
+    // `CC_STATUSLINE_INSET`.
+    let width = statusline_width(terminal_width());
 
     // ── Context window data ───────────────────────────────────────────────────
     let (remaining_pct, used_pct, ctx_size) = if let Some(ref cw) = data.context_window {

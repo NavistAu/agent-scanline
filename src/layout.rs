@@ -90,6 +90,20 @@ pub fn terminal_width() -> usize {
     80
 }
 
+/// Columns Claude Code's statusline frame consumes: a 2-column left indent
+/// plus a 2-column right margin. Claude Code truncates any statusline content
+/// longer than `$COLUMNS - CC_STATUSLINE_INSET` with an ellipsis, so the
+/// right-most column is cut off if the render path spends the full width.
+pub const CC_STATUSLINE_INSET: usize = 4;
+
+/// Usable statusline width for a terminal of `terminal_width` columns.
+///
+/// Kept separate from [`terminal_width`] so the budget arithmetic is testable
+/// without touching `$COLUMNS`.
+pub fn statusline_width(terminal_width: usize) -> usize {
+    terminal_width.saturating_sub(CC_STATUSLINE_INSET)
+}
+
 // ─── Layout computation ───────────────────────────────────────────────────────
 
 /// Computes column widths that fit within `total_width`.
