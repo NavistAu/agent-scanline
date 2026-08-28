@@ -15,9 +15,9 @@ anstream = "1.0"
 unicode-width = "0.2"
 terminal_size = "0.4"
 libc = "0.2"
-# Path dep until the XDG_RUNTIME_DIR-drop fix (beachcomber ead41541) ships in a
-# crates.io release (>0.7.0); published 0.7.0 still spawns daemons on session paths.
-libbeachcomber = { path = "../../beachcomber/beachcomber-client" }
+
+
+libbeachcomber = "0.8"
 
 [dev-dependencies]
 tempfile = "3"

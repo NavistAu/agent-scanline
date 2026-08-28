@@ -1,6 +1,6 @@
 /target
 /plugin/data/
 /.worktrees/
-# symlink to ~/ws/beachcomber so the relative path dep in Cargo.toml
-# (../../beachcomber) also resolves from checkouts under .worktrees/
+# local symlink to ~/ws/beachcomber — a repo cross-check reference for spec
+# and plan reviews (buddysystem deep rounds); not a build dependency
 /beachcomber
