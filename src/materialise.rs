@@ -36,7 +36,10 @@ fn toml_string(s: &str) -> String {
     table.insert("v".to_string(), toml::Value::String(s.to_string()));
     let doc = toml::to_string(&toml::Value::Table(table))
         .expect("a single string value always serialises");
-    doc.trim_start_matches("v = ").trim_end().to_string()
+    doc.strip_prefix("v = ")
+        .expect("toml always serialises a single string field as `v = <value>`")
+        .trim_end()
+        .to_string()
 }
 
 // ─── generate ───────────────────────────────────────────────────────────────
@@ -67,6 +70,14 @@ pub fn generate(
     );
 
     for source in sources {
+        if source.name.is_empty() {
+            // Never reachable via `plugins::discover` (it now rejects an
+            // empty normalised name itself) or a hardcoded literal — this
+            // is a last-ditch guard so a future caller can't write
+            // `[providers.]`, which isn't a valid TOML table header.
+            debug_log!("materialise: skipping a widget source with an empty name");
+            continue;
+        }
         if user_defined.contains(&source.name) {
             debug_log!(
                 "materialise: skipping provider {:?} — user's config.toml already defines [providers.{}]",
@@ -76,10 +87,15 @@ pub fn generate(
             continue;
         }
 
-        let command = format!(
-            "comb eval '{{ scanline.stdin }}' | {}",
-            shell_single_quote(&source.exec.to_string_lossy())
-        );
+        // Not built with format!: `{{`/`}}` are format!'s own escape syntax
+        // for a literal single brace, so `format!("... '{{ scanline.stdin
+        // }}' ...")` would silently collapse the double braces beachcomber's
+        // template syntax requires down to `{ scanline.stdin }` — a string
+        // with zero refs, which `comb eval` then passes through as literal
+        // text instead of the session JSON. Built by hand instead, where
+        // `{{`/`}}` are just two brace characters.
+        let mut command = String::from("comb eval '{{ scanline.stdin }}' | ");
+        command.push_str(&shell_single_quote(&source.exec.to_string_lossy()));
         let output = match source.form {
             Form::Simple => "text",
             Form::Complex => "json",
@@ -93,6 +109,13 @@ pub fn generate(
             .cloned()
             .unwrap_or_else(|| "1s".to_string());
 
+        // `source.name` is interpolated as a bare TOML key with no
+        // quoting/escaping — safe only because it's guaranteed to match
+        // `[a-z0-9_]+`: every name in `sources` came either from
+        // `plugins::normalise_name` (which maps to exactly that charset) or
+        // a `RESERVED` literal, and the empty-name guard above rules out
+        // the one normalised value that charset still permits but TOML
+        // would reject as a table header.
         out.push_str(&format!(
             "\n[providers.{name}]\ncommand = {command}\noutput = \"{output}\"\nfields = {fields}\n\n  [providers.{name}.invalidation]\n  poll = {poll}\n",
             name = source.name,
@@ -129,7 +152,13 @@ pub fn write_if_changed(path: &Path, content: &str) -> io::Result<bool> {
         fs::create_dir_all(parent)?;
     }
 
-    let tmp_path = path.with_extension("tmp");
+    // pid-suffixed so two scanline processes racing to regenerate the same
+    // file (two renders' resyncs overlapping) never share a temp path and
+    // rename over each other's write mid-flight. If the write below fails
+    // and returns early, this file is left on disk — harmless: it's
+    // pid-suffixed and doesn't end in `.toml`, so it's invisible to both a
+    // concurrent writer and beachcomber's conf.d scan.
+    let tmp_path = path.with_extension(format!("{}.tmp", std::process::id()));
     {
         let mut file = File::create(&tmp_path)?;
         file.write_all(content.as_bytes())?;
@@ -186,7 +215,9 @@ fn save_state(state: &ResyncState, path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp_path = path.with_extension("tmp");
+    // See the matching comment in `write_if_changed`: pid-suffixed against
+    // concurrent writers, and left behind harmlessly on a failed write.
+    let tmp_path = path.with_extension(format!("{}.tmp", std::process::id()));
     {
         let mut file = File::create(&tmp_path)?;
         file.write_all(serialized.as_bytes())?;
@@ -269,6 +300,24 @@ pub fn dropins_fingerprint(dropins: &Path) -> Option<u64> {
     Some(fnv1a(buf.as_bytes()))
 }
 
+/// `^\d+(ms|s|m|h)$`, checked by hand rather than pulling in a regex crate
+/// for one pattern: try stripping each allowed unit suffix and accept if
+/// what's left is one or more ASCII digits. A malformed value written
+/// verbatim into `10-scanline.toml` makes the daemon's flat-provider parser
+/// silently drop the *whole* provider (`table.try_into().ok()`, no error,
+/// no self-heal) — so an observed ttl this rejects must never reach disk.
+fn is_valid_ttl(s: &str) -> bool {
+    for suffix in ["ms", "s", "m", "h"] {
+        if let Some(digits) = s.strip_suffix(suffix)
+            && !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Runs a resync — `discover`, `generate`, `write_if_changed`, then update
 /// and save `state` — when any of six things have moved since the last
 /// resync: the state file is missing; `installed`'s mtime differs from
@@ -292,32 +341,47 @@ pub fn resync_if_needed(
     let current_installed_mtime = fs::metadata(installed).ok().map(|m| mtime_nanos(&m));
     let current_dropins_fingerprint = dropins_fingerprint(dropins);
 
+    let state_missing = !state_path.exists();
+    let installed_changed = current_installed_mtime != state.installed_mtime;
+    let dropins_changed = current_dropins_fingerprint != state.dropins_fingerprint;
+    let user_defined_changed = user_defined != &state.user_defined;
     let ttl_drifted = state
         .observed_ttls
         .iter()
         .any(|(name, observed)| state.generated_ttls.get(name) != Some(observed));
+    let generated_missing = !generated.exists();
 
-    let needs_resync = !state_path.exists()
-        || current_installed_mtime != state.installed_mtime
-        || current_dropins_fingerprint != state.dropins_fingerprint
-        || user_defined != &state.user_defined
+    let needs_resync = state_missing
+        || installed_changed
+        || dropins_changed
+        || user_defined_changed
         || ttl_drifted
-        || !generated.exists();
+        || generated_missing;
 
     if !needs_resync {
         return false;
     }
+
+    debug_log!(
+        "materialise: resync triggered — state_missing={state_missing} installed_changed={installed_changed} dropins_changed={dropins_changed} user_defined_changed={user_defined_changed} ttl_drifted={ttl_drifted} generated_missing={generated_missing}"
+    );
 
     let all_sources = plugins::discover(installed, dropins);
 
     let mut generated_ttls = HashMap::new();
     for source in &all_sources {
         if source.form == Form::Complex && !user_defined.contains(&source.name) {
-            let ttl = state
-                .observed_ttls
-                .get(&source.name)
-                .cloned()
-                .unwrap_or_else(|| "1s".to_string());
+            let ttl = match state.observed_ttls.get(&source.name) {
+                Some(observed) if is_valid_ttl(observed) => observed.clone(),
+                Some(bad) => {
+                    debug_log!(
+                        "materialise: provider {:?} reported malformed ttl {bad:?} — falling back to \"1s\"",
+                        source.name
+                    );
+                    "1s".to_string()
+                }
+                None => "1s".to_string(),
+            };
             generated_ttls.insert(source.name.clone(), ttl);
         }
     }
@@ -326,6 +390,16 @@ pub fn resync_if_needed(
     if let Err(e) = write_if_changed(&generated, &content) {
         debug_log!("materialise: failed to write {}: {e}", generated.display());
     }
+
+    // A name no longer in `generated_ttls` (its source was uninstalled, its
+    // drop-in vanished, or a user-defined block now shadows it) must also
+    // leave `observed_ttls` — otherwise `ttl_drifted` above compares a
+    // stale observed value against a `generated_ttls` entry that no longer
+    // exists, sees a permanent mismatch, and reruns a resync on every
+    // single render forever.
+    state
+        .observed_ttls
+        .retain(|name, _| generated_ttls.contains_key(name));
 
     state.installed_mtime = current_installed_mtime;
     state.dropins_fingerprint = current_dropins_fingerprint;

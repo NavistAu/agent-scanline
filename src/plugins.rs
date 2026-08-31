@@ -286,6 +286,13 @@ pub fn discover(installed_plugins: &Path, dropins: &Path) -> Vec<WidgetSource> {
         let plugin_part = parts.next().unwrap_or(&key);
         let marketplace_part = parts.next().unwrap_or("");
         let base = normalise_name(plugin_part);
+        if base.is_empty() {
+            // e.g. a key of "@marketplace" — plugin_part is empty, and
+            // "" isn't in RESERVED, so `assign_name` would otherwise hand
+            // it straight back out as a real (empty) provider name.
+            debug_log!("plugins: skipping {key:?} — plugin part normalises to an empty name");
+            continue;
+        }
         let suffix = normalise_name(marketplace_part);
         let name = assign_name(&base, &suffix, &mut taken, &key);
         out.insert(

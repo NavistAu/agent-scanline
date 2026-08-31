@@ -9,6 +9,8 @@ use claude_scanline::materialise::{
     resync_if_needed, shell_single_quote, state_path, write_if_changed,
 };
 use claude_scanline::plugins::{Form, SourceOrigin, WidgetSource};
+use libbeachcomber::eval;
+use libbeachcomber::virtual_fields::{Ref, VirtualFields};
 use tempfile::TempDir;
 
 fn source(name: &str, form: Form, exec: &str) -> WidgetSource {
@@ -108,10 +110,34 @@ fn generate_escapes_path_with_double_quote() {
     let command = parsed["providers"]["weird"]["command"]
         .as_str()
         .expect("command must be a string");
+    // Transcribed from the plan, not captured from the implementation —
+    // this is the assertion that pins the double-braced template literal.
     assert_eq!(
         command,
-        "comb eval '{ scanline.stdin }' | '/tmp/weird\"name/scanline'"
+        "comb eval '{{ scanline.stdin }}' | '/tmp/weird\"name/scanline'"
     );
+
+    // The property that actually matters: the embedded template must
+    // resolve to exactly one daemon ref, `scanline.stdin` — single braces
+    // would yield zero refs and `comb eval` would emit the template text
+    // itself instead of the session JSON.
+    let embedded = command
+        .split('\'')
+        .nth(1)
+        .expect("a single-quoted template");
+    let refs = eval::daemon_refs(embedded, &VirtualFields::defaults_only()).unwrap();
+    assert_eq!(
+        refs,
+        vec![Ref::Resolved("scanline".to_string(), "stdin".to_string())]
+    );
+}
+
+#[test]
+fn generate_skips_source_with_empty_name() {
+    let sources = vec![source("", Form::Simple, "/bin/x")];
+    let out = generate(&sources, &HashMap::new(), &BTreeSet::new());
+    assert!(!out.contains("[providers.]"));
+    assert!(toml::from_str::<toml::Value>(&out).is_ok());
 }
 
 #[test]
@@ -367,6 +393,99 @@ fn resync_triggers_when_observed_ttl_differs_from_generated() {
             state.generated_ttls.get("mydrop").map(String::as_str),
             Some("5s")
         );
+    });
+}
+
+#[test]
+fn resync_settles_ttl_drift_once_source_leaves_generated_set() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+        write_exec_script(&dropins.join("mydrop").join("scanline"), true, true);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let empty = BTreeSet::new();
+
+        // 1: discovers "mydrop", generated_ttls["mydrop"] = "1s".
+        assert!(resync_if_needed(
+            &mut state, &state_p, &installed, &dropins, &empty
+        ));
+
+        // The daemon reports a different ttl than what was generated.
+        let seen: HashMap<String, String> = [("mydrop".to_string(), "5s".to_string())]
+            .into_iter()
+            .collect();
+        record_observed_ttls(&mut state, &state_p, &seen);
+
+        // 2: ttl drift while "mydrop" is still generated — settles
+        // generated_ttls to "5s" and retain is a no-op (still generated).
+        assert!(resync_if_needed(
+            &mut state, &state_p, &installed, &dropins, &empty
+        ));
+        assert_eq!(
+            state.observed_ttls.get("mydrop").map(String::as_str),
+            Some("5s")
+        );
+
+        // Now a user-defined [providers.mydrop] shadows it — "mydrop"
+        // drops out of generated_ttls entirely.
+        let shadowed: BTreeSet<String> = ["mydrop".to_string()].into_iter().collect();
+
+        // 3: user_defined changed — triggers, and this is the resync whose
+        // retain must drop "mydrop" from observed_ttls now that it's no
+        // longer in generated_ttls.
+        assert!(resync_if_needed(
+            &mut state, &state_p, &installed, &dropins, &shadowed
+        ));
+        assert!(!state.observed_ttls.contains_key("mydrop"));
+
+        // Without the retain fix, observed_ttls would still hold
+        // "mydrop" -> "5s" forever while generated_ttls has no entry for
+        // it, so `ttl_drifted` would stay permanently true and these next
+        // two calls would (wrongly) keep returning true.
+        assert!(!resync_if_needed(
+            &mut state, &state_p, &installed, &dropins, &shadowed
+        ));
+        assert!(!resync_if_needed(
+            &mut state, &state_p, &installed, &dropins, &shadowed
+        ));
+    });
+}
+
+#[test]
+fn resync_falls_back_to_default_ttl_when_observed_is_malformed() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+        write_exec_script(&dropins.join("mydrop").join("scanline"), true, true);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let empty = BTreeSet::new();
+
+        assert!(resync_if_needed(
+            &mut state, &state_p, &installed, &dropins, &empty
+        ));
+
+        let seen: HashMap<String, String> = [("mydrop".to_string(), "not-a-ttl".to_string())]
+            .into_iter()
+            .collect();
+        record_observed_ttls(&mut state, &state_p, &seen);
+
+        assert!(resync_if_needed(
+            &mut state, &state_p, &installed, &dropins, &empty
+        ));
+        assert_eq!(
+            state.generated_ttls.get("mydrop").map(String::as_str),
+            Some("1s")
+        );
+        let generated_content = fs::read_to_string(generated_path().unwrap()).unwrap();
+        assert!(!generated_content.contains("not-a-ttl"));
     });
 }
 

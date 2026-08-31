@@ -98,6 +98,22 @@ fn discover_iterates_every_install_record() {
 }
 
 #[test]
+fn discover_skips_plugin_key_with_empty_name_part() {
+    let root = TempDir::new().unwrap();
+
+    let install = root.path().join("install");
+    write_exec_script(&install.join("statusline"));
+
+    let installed = root.path().join("installed_plugins.json");
+    write_installed_plugins(&installed, &[("@marketplace", &[&install])]);
+
+    let dropins = root.path().join("widgets");
+    let result = discover(&installed, &dropins);
+
+    assert!(result.is_empty());
+}
+
+#[test]
 fn discover_collision_suffixes_marketplace() {
     let root = TempDir::new().unwrap();
 
