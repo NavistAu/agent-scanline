@@ -5,6 +5,14 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
+impl Rgb {
+    /// `#rrggbb`, lowercase — the inverse of `style::value::parse_color`'s
+    /// hex-color arm.
+    pub fn to_hex(&self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
+}
+
 /// A palette of 16 visually distinct colors for session identification.
 const SESSION_PALETTE: [Rgb; 16] = [
     Rgb(0xff, 0x44, 0x44), // red

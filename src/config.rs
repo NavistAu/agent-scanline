@@ -1,7 +1,9 @@
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::color::Rgb;
+use crate::style::value::{ColorSpec, parse_color};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct AppConfig {
@@ -222,6 +224,61 @@ impl ColorConfig {
         } else {
             self.red
         }
+    }
+
+    /// Builds a palette from a node's resolved custom properties (cascade
+    /// Task 6, spec §4). The eleven names are looked up with their leading
+    /// `--`; a missing or unparsable one falls back to that field's
+    /// `ColorConfig::default()` value. A `transparent`-valued entry (never
+    /// produced by `parse_color`, but `ColorSpec` has the variant) also
+    /// falls back — a palette entry can't be transparent.
+    pub fn from_vars(vars: &HashMap<String, String>) -> Self {
+        let default = ColorConfig::default();
+        let get = |name: &str, fallback: Rgb| -> Rgb {
+            vars.get(name)
+                .and_then(|raw| parse_color(raw).ok())
+                .and_then(|c| match c {
+                    ColorSpec::Rgb(rgb) => Some(rgb),
+                    ColorSpec::Transparent => None,
+                })
+                .unwrap_or(fallback)
+        };
+        Self {
+            green: get("--green", default.green),
+            yellow: get("--yellow", default.yellow),
+            orange: get("--orange", default.orange),
+            red: get("--red", default.red),
+            blue: get("--blue", default.blue),
+            purple: get("--purple", default.purple),
+            cyan: get("--cyan", default.cyan),
+            dir: get("--dir", default.dir),
+            bar_empty: get("--bar-empty", default.bar_empty),
+            bar_dark_fg: get("--bar-dark-fg", default.bar_dark_fg),
+            bar_label_fg: get("--bar-label-fg", default.bar_label_fg),
+        }
+    }
+}
+
+impl AppConfig {
+    /// The eleven palette custom properties (spec §4's `config.toml`:
+    /// "`[colors]` is read and becomes the default values of the matching
+    /// CSS custom properties"), as `("--name", "#rrggbb")` pairs — the
+    /// cascade's `defaults` argument for the root node.
+    pub fn custom_defaults(&self) -> Vec<(String, String)> {
+        let c = &self.colors;
+        vec![
+            ("--green".to_string(), c.green.to_hex()),
+            ("--yellow".to_string(), c.yellow.to_hex()),
+            ("--orange".to_string(), c.orange.to_hex()),
+            ("--red".to_string(), c.red.to_hex()),
+            ("--blue".to_string(), c.blue.to_hex()),
+            ("--purple".to_string(), c.purple.to_hex()),
+            ("--cyan".to_string(), c.cyan.to_hex()),
+            ("--dir".to_string(), c.dir.to_hex()),
+            ("--bar-empty".to_string(), c.bar_empty.to_hex()),
+            ("--bar-dark-fg".to_string(), c.bar_dark_fg.to_hex()),
+            ("--bar-label-fg".to_string(), c.bar_label_fg.to_hex()),
+        ]
     }
 }
 
