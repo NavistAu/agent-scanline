@@ -26,7 +26,24 @@ impl Widget for ContextWidget {
 
     fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let width = canvas.width();
-        paint_context_bar(canvas, 0, self.context.used_pct, width, ctx.palette);
+        paint_context_bar(
+            canvas,
+            0,
+            self.context.used_pct,
+            self.context.exceeds_200k,
+            width,
+            ctx.palette,
+        );
+
+        // Name part is shared by both row-1 variants, so a quota meter never
+        // hides the fast/thinking state.
+        let mut name_part = self.model.short.clone();
+        if self.model.fast {
+            name_part.push('⚡');
+        }
+        if self.model.thinking {
+            name_part.push('💭');
+        }
 
         if let Some(quota) = &self.model.quota {
             let remaining = quota
@@ -35,7 +52,7 @@ impl Widget for ContextWidget {
             paint_model_quota_bar(
                 canvas,
                 1,
-                &self.model.short,
+                &name_part,
                 quota.pct,
                 remaining,
                 width,
@@ -45,24 +62,33 @@ impl Widget for ContextWidget {
             paint_model_line(
                 canvas,
                 1,
-                &self.model.short,
+                &name_part,
                 self.session.agent.as_deref(),
                 self.session.name.as_deref(),
+                self.model.effort.as_deref(),
             );
         }
     }
 }
 
 /// Ported from the legacy `render_context_bar`: the percentage label
-/// tracks the right edge of the filled region.
+/// tracks the right edge of the filled region. `exceeds_200k` (spec §9, no
+/// legacy behaviour) swaps the label for a `⚠ NN% ` warning and forces the
+/// fill to `palette.red` regardless of `used_pct` — the bar's threshold
+/// colouring no longer means anything once the fixed 200k ceiling is passed.
 fn paint_context_bar(
     canvas: &mut Canvas,
     y: usize,
     used_pct: f64,
+    exceeds_200k: bool,
     width: usize,
     palette: &ColorConfig,
 ) {
-    let pct_str = format!("{:.0}% ", used_pct);
+    let pct_str = if exceeds_200k {
+        format!("⚠ {:.0}% ", used_pct)
+    } else {
+        format!("{:.0}% ", used_pct)
+    };
     let pct_chars: Vec<char> = pct_str.chars().collect();
     let pct_len = pct_chars.len();
 
@@ -72,7 +98,11 @@ fn paint_context_bar(
     let pct_start = filled.saturating_sub(pct_len);
     let pct_end = (pct_start + pct_len).min(width);
 
-    let color = palette.threshold(used_pct);
+    let color = if exceeds_200k {
+        palette.red
+    } else {
+        palette.threshold(used_pct)
+    };
 
     for i in 0..width {
         let is_filled = i < filled;
@@ -184,17 +214,34 @@ fn paint_model_quota_bar(
     );
 }
 
-/// Ported from the legacy `render_model_line`. `is_fast`/`is_thinking`
-/// aren't part of `ScanlineValues` (main.rs hardcodes both false today — see
-/// Task 11 report), so this paints name + agent + session name only.
+/// Ported from the legacy `render_model_line`: `model_name` already carries
+/// the fast/thinking glyphs (⚡/💭, appended by the caller) since that name
+/// part is shared with the quota bar. The effort tag (` ·<level>`, dim) is
+/// new (spec §9, no legacy behaviour) and paints right after the glyphs,
+/// before agent/session — the quota bar never gets it, its name field is
+/// already tight.
 fn paint_model_line(
     canvas: &mut Canvas,
     y: usize,
     model_name: &str,
     agent_name: Option<&str>,
     session_name: Option<&str>,
+    effort: Option<&str>,
 ) {
     let mut x = canvas.put_str(0, y, model_name, CellStyle::default());
+
+    if let Some(level) = effort.filter(|l| *l != "medium") {
+        let tag = format!(" ·{level}");
+        x += canvas.put_str(
+            x,
+            y,
+            &tag,
+            CellStyle {
+                dim: true,
+                ..Default::default()
+            },
+        );
+    }
 
     if let Some(agent) = agent_name.filter(|a| !a.is_empty()) {
         // char-based, not byte-slicing: the ported original's `&agent[..7]`

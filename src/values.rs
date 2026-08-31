@@ -17,6 +17,14 @@ pub struct ScanlineValues {
     pub api_status: ApiStatusValues,
     pub vim_mode: Option<String>,
     pub messages: Vec<String>,
+    /// The current branch's pull/merge request, when known (spec §9 — new
+    /// input, no default widget).
+    #[serde(default)]
+    pub pr: Option<PrValues>,
+    /// Remote session id (open feature request, claude-code issue #54981) —
+    /// no default widget.
+    #[serde(default)]
+    pub remote_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -24,6 +32,10 @@ pub struct ContextValues {
     pub used_pct: f64,
     pub remaining_pct: f64,
     pub size: u64,
+    /// The fixed 200k-token ceiling has been crossed, independent of the
+    /// model's actual context window size (`size`).
+    #[serde(default)]
+    pub exceeds_200k: bool,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -33,6 +45,23 @@ pub struct ModelValues {
     /// Display form: `format_model_name(id, display_name, size)`.
     pub short: String,
     pub quota: Option<QuotaValues>,
+    #[serde(default)]
+    pub fast: bool,
+    #[serde(default)]
+    pub thinking: bool,
+    /// Reasoning effort level, lowercased at collect time (e.g. `"high"`).
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+/// The pull/merge request associated with the current branch, if any.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct PrValues {
+    pub number: Option<u64>,
+    pub url: Option<String>,
+    pub review_state: Option<String>,
+    /// GitLab-only ("mr"); absent for GitHub.
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]

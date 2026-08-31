@@ -3,13 +3,17 @@
   "context": {
     "used_pct": 42.0,
     "remaining_pct": 58.0,
-    "size": 200000
+    "size": 200000,
+    "exceeds_200k": false
   },
   "model": {
     "id": "claude-fable-5",
     "display_name": "Fable",
     "short": "Fable5-200K",
-    "quota": null
+    "quota": null,
+    "fast": false,
+    "thinking": false,
+    "effort": null
   },
   "session": {
     "id": "golden-session-0001",
@@ -67,5 +71,7 @@
     "incidents": []
   },
   "vim_mode": null,
-  "messages": []
+  "messages": [],
+  "pr": null,
+  "remote_session_id": null
 }

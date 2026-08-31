@@ -5,9 +5,10 @@
 // widget's `Widget::paint` output, asserting on cells instead of ANSI
 // strings. Assertions that only exercise a pure collect-phase helper
 // (`format_model_name`, `find_model_meter`, `shorten_path`,
-// `autocompact_adjusted_usage`, the `ModelMeter` type) or a flag the widgets
-// don't receive (`render_model_line`'s is_fast/is_thinking) stay covered by
-// the untouched `columns_test.rs` — see the Task 11 report for the full list.
+// `autocompact_adjusted_usage`, the `ModelMeter` type) stay covered by the
+// untouched `columns_test.rs` — see the Task 11 report for the full list.
+// (Task 4 reintroduced `render_model_line`'s is_fast/is_thinking as
+// `ModelValues::fast`/`thinking`, now exercised below.)
 
 use std::collections::HashMap;
 
@@ -283,6 +284,127 @@ fn context_widget_model_line_with_agent_and_session() {
     assert!(row1.contains("myrun"));
     let session_start = row1.find("myrun").unwrap();
     assert!(grid.get(session_start, 1).unwrap().style.bold);
+}
+
+#[test]
+fn model_line_shows_fast_and_thinking_glyphs() {
+    let palette = ColorConfig::default();
+    let widget = ContextWidget {
+        context: ContextValues::default(),
+        model: ModelValues {
+            short: "Sonnet4.6-200K".to_string(),
+            fast: true,
+            thinking: true,
+            ..Default::default()
+        },
+        session: SessionValues::default(),
+        now: 0,
+    };
+    let grid = paint_into(&widget, 40, 2, &palette);
+    let row1 = row_text(&grid, 1);
+    assert!(
+        row1.starts_with("Sonnet4.6-200K⚡💭"),
+        "expected name+glyphs, got {row1:?}"
+    );
+}
+
+#[test]
+fn model_line_shows_effort_except_medium() {
+    let palette = ColorConfig::default();
+    let make = |effort: Option<&str>| ContextWidget {
+        context: ContextValues::default(),
+        model: ModelValues {
+            short: "Sonnet4.6-200K".to_string(),
+            effort: effort.map(str::to_string),
+            ..Default::default()
+        },
+        session: SessionValues::default(),
+        now: 0,
+    };
+
+    let grid_high = paint_into(&make(Some("high")), 40, 2, &palette);
+    let row1_high = row_text(&grid_high, 1);
+    assert!(row1_high.contains("·high"), "got {row1_high:?}");
+    let tag_start = row1_high.find("·high").unwrap();
+    assert!(grid_high.get(tag_start, 1).unwrap().style.dim);
+
+    let grid_medium = paint_into(&make(Some("medium")), 40, 2, &palette);
+    let row1_medium = row_text(&grid_medium, 1);
+    assert!(
+        !row1_medium.contains('·'),
+        "medium is the default level and should carry no tag: {row1_medium:?}"
+    );
+}
+
+#[test]
+fn quota_bar_keeps_fast_and_thinking_glyphs() {
+    let palette = ColorConfig::default();
+    let widget = ContextWidget {
+        context: ContextValues::default(),
+        model: ModelValues {
+            short: "Fable5-200K".to_string(),
+            fast: true,
+            thinking: true,
+            quota: Some(QuotaValues {
+                pct: 42.0,
+                resets_at: None,
+            }),
+            ..Default::default()
+        },
+        session: SessionValues::default(),
+        now: 0,
+    };
+    assert!(widget.model.quota.is_some());
+    let grid = paint_into(&widget, 28, 2, &palette);
+    let row1 = row_text(&grid, 1);
+    assert!(row1.contains('⚡'), "got {row1:?}");
+    assert!(row1.contains('💭'), "got {row1:?}");
+}
+
+#[test]
+fn quota_bar_omits_effort() {
+    let palette = ColorConfig::default();
+    let widget = ContextWidget {
+        context: ContextValues::default(),
+        model: ModelValues {
+            short: "Fable5-200K".to_string(),
+            effort: Some("high".to_string()),
+            quota: Some(QuotaValues {
+                pct: 42.0,
+                resets_at: None,
+            }),
+            ..Default::default()
+        },
+        session: SessionValues::default(),
+        now: 0,
+    };
+    let grid = paint_into(&widget, 28, 2, &palette);
+    let row1 = row_text(&grid, 1);
+    assert!(
+        !row1.contains('·'),
+        "quota bar should omit the effort tag: {row1:?}"
+    );
+}
+
+#[test]
+fn context_bar_marks_exceeds_200k_red() {
+    let palette = ColorConfig::default();
+    let widget = ContextWidget {
+        context: ContextValues {
+            used_pct: 10.0,
+            exceeds_200k: true,
+            ..Default::default()
+        },
+        model: ModelValues::default(),
+        session: SessionValues::default(),
+        now: 0,
+    };
+    let grid = paint_into(&widget, 20, 2, &palette);
+    let row0 = row_text(&grid, 0);
+    assert!(row0.contains('⚠'), "got {row0:?}");
+    // used_pct=10% of width 20 -> filled = round(0.10*20) = 2 cells.
+    assert_eq!(grid.get(0, 0).unwrap().style.bg, Some(palette.red));
+    assert_eq!(grid.get(1, 0).unwrap().style.bg, Some(palette.red));
 }
 
 fn quota_widget(

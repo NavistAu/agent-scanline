@@ -15,8 +15,8 @@ use crate::stdin::StdinData;
 use crate::timeutil::parse_iso_to_unix_secs;
 use crate::transcript;
 use crate::values::{
-    ApiStatusValues, ContextValues, GitValues, ModelValues, OverageValues, QuotaValues, RateValues,
-    ScanlineValues, SessionColorSource, SessionValues, WindowValues, WorkspaceValues,
+    ApiStatusValues, ContextValues, GitValues, ModelValues, OverageValues, PrValues, QuotaValues,
+    RateValues, ScanlineValues, SessionColorSource, SessionValues, WindowValues, WorkspaceValues,
 };
 
 pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
@@ -255,6 +255,27 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
     // ── Model name ────────────────────────────────────────────────────────────
     let model_name = format_model_name(&data.model.id, &data.model.display_name, ctx_size);
 
+    // ── New stdin inputs (fast/thinking/effort, exceeds_200k, pr, remote) ──────
+    let fast = data.fast_mode.unwrap_or(false);
+    let thinking = data
+        .thinking
+        .as_ref()
+        .and_then(|t| t.enabled)
+        .unwrap_or(false);
+    let effort = data
+        .effort
+        .as_ref()
+        .and_then(|e| e.level.as_deref())
+        .map(str::to_lowercase);
+    let exceeds_200k = data.exceeds_200k_tokens.unwrap_or(false);
+    let pr = data.pr.as_ref().map(|p| PrValues {
+        number: p.number,
+        url: p.url.clone(),
+        review_state: p.review_state.clone(),
+        kind: p.kind.clone(),
+    });
+    let remote_session_id = data.remote.as_ref().and_then(|r| r.session_id.clone());
+
     // ── Cached data sources ───────────────────────────────────────────────────
     let status_data = cache_path("status.json")
         .and_then(|p| read_or_refresh(&p, "status"))
@@ -398,12 +419,16 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
             used_pct,
             remaining_pct,
             size: ctx_size,
+            exceeds_200k,
         },
         model: ModelValues {
             id: data.model.id.clone(),
             display_name: data.model.display_name.clone(),
             short: model_name,
             quota,
+            fast,
+            thinking,
+            effort,
         },
         session: SessionValues {
             id: data.session_id.clone(),
@@ -459,6 +484,8 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
         },
         vim_mode: data.vim.as_ref().map(|v| v.mode.clone()),
         messages: Vec::new(),
+        pr,
+        remote_session_id,
     }
 }
 

@@ -3,6 +3,8 @@
 //! usage/time bar (`rate`, the `context` widget's model-quota row) goes
 //! through [`paint_bar`] so the cell rules stay identical everywhere.
 
+use unicode_width::UnicodeWidthChar;
+
 use crate::color::Rgb;
 use crate::config::ColorConfig;
 use crate::grid::{Canvas, CellStyle};
@@ -29,54 +31,67 @@ pub struct BarSpec<'a> {
 /// bar_dark_fg, bold`; empty cells `bg bar_empty`, with non-space text `fg
 /// bar_label_fg, bold`; the marker cell shows `▏` (styled by whichever of the
 /// two rules above applies to its position).
+///
+/// `filled`/`marker` are cell (column) counts, and every caller's `text` was
+/// narrow-only until the context widget's quota bar started sharing its name
+/// field with the fast/thinking glyphs (⚡/💭, both width-2) — so the column
+/// cursor (`col`) is tracked separately from the character index (`idx`) and
+/// advances by each character's display width, not a flat 1 per character.
+/// `canvas.put` itself already writes a width-2 char's continuation cell.
 pub fn paint_bar(canvas: &mut Canvas, y: usize, spec: &BarSpec, palette: &ColorConfig) {
     let chars: Vec<char> = spec.text.chars().collect();
     let text_len = chars.len();
     let filled = spec.filled.min(text_len);
     let width = canvas.width();
 
-    for i in 0..width {
-        let Some(&ch) = chars.get(i) else {
-            canvas.put(
-                i,
-                y,
+    let mut col = 0usize;
+    let mut idx = 0usize;
+    while col < width {
+        let is_filled = if spec.fill_from_right {
+            idx >= text_len - filled
+        } else {
+            idx < filled
+        };
+        let is_marker = spec.marker == Some(idx);
+
+        let (display_ch, style) = match chars.get(idx) {
+            Some(&ch) => {
+                let display_ch = if is_marker { '▏' } else { ch };
+                let style = if is_filled {
+                    CellStyle {
+                        bg: Some(spec.fill),
+                        fg: Some(palette.bar_dark_fg),
+                        bold: true,
+                        ..Default::default()
+                    }
+                } else if is_marker || display_ch != ' ' {
+                    CellStyle {
+                        bg: Some(palette.bar_empty),
+                        fg: Some(palette.bar_label_fg),
+                        bold: true,
+                        ..Default::default()
+                    }
+                } else {
+                    CellStyle {
+                        bg: Some(palette.bar_empty),
+                        ..Default::default()
+                    }
+                };
+                (display_ch, style)
+            }
+            None => (
                 ' ',
                 CellStyle {
                     bg: Some(palette.bar_empty),
                     ..Default::default()
                 },
-            );
-            continue;
+            ),
         };
 
-        let is_filled = if spec.fill_from_right {
-            i >= text_len - filled
-        } else {
-            i < filled
-        };
-        let is_marker = spec.marker == Some(i);
-        let display_ch = if is_marker { '▏' } else { ch };
-
-        let style = if is_filled {
-            CellStyle {
-                bg: Some(spec.fill),
-                fg: Some(palette.bar_dark_fg),
-                bold: true,
-                ..Default::default()
-            }
-        } else if is_marker || display_ch != ' ' {
-            CellStyle {
-                bg: Some(palette.bar_empty),
-                fg: Some(palette.bar_label_fg),
-                bold: true,
-                ..Default::default()
-            }
-        } else {
-            CellStyle {
-                bg: Some(palette.bar_empty),
-                ..Default::default()
-            }
-        };
-        canvas.put(i, y, display_ch, style);
+        canvas.put(col, y, display_ch, style);
+        col += UnicodeWidthChar::width(display_ch)
+            .filter(|w| *w > 0)
+            .unwrap_or(1);
+        idx += 1;
     }
 }

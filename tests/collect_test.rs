@@ -107,6 +107,46 @@ fn collect_serialises_to_nested_json() {
 }
 
 #[test]
+fn collect_maps_new_stdin_fields() {
+    let json_str = r#"{
+        "model": {"id": "claude-opus-4-6", "display_name": "Opus"},
+        "session_id": "collect-test-new-inputs",
+        "version": "2.1.80",
+        "fast_mode": true,
+        "thinking": {"enabled": true},
+        "effort": {"level": "HIGH"},
+        "exceeds_200k_tokens": true,
+        "pr": {
+            "number": 42,
+            "url": "https://github.com/example/repo/pull/42",
+            "review_state": "approved",
+            "kind": null
+        },
+        "remote": {"session_id": "remote-abc"}
+    }"#;
+    let data: StdinData = serde_json::from_str(json_str).unwrap();
+    let config = AppConfig::default();
+    let values = with_collect_env(json!({"limits": []}), || collect(&data, &config));
+
+    assert!(values.model.fast);
+    assert!(values.model.thinking);
+    // "HIGH" arrives lowercased.
+    assert_eq!(values.model.effort.as_deref(), Some("high"));
+    assert!(values.context.exceeds_200k);
+
+    let pr = values.pr.expect("pr should be Some");
+    assert_eq!(pr.number, Some(42));
+    assert_eq!(
+        pr.url.as_deref(),
+        Some("https://github.com/example/repo/pull/42")
+    );
+    assert_eq!(pr.review_state.as_deref(), Some("approved"));
+    assert_eq!(pr.kind, None);
+
+    assert_eq!(values.remote_session_id.as_deref(), Some("remote-abc"));
+}
+
+#[test]
 fn collect_quota_from_oauth_usage_cache() {
     let json_str = r#"{
         "model": {"id": "claude-fable-5", "display_name": "Fable 5"},
@@ -139,6 +179,7 @@ fn values_round_trip_serde() {
             used_pct: 12.5,
             remaining_pct: 87.5,
             size: 200_000,
+            exceeds_200k: false,
         },
         model: ModelValues {
             id: "claude-opus-4-6".to_string(),
@@ -148,6 +189,9 @@ fn values_round_trip_serde() {
                 pct: 11.0,
                 resets_at: Some(1_712_000_000),
             }),
+            fast: false,
+            thinking: false,
+            effort: None,
         },
         session: SessionValues {
             id: "sess-1".to_string(),
@@ -171,6 +215,8 @@ fn values_round_trip_serde() {
         api_status: ApiStatusValues::default(),
         vim_mode: None,
         messages: vec![],
+        pr: None,
+        remote_session_id: None,
     };
 
     let json = serde_json::to_string(&values).unwrap();
