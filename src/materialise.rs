@@ -2,7 +2,10 @@
 //! legacy-flat `[providers.<name>]` stanza per discovered [`WidgetSource`]
 //! (`plugins::discover`, Task 7) — and decides, once per render, whether
 //! that file needs regenerating (spec §6 "Materialisation"). Task 9 wires
-//! `resync_if_needed` in before comb is contacted.
+//! `resync_if_needed` in before comb is contacted, and (a fix-round
+//! extraction) builds `<widgets-auto/>`'s candidate list via
+//! [`build_auto_sources`] — a pure, testable function `main.rs` calls
+//! rather than inlining the loop itself.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
@@ -13,6 +16,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 
 use crate::cache;
+use crate::comb::Source;
 use crate::comb_config;
 use crate::debug_log;
 use crate::plugins::{self, Form, WidgetSource};
@@ -100,6 +104,14 @@ pub fn generate(
             Form::Simple => "text",
             Form::Complex => "json",
         };
+        // `"string"` here is declaration metadata, not the runtime type —
+        // it only tells the daemon's registry which fields to route a get
+        // to (see the module doc's "fields table is load-bearing" note).
+        // `widgets` actually arrives as a JSON *object* (`output = "json"`
+        // makes the whole stdout an object; `widgets` is one of its keys),
+        // not a string — declaring it `"string"` still works today because
+        // nothing validates a field's declared type against what the
+        // script actually emits.
         let fields = match source.form {
             Form::Simple => r#"{ value = "string" }"#,
             Form::Complex => r#"{ widgets = "string", ttl = "string" }"#,
@@ -318,6 +330,23 @@ fn is_valid_ttl(s: &str) -> bool {
     false
 }
 
+/// Outcome of [`resync_if_needed`]: whether a resync ran at all, and — only
+/// meaningful when it did — whether the generated file's content actually
+/// changed as a result. `wrote` comes straight from [`write_if_changed`]'s
+/// own return value, so a caller that wants this (the `plugins: resync ran
+/// (N sources, file written|unchanged)` debug line, Task 9) never has to
+/// read the generated file itself to find out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResyncOutcome {
+    pub ran: bool,
+    pub wrote: bool,
+}
+
+const NO_RESYNC: ResyncOutcome = ResyncOutcome {
+    ran: false,
+    wrote: false,
+};
+
 /// Runs a resync — `discover`, `generate`, `write_if_changed`, then update
 /// and save `state` — when any of six things have moved since the last
 /// resync: the state file is missing; `installed`'s mtime differs from
@@ -325,17 +354,17 @@ fn is_valid_ttl(s: &str) -> bool {
 /// `state.dropins_fingerprint`; `user_defined` differs from
 /// `state.user_defined`; some Complex source's `state.observed_ttls` entry
 /// differs from its `state.generated_ttls` entry; or the generated file
-/// doesn't exist. Returns whether a resync ran.
+/// doesn't exist.
 pub fn resync_if_needed(
     state: &mut ResyncState,
     state_path: &Path,
     installed: &Path,
     dropins: &Path,
     user_defined: &BTreeSet<String>,
-) -> bool {
+) -> ResyncOutcome {
     let Some(generated) = generated_path() else {
         debug_log!("materialise: no beachcomber config dir — skipping resync");
-        return false;
+        return NO_RESYNC;
     };
 
     let current_installed_mtime = fs::metadata(installed).ok().map(|m| mtime_nanos(&m));
@@ -359,7 +388,7 @@ pub fn resync_if_needed(
         || generated_missing;
 
     if !needs_resync {
-        return false;
+        return NO_RESYNC;
     }
 
     debug_log!(
@@ -387,9 +416,13 @@ pub fn resync_if_needed(
     }
 
     let content = generate(&all_sources, &generated_ttls, user_defined);
-    if let Err(e) = write_if_changed(&generated, &content) {
-        debug_log!("materialise: failed to write {}: {e}", generated.display());
-    }
+    let wrote = match write_if_changed(&generated, &content) {
+        Ok(wrote) => wrote,
+        Err(e) => {
+            debug_log!("materialise: failed to write {}: {e}", generated.display());
+            false
+        }
+    };
 
     // A name no longer in `generated_ttls` (its source was uninstalled, its
     // drop-in vanished, or a user-defined block now shadows it) must also
@@ -417,13 +450,17 @@ pub fn resync_if_needed(
         );
     }
 
-    true
+    ResyncOutcome { ran: true, wrote }
 }
 
 /// Merges `seen` (each Complex provider's last-reported `<name>.ttl`) into
 /// `state.observed_ttls`, saving only if anything actually changed — called
 /// at the end of a render, so a render that reports nothing new never
-/// touches disk.
+/// touches disk. A `ttl` that fails [`is_valid_ttl`] is never recorded (a
+/// debug line names it instead): storing it would leave `observed_ttls`
+/// permanently mismatched against `generated_ttls`'s "1s" fallback for that
+/// name, making `resync_if_needed`'s `ttl_drifted` check true forever and
+/// triggering a full discover + state write on every single render.
 pub fn record_observed_ttls(
     state: &mut ResyncState,
     state_path: &Path,
@@ -431,6 +468,12 @@ pub fn record_observed_ttls(
 ) {
     let mut changed = false;
     for (name, ttl) in seen {
+        if !is_valid_ttl(ttl) {
+            debug_log!(
+                "materialise: provider {name:?} reported malformed ttl {ttl:?} — not recording it"
+            );
+            continue;
+        }
         if state.observed_ttls.get(name) != Some(ttl) {
             state.observed_ttls.insert(name.clone(), ttl.clone());
             changed = true;
@@ -442,4 +485,49 @@ pub fn record_observed_ttls(
             state_path.display()
         );
     }
+}
+
+// ─── auto sources ───────────────────────────────────────────────────────────
+
+/// Builds `<widgets-auto/>`'s candidate list from `sources` — scanline's own
+/// persisted discovery (`ResyncState::sources`), never the daemon's cache
+/// listing (Task 1's `Source` note: a generated polling provider has no
+/// cache rows until some client demands a key, so the first `get` here is
+/// also what wakes it). `Form::Simple` contributes one `(name,
+/// "<name>.value")` entry. `Form::Complex` fetches `<name>.widgets` — an
+/// object yields one `("<name>-<key>", "<name>.widgets.<key>")` entry per
+/// key — and each such entry's value is immediately seeded into `source`
+/// (via [`Source::seed`]) from the very object this function already holds,
+/// so the binder's later `get` for that exact key is a map lookup instead of
+/// a second socket round trip, and never risks a torn read against a value
+/// that changed between the two fetches. `<name>.ttl` (a string) is
+/// collected into the returned map, which the caller feeds to
+/// [`record_observed_ttls`] at the end of the render. A miss on either fetch
+/// yields no entries for that source this render.
+pub fn build_auto_sources(
+    sources: &[WidgetSource],
+    source: &mut dyn Source,
+) -> (Vec<(String, String)>, HashMap<String, String>) {
+    let mut auto = Vec::new();
+    let mut seen = HashMap::new();
+    for ws in sources {
+        match ws.form {
+            Form::Simple => auto.push((ws.name.clone(), format!("{}.value", ws.name))),
+            Form::Complex => {
+                let (widgets, fetch) = source.get(&format!("{}.widgets", ws.name));
+                if let Some(obj) = widgets.as_ref().and_then(|v| v.as_object()) {
+                    for (key, value) in obj {
+                        let full_key = format!("{}.widgets.{key}", ws.name);
+                        auto.push((format!("{}-{key}", ws.name), full_key.clone()));
+                        source.seed(&full_key, Some(value.clone()), fetch.clone());
+                    }
+                }
+                let (ttl, _fetch) = source.get(&format!("{}.ttl", ws.name));
+                if let Some(ttl) = ttl.and_then(|v| v.as_str().map(str::to_string)) {
+                    seen.insert(ws.name.clone(), ttl);
+                }
+            }
+        }
+    }
+    (auto, seen)
 }

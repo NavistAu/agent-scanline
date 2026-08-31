@@ -191,7 +191,7 @@ environment state, instead of hardcoded columns:
 |---|---|
 | Native | Never touches comb for its value (a debug-only probe aside) — comes from in-memory `ScanlineValues`, so it never misses. |
 | Template | Renders empty for the missing ref; a render never aborts over a fetch miss. A genuinely broken template *expression* (parse/eval error) is different — that surfaces as a positioned `MarkupError` and aborts, since a broken `layout.html` must be visible. |
-| Renderable (a plugin's ANSI fragment) | `node.collapsed = true` — the widget disappears from the layout (spec §3 "Collapses"). No partial content, no panic. |
+| Widget (any non-native `src`) | `node.collapsed = true` — the widget disappears from the layout (spec §3 "Collapses"). No partial content, no panic. This is a `<widget>` miss specifically, not a "renderable" miss: `CombBinder::resolve` collapses on `Resolution::Miss` before `resolve_value` ever runs, so a missing value's *kind* (template vs. renderable) is never even determined. |
 
 **Generated file path and precedence**: `<beachcomber config dir>/conf.d/10-scanline.toml`
 (`materialise::generated_path`, via `comb_config::beachcomber_config_dir()` +

@@ -1,12 +1,14 @@
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use claude_scanline::comb::{CachedSource, Fetch, MapSource, Source};
 use claude_scanline::comb_config;
 use claude_scanline::materialise::{
-    dropins_fingerprint, generate, generated_path, load_state, record_observed_ttls,
-    resync_if_needed, shell_single_quote, state_path, write_if_changed,
+    build_auto_sources, dropins_fingerprint, generate, generated_path, load_state,
+    record_observed_ttls, resync_if_needed, shell_single_quote, state_path, write_if_changed,
 };
 use claude_scanline::plugins::{Form, SourceOrigin, WidgetSource};
 use libbeachcomber::eval;
@@ -197,30 +199,12 @@ fn resync_triggers_on_installed_mtime_change() {
         let mut state = load_state(&state_p);
         let user_defined = BTreeSet::new();
 
-        assert!(resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
-        assert!(!resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
 
         // Rewrite installed_plugins.json — content differs, so mtime moves.
         write_installed_plugins(&installed, &[("someone", Path::new("/nonexistent"))]);
-        assert!(resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
     });
 }
 
@@ -236,27 +220,9 @@ fn resync_does_not_trigger_when_nothing_changed() {
         let mut state = load_state(&state_p);
         let user_defined = BTreeSet::new();
 
-        assert!(resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
-        assert!(!resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
-        assert!(!resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
     });
 }
 
@@ -274,22 +240,10 @@ fn resync_triggers_on_dropin_chmod() {
         let mut state = load_state(&state_p);
         let user_defined = BTreeSet::new();
 
-        assert!(resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
         assert!(!state.sources.iter().any(|s| s.name == "mydrop"));
 
-        assert!(!resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
 
         fs::set_permissions(
             dropins.join("mydrop").join("statusline"),
@@ -297,13 +251,7 @@ fn resync_triggers_on_dropin_chmod() {
         )
         .unwrap();
 
-        assert!(resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
         assert!(state.sources.iter().any(|s| s.name == "mydrop"));
     });
 }
@@ -322,32 +270,14 @@ fn resync_triggers_on_dropin_shebang_edit() {
         let mut state = load_state(&state_p);
         let user_defined = BTreeSet::new();
 
-        assert!(resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
         assert!(!state.sources.iter().any(|s| s.name == "mydrop"));
 
-        assert!(!resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
 
         write_exec_script(&dropins.join("mydrop").join("statusline"), true, true);
 
-        assert!(resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
         assert!(state.sources.iter().any(|s| s.name == "mydrop"));
     });
 }
@@ -365,13 +295,7 @@ fn resync_triggers_when_observed_ttl_differs_from_generated() {
         let mut state = load_state(&state_p);
         let user_defined = BTreeSet::new();
 
-        assert!(resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
         assert_eq!(
             state.generated_ttls.get("mydrop").map(String::as_str),
             Some("1s")
@@ -382,13 +306,7 @@ fn resync_triggers_when_observed_ttl_differs_from_generated() {
             .collect();
         record_observed_ttls(&mut state, &state_p, &seen);
 
-        assert!(resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
         assert_eq!(
             state.generated_ttls.get("mydrop").map(String::as_str),
             Some("5s")
@@ -410,9 +328,7 @@ fn resync_settles_ttl_drift_once_source_leaves_generated_set() {
         let empty = BTreeSet::new();
 
         // 1: discovers "mydrop", generated_ttls["mydrop"] = "1s".
-        assert!(resync_if_needed(
-            &mut state, &state_p, &installed, &dropins, &empty
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
 
         // The daemon reports a different ttl than what was generated.
         let seen: HashMap<String, String> = [("mydrop".to_string(), "5s".to_string())]
@@ -422,9 +338,7 @@ fn resync_settles_ttl_drift_once_source_leaves_generated_set() {
 
         // 2: ttl drift while "mydrop" is still generated — settles
         // generated_ttls to "5s" and retain is a no-op (still generated).
-        assert!(resync_if_needed(
-            &mut state, &state_p, &installed, &dropins, &empty
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
         assert_eq!(
             state.observed_ttls.get("mydrop").map(String::as_str),
             Some("5s")
@@ -437,21 +351,15 @@ fn resync_settles_ttl_drift_once_source_leaves_generated_set() {
         // 3: user_defined changed — triggers, and this is the resync whose
         // retain must drop "mydrop" from observed_ttls now that it's no
         // longer in generated_ttls.
-        assert!(resync_if_needed(
-            &mut state, &state_p, &installed, &dropins, &shadowed
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &shadowed).ran);
         assert!(!state.observed_ttls.contains_key("mydrop"));
 
         // Without the retain fix, observed_ttls would still hold
         // "mydrop" -> "5s" forever while generated_ttls has no entry for
         // it, so `ttl_drifted` would stay permanently true and these next
         // two calls would (wrongly) keep returning true.
-        assert!(!resync_if_needed(
-            &mut state, &state_p, &installed, &dropins, &shadowed
-        ));
-        assert!(!resync_if_needed(
-            &mut state, &state_p, &installed, &dropins, &shadowed
-        ));
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &shadowed).ran);
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &shadowed).ran);
     });
 }
 
@@ -468,24 +376,60 @@ fn resync_falls_back_to_default_ttl_when_observed_is_malformed() {
         let mut state = load_state(&state_p);
         let empty = BTreeSet::new();
 
-        assert!(resync_if_needed(
-            &mut state, &state_p, &installed, &dropins, &empty
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
 
-        let seen: HashMap<String, String> = [("mydrop".to_string(), "not-a-ttl".to_string())]
-            .into_iter()
-            .collect();
-        record_observed_ttls(&mut state, &state_p, &seen);
+        // Seed `observed_ttls` directly (bypassing `record_observed_ttls`,
+        // which now refuses to store exactly this) — this test is about
+        // `resync_if_needed`'s own defensive fallback to "1s" when
+        // generating, independent of that filter, in case a malformed
+        // value ever reaches `observed_ttls` by some other path (e.g.
+        // state persisted by an older binary).
+        state
+            .observed_ttls
+            .insert("mydrop".to_string(), "not-a-ttl".to_string());
 
-        assert!(resync_if_needed(
-            &mut state, &state_p, &installed, &dropins, &empty
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
         assert_eq!(
             state.generated_ttls.get("mydrop").map(String::as_str),
             Some("1s")
         );
         let generated_content = fs::read_to_string(generated_path().unwrap()).unwrap();
         assert!(!generated_content.contains("not-a-ttl"));
+    });
+}
+
+#[test]
+fn record_observed_ttls_rejects_malformed_ttl_and_resync_does_not_loop() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+        write_exec_script(&dropins.join("mydrop").join("scanline"), true, true);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let empty = BTreeSet::new();
+
+        // 1: discovers "mydrop", generated_ttls["mydrop"] = "1s".
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+
+        // The daemon reports a malformed ttl. `record_observed_ttls` must
+        // reject it rather than store it — storing it would leave
+        // `observed_ttls["mydrop"]` permanently mismatched against
+        // `generated_ttls["mydrop"]`'s "1s" fallback, so `ttl_drifted`
+        // would stay true forever and every render would pay a full
+        // discover + state write.
+        let seen: HashMap<String, String> = [("mydrop".to_string(), "not-a-ttl".to_string())]
+            .into_iter()
+            .collect();
+        record_observed_ttls(&mut state, &state_p, &seen);
+        assert!(!state.observed_ttls.contains_key("mydrop"));
+
+        // 2, 3: nothing actually changed, so no resync — the regression
+        // this test pins.
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
     });
 }
 
@@ -502,9 +446,7 @@ fn resync_triggers_when_user_defined_set_changes() {
         let mut state = load_state(&state_p);
         let empty = BTreeSet::new();
 
-        assert!(resync_if_needed(
-            &mut state, &state_p, &installed, &dropins, &empty
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
         assert!(state.sources.iter().any(|s| s.name == "mydrop"));
         let generated_content = fs::read_to_string(generated_path().unwrap()).unwrap();
         assert!(generated_content.contains("[providers.mydrop]"));
@@ -521,13 +463,7 @@ fn resync_triggers_when_user_defined_set_changes() {
         let user_defined = comb_config::user_provider_names_in(&beachcomber_dir);
         assert!(user_defined.contains("mydrop"));
 
-        assert!(resync_if_needed(
-            &mut state,
-            &state_p,
-            &installed,
-            &dropins,
-            &user_defined
-        ));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &user_defined).ran);
         assert!(!state.sources.iter().any(|s| s.name == "mydrop"));
         let generated_content = fs::read_to_string(generated_path().unwrap()).unwrap();
         assert!(!generated_content.contains("[providers.mydrop]"));
@@ -540,4 +476,107 @@ fn resync_triggers_when_user_defined_set_changes() {
 fn dropins_fingerprint_none_when_dir_missing() {
     let dir = TempDir::new().unwrap();
     assert_eq!(dropins_fingerprint(&dir.path().join("nope")), None);
+}
+
+// ─── build_auto_sources ─────────────────────────────────────────────────────
+
+/// Wraps a `Source`, counting every `get` call it forwards — used to prove a
+/// seeded key never reaches `inner`. `calls` is a `&Cell` rather than an
+/// owned field so the test can still read it while this spy (and whatever
+/// wraps it) holds the only `&mut` path to itself.
+struct CountingSource<'a> {
+    inner: &'a mut dyn Source,
+    calls: &'a Cell<u32>,
+}
+
+impl Source for CountingSource<'_> {
+    fn put(&mut self, key: &str, data: serde_json::Value, ttl: Option<&str>) -> bool {
+        self.inner.put(key, data, ttl)
+    }
+
+    fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch) {
+        self.calls.set(self.calls.get() + 1);
+        self.inner.get(key)
+    }
+
+    fn available(&self) -> bool {
+        self.inner.available()
+    }
+}
+
+#[test]
+fn build_auto_sources_simple_complex_and_miss() {
+    let mut map = MapSource::default();
+    map.insert(
+        "clockplug",
+        serde_json::json!({
+            "widgets": {"clock": {"kind": "template", "text": "14:22"}},
+            "ttl": "2s"
+        }),
+    );
+    // "gone" is Complex but has no data in the map at all — a miss on
+    // `.widgets` must yield no entries and no `seen` entry, not a panic.
+    let sources = vec![
+        source("chronoclaude", Form::Simple, "/bin/chronoclaude"),
+        source("clockplug", Form::Complex, "/bin/clockplug"),
+        source("gone", Form::Complex, "/bin/gone"),
+    ];
+
+    let (auto, seen) = build_auto_sources(&sources, &mut map);
+
+    assert_eq!(
+        auto,
+        vec![
+            ("chronoclaude".to_string(), "chronoclaude.value".to_string()),
+            (
+                "clockplug-clock".to_string(),
+                "clockplug.widgets.clock".to_string()
+            ),
+        ]
+    );
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen.get("clockplug").map(String::as_str), Some("2s"));
+    assert!(!seen.contains_key("gone"));
+}
+
+#[test]
+fn build_auto_sources_seeds_widget_keys_so_binder_get_is_a_cache_hit() {
+    let mut map = MapSource::default();
+    map.insert(
+        "clockplug",
+        serde_json::json!({
+            "widgets": {"clock": {"kind": "template", "text": "14:22"}},
+            "ttl": "1s"
+        }),
+    );
+    let calls = Cell::new(0u32);
+    let mut counting = CountingSource {
+        inner: &mut map,
+        calls: &calls,
+    };
+    let mut cached = CachedSource::new(&mut counting);
+
+    let sources = vec![source("clockplug", Form::Complex, "/bin/clockplug")];
+    let (auto, _seen) = build_auto_sources(&sources, &mut cached);
+    assert_eq!(auto.len(), 1);
+
+    let calls_after_build = calls.get();
+    assert!(calls_after_build > 0);
+
+    // The binder-shaped get for the exact widget key `build_auto_sources`
+    // already fetched and seeded — zero additional inner calls.
+    let (value, fetch) = cached.get("clockplug.widgets.clock");
+    assert!(value.is_some());
+    assert_eq!(
+        fetch,
+        Fetch::Hit {
+            stale: false,
+            age_ms: 0
+        }
+    );
+    assert_eq!(
+        calls.get(),
+        calls_after_build,
+        "a seeded key must be answered from the cache, not a second inner call"
+    );
 }
