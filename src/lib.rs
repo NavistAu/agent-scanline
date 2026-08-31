@@ -11,4 +11,5 @@ pub mod layout;
 pub mod markup;
 pub mod sources;
 pub mod stdin;
+pub mod style;
 pub mod transcript;
