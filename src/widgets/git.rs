@@ -1,5 +1,5 @@
 //! The git widget: diff stats + dirty dot (row 0) and branch/worktree/
-//! ahead-behind (row 1) — ported cell-for-cell from `columns::git_col`.
+//! ahead-behind (row 1) — ported cell-for-cell from the legacy `git_col` column.
 //! Content-sized: `measure` returns the natural width of the wider row so
 //! CSS min/max on the node does the clamping the old fixed-column layout
 //! used to do.
@@ -57,7 +57,7 @@ fn paint_runs(canvas: &mut Canvas, y: usize, runs: &[Run]) {
     }
 }
 
-/// Ported from `columns::git_col::render_git_top`.
+/// Ported from the legacy `render_git_top`.
 fn top_runs(git: &GitValues, palette: &ColorConfig) -> Vec<Run> {
     if !git.dirty && git.lines_added == 0 && git.lines_removed == 0 {
         return vec![];
@@ -87,7 +87,7 @@ fn top_runs(git: &GitValues, palette: &ColorConfig) -> Vec<Run> {
     runs
 }
 
-/// Ported from `columns::git_col::render_git_bottom`.
+/// Ported from the legacy `render_git_bottom`.
 ///
 /// The char between the branch glyph and the branch name is a reserved icon
 /// slot: a cyan `⌥` when in a worktree, a plain space otherwise, so the

@@ -368,9 +368,27 @@ pub struct LayoutSources {
     pub from_files: bool,
 }
 
+/// Reads `path` for [`load_layout_sources`], logging a debug line when the
+/// file exists but couldn't be read (permissions, encoding, ...) — that case
+/// silently falls back to the built-in default otherwise, same as a file
+/// that was never there at all.
+fn read_source_file(path: &Path, name: &str) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Some(s),
+        Err(e) if path.exists() => {
+            crate::debug_log!(
+                "config: {name} exists at {} but could not be read: {e}",
+                path.display()
+            );
+            None
+        }
+        Err(_) => None,
+    }
+}
+
 pub fn load_layout_sources() -> LayoutSources {
-    let layout_file = layout_path().and_then(|p| std::fs::read_to_string(p).ok());
-    let style_file = style_path().and_then(|p| std::fs::read_to_string(p).ok());
+    let layout_file = layout_path().and_then(|p| read_source_file(&p, "layout.html"));
+    let style_file = style_path().and_then(|p| read_source_file(&p, "style.css"));
     let from_files = layout_file.is_some() || style_file.is_some();
     LayoutSources {
         layout: layout_file

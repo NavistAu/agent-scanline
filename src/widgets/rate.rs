@@ -1,7 +1,6 @@
 //! The rate widget: 5H/7D dual usage bars, or the overage countdown bar when
-//! `rate.overage` is set — ported cell-for-cell from `columns::rate_limits`.
+//! `rate.overage` is set — ported cell-for-cell from the legacy `rate_limits` column.
 
-use crate::columns::rate_limits::{TextAlign, consistent_text_align, format_time_remaining};
 use crate::config::ColorConfig;
 use crate::grid::{Canvas, CellStyle, Rect};
 use crate::values::{OverageValues, RateValues, WindowValues};
@@ -82,7 +81,30 @@ fn window_pct_and_remaining(w: &Option<WindowValues>, now: u64) -> (f64, u64) {
     (pct, resets_at.saturating_sub(now))
 }
 
-// Duplicated from columns::rate_limits; the original is deleted in Task 13. Change both.
+/// Controls horizontal placement of the percentage label in the usage bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextAlign {
+    /// Right-aligned with trailing space (default): `"  75% "`
+    Right,
+    /// Left-aligned with leading space: `" 75%  "`
+    Left,
+}
+
+/// Formats a duration in seconds to a human-readable string.
+fn format_time_remaining(secs: u64) -> String {
+    let days = secs / 86400;
+    let hours = (secs % 86400) / 3600;
+    let mins = (secs % 3600) / 60;
+
+    if days > 0 {
+        format!("{}d{}h", days, hours)
+    } else if hours > 0 {
+        format!("{}h{}m", hours, mins)
+    } else {
+        format!("{}m", mins)
+    }
+}
+
 fn window_duration_secs(label: &str) -> u64 {
     match label {
         "5H" => 5 * 3600,
@@ -91,7 +113,6 @@ fn window_duration_secs(label: &str) -> u64 {
     }
 }
 
-// Duplicated from columns::rate_limits; the original is deleted in Task 13. Change both.
 fn pace_marker_idx(left_width: usize, time_pct: f64) -> Option<usize> {
     if left_width > 0 && time_pct > 0.0 {
         let expected_filled = ((time_pct / 100.0) * left_width as f64).round() as usize;
@@ -102,7 +123,6 @@ fn pace_marker_idx(left_width: usize, time_pct: f64) -> Option<usize> {
     }
 }
 
-// Duplicated from columns::rate_limits; the original is deleted in Task 13. Change both.
 fn format_bar_text(text: &str, width: usize, align: TextAlign) -> String {
     if width == 0 {
         return String::new();
@@ -113,7 +133,52 @@ fn format_bar_text(text: &str, width: usize, align: TextAlign) -> String {
     }
 }
 
-/// Ported from `columns::rate_limits::render_dual_bar`.
+/// Checks whether either of two dual bars needs left-aligned text due to
+/// marker collision. Returns the alignment that both bars should use for
+/// visual consistency.
+fn consistent_text_align(
+    five_hour: Option<(f64, u64)>, // (usage_pct, time_remaining_secs)
+    seven_day: Option<(f64, u64)>,
+    total_width: usize,
+) -> TextAlign {
+    let center_len = 6; // "  XX  "
+    let available = total_width.saturating_sub(center_len);
+    let left_width = available / 2;
+
+    let check = |usage_pct: f64, time_remaining_secs: u64, label: &str| -> bool {
+        let window_secs = window_duration_secs(label);
+        let elapsed_secs = window_secs.saturating_sub(time_remaining_secs);
+        let time_pct = if window_secs > 0 {
+            (elapsed_secs as f64 / window_secs as f64) * 100.0
+        } else {
+            0.0
+        };
+        let pct_str = format!("{:.0}%", usage_pct);
+        let marker = pace_marker_idx(left_width, time_pct);
+        marker_collides_with_text(&pct_str, left_width, marker)
+    };
+
+    let fh_collides = five_hour.map_or(false, |(u, t)| check(u, t, "5H"));
+    let sd_collides = seven_day.map_or(false, |(u, t)| check(u, t, "7D"));
+
+    if fh_collides || sd_collides {
+        TextAlign::Left
+    } else {
+        TextAlign::Right
+    }
+}
+
+/// Returns true if the right-aligned percentage text would collide with the marker.
+fn marker_collides_with_text(pct_str: &str, left_width: usize, marker: Option<usize>) -> bool {
+    marker.map_or(false, |m| {
+        let text_len = pct_str.len();
+        let start = left_width.saturating_sub(1).saturating_sub(text_len);
+        let end = start + text_len;
+        m >= start && m < end
+    })
+}
+
+/// Ported from the legacy `render_dual_bar`.
 ///
 /// Left half: usage fill grows right-to-left, with a `│` pace marker showing
 /// where usage *should* be based on elapsed time. Color reflects deviation:
@@ -215,7 +280,7 @@ fn paint_dual_bar(
     }
 }
 
-/// Ported from `columns::rate_limits::render_overage_bar`.
+/// Ported from the legacy `render_overage_bar`.
 fn paint_overage_bar(
     canvas: &mut Canvas,
     y: usize,

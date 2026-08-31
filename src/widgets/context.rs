@@ -1,7 +1,7 @@
 //! The context widget: context-window usage bar (row 0) plus, on row 1,
 //! either a per-model quota bar (`render_model_quota_bar`) or the plain
-//! model line (`render_model_line`) — ported cell-for-cell from
-//! `columns::context`.
+//! model line (`render_model_line`) — ported cell-for-cell from the legacy
+//! `context` column.
 
 use crate::config::ColorConfig;
 use crate::grid::{Canvas, CellStyle};
@@ -53,7 +53,7 @@ impl Widget for ContextWidget {
     }
 }
 
-/// Ported from `columns::context::render_context_bar`: the percentage label
+/// Ported from the legacy `render_context_bar`: the percentage label
 /// tracks the right edge of the filled region.
 fn paint_context_bar(
     canvas: &mut Canvas,
@@ -106,7 +106,7 @@ fn paint_context_bar(
     }
 }
 
-/// Ported from `columns::context::render_model_quota_bar`: model name (left)
+/// Ported from the legacy `render_model_quota_bar`: model name (left)
 /// and usage percentage (right) inside a bar that fills left-to-right, with
 /// a pace marker at the expected-usage position for the 7-day window. The
 /// percentage moves next to the name when it would collide with the marker.
@@ -184,7 +184,7 @@ fn paint_model_quota_bar(
     );
 }
 
-/// Ported from `columns::context::render_model_line`. `is_fast`/`is_thinking`
+/// Ported from the legacy `render_model_line`. `is_fast`/`is_thinking`
 /// aren't part of `ScanlineValues` (main.rs hardcodes both false today — see
 /// Task 11 report), so this paints name + agent + session name only.
 fn paint_model_line(

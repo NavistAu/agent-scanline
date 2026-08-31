@@ -1,6 +1,7 @@
 //! The workspace widget: `+N -N`, spinner + tool, running-agent count (row
 //! 0) and the project path with the activity subdir (row 1) — ported
-//! cell-for-cell from `columns::workspace`. Content-sized like `git`.
+//! cell-for-cell from the legacy `workspace` column. Content-sized like
+//! `git`.
 
 use crate::color::visible_width;
 use crate::config::ColorConfig;
@@ -57,7 +58,7 @@ fn paint_runs(canvas: &mut Canvas, y: usize, runs: &[Run]) {
     }
 }
 
-/// Ported from `columns::workspace::render_workspace_top`; the spinner frame
+/// Ported from the legacy `render_workspace_top`; the spinner frame
 /// uses `now % 4` instead of reading the clock.
 fn top_runs(w: &WorkspaceValues, now: u64, palette: &ColorConfig) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
@@ -90,7 +91,6 @@ fn top_runs(w: &WorkspaceValues, now: u64, palette: &ColorConfig) -> Vec<Run> {
 }
 
 /// Shorten a root-relative subdir to its last two components.
-// Duplicated from columns::workspace; the original is deleted in Task 13. Change both.
 fn shorten_subdir(subdir: &str) -> String {
     let parts: Vec<&str> = subdir.split('/').filter(|s| !s.is_empty()).collect();
     if parts.len() <= 2 {
@@ -100,7 +100,7 @@ fn shorten_subdir(subdir: &str) -> String {
     }
 }
 
-/// Ported from `columns::workspace::render_workspace_bottom`.
+/// Ported from the legacy `render_workspace_bottom`.
 ///
 /// When the activity is inside a linked worktree the subdir is drawn in cyan
 /// (matching the worktree indicator in the git widget) — the worktree path

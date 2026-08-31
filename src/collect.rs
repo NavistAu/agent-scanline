@@ -8,9 +8,6 @@ use std::path::Path;
 use crate::bridge;
 use crate::cache::{self, read_or_refresh};
 use crate::color::session_color;
-use crate::columns::context::{find_model_meter, format_model_name};
-use crate::columns::status::extract_components;
-use crate::columns::workspace::shorten_path;
 use crate::config::AppConfig;
 use crate::git;
 use crate::sources::cache_path;
@@ -20,6 +17,7 @@ use crate::values::{
     ApiStatusValues, ContextValues, GitValues, ModelValues, OverageValues, QuotaValues, RateValues,
     ScanlineValues, SessionValues, WindowValues, WorkspaceValues,
 };
+use crate::widgets::util::parse_iso_to_unix_secs;
 
 pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
     // ── Context window data ───────────────────────────────────────────────────
@@ -406,5 +404,168 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
         },
         vim_mode: data.vim.as_ref().map(|v| v.mode.clone()),
         messages: Vec::new(),
+    }
+}
+
+// ─── Pure collect-phase helpers ─────────────────────────────────────────────
+// Moved from the legacy context/status/workspace columns (deleted in Task 13) —
+// these are only ever called from `collect()` above, so they live here
+// rather than in `widgets/`. Kept `pub` (matching their former visibility)
+// so `tests/collect_test.rs` can still exercise them directly.
+
+/// A per-model quota meter from the OAuth usage endpoint.
+#[derive(Debug, PartialEq)]
+pub struct ModelMeter {
+    /// Utilization percentage (0–100, may exceed 100).
+    pub pct: f64,
+    /// Unix epoch seconds when the window resets, if parseable.
+    pub resets_at_secs: Option<i64>,
+}
+
+/// Finds the per-model weekly quota meter matching the current model, if any.
+///
+/// Scans the `limits[]` array of the `/api/oauth/usage` response for
+/// `weekly_scoped` entries and matches the meter's model display name (e.g.
+/// "Fable") against the session's model id/display name, case-insensitively.
+pub fn find_model_meter(
+    usage: &serde_json::Value,
+    model_id: &str,
+    model_display: &str,
+) -> Option<ModelMeter> {
+    let limits = usage["limits"].as_array()?;
+    let id_lc = model_id.to_lowercase();
+    let display_lc = model_display.to_lowercase();
+
+    for limit in limits {
+        if limit["kind"].as_str() != Some("weekly_scoped") {
+            continue;
+        }
+        let Some(meter_name) = limit["scope"]["model"]["display_name"].as_str() else {
+            continue;
+        };
+        let name_lc = meter_name.to_lowercase();
+        if name_lc.is_empty() || (!id_lc.contains(&name_lc) && !display_lc.contains(&name_lc)) {
+            continue;
+        }
+        let pct = limit["percent"].as_f64()?;
+        let resets_at_secs = limit["resets_at"].as_str().and_then(parse_iso_to_unix_secs);
+        return Some(ModelMeter {
+            pct,
+            resets_at_secs,
+        });
+    }
+    None
+}
+
+/// Autocompact-adjusted context usage percentage.
+pub fn autocompact_adjusted_usage(remaining_pct: f64) -> f64 {
+    let raw_used = 100.0 - remaining_pct;
+    let scale = ((raw_used - 5.0) / (50.0 - 5.0)).clamp(0.0, 1.0);
+    let usable_pct = (1.0 - 0.165) * 100.0;
+    let adjusted = scale * raw_used / usable_pct * 100.0;
+    adjusted.round()
+}
+
+/// Formats a short model identifier.
+pub fn format_model_name(model_id: &str, display_name: &str, context_size: u64) -> String {
+    let version = extract_version(model_id);
+
+    let tier = if context_size >= 1_000_000 {
+        "1M".to_string()
+    } else {
+        let k = context_size / 1_000;
+        format!("{}K", k)
+    };
+
+    let family = display_name
+        .split_whitespace()
+        .next()
+        .unwrap_or(display_name);
+
+    format!("{}{}-{}", family, version, tier)
+}
+
+fn extract_version(model_id: &str) -> String {
+    let clean = model_id.split('[').next().unwrap_or(model_id);
+    let parts: Vec<&str> = clean.split('-').collect();
+    let numeric_parts: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|p| p.chars().all(|c| c.is_ascii_digit()) && p.len() <= 2)
+        .collect();
+
+    if numeric_parts.len() >= 2 {
+        format!("{}.{}", numeric_parts[0], numeric_parts[1])
+    } else if numeric_parts.len() == 1 {
+        numeric_parts[0].to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Extract known component statuses from a status page JSON payload.
+pub fn extract_components(data: &serde_json::Value) -> Vec<(String, String)> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("rwppv331jlwc", "claude.ai"),
+        ("k8w3r06qmzrp", "API"),
+        ("yyzkbfz2thpt", "CC"),
+    ];
+
+    let components = match data["components"].as_array() {
+        Some(arr) => arr,
+        None => return vec![],
+    };
+
+    let mut results: Vec<(String, String)> = Vec::new();
+
+    for (id, label) in KNOWN {
+        for comp in components {
+            if comp["id"].as_str() == Some(id) {
+                let status = comp["status"].as_str().unwrap_or("operational").to_string();
+                results.push((label.to_string(), status));
+                break;
+            }
+        }
+    }
+
+    results
+}
+
+/// Shorten a path for display.
+pub fn shorten_path(path: &str, home: &str) -> String {
+    let replaced = if !home.is_empty() && path.starts_with(home) {
+        let rest = &path[home.len()..];
+        if rest.is_empty() {
+            "~".to_string()
+        } else {
+            format!("~{rest}")
+        }
+    } else {
+        path.to_string()
+    };
+
+    let (root, tail) = if replaced.starts_with('/') {
+        ("/", replaced.trim_start_matches('/'))
+    } else if replaced.starts_with('~') {
+        (
+            "~",
+            replaced.trim_start_matches('~').trim_start_matches('/'),
+        )
+    } else {
+        ("", replaced.as_str())
+    };
+
+    let parts: Vec<&str> = tail.split('/').filter(|s| !s.is_empty()).collect();
+    let sep = if root.ends_with('/') { "" } else { "/" };
+
+    if parts.len() <= 2 {
+        if parts.is_empty() {
+            root.to_string()
+        } else {
+            format!("{root}{sep}{}", parts.join("/"))
+        }
+    } else {
+        let last_two = &parts[parts.len() - 2..];
+        format!("{root}{sep}\u{2026}/{}", last_two.join("/"))
     }
 }

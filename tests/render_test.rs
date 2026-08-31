@@ -409,6 +409,37 @@ fn default_layout_and_style_parse_and_cascade_without_error() {
 }
 
 #[test]
+fn every_row_is_exactly_root_width() {
+    // Re-expresses layout_test.rs's deleted `rendered_row_never_exceeds_
+    // claude_code_budget` (which walked main.rs's now-gone column-layout
+    // arithmetic) at the render-pipeline level: the grid is always exactly
+    // `width` cells wide (`render.rs`'s `CellGrid::new(input.width, ...)`),
+    // so every emitted row is exactly `width` visible columns regardless of
+    // whether the *layout* actually fits — below the default stylesheet's
+    // ~90-cell viability floor (see `default_style_never_overflows_for_any_
+    // git_width`) the content itself can overflow its box, but the grid it's
+    // painted into never does. The 40..90 band is deliberately included to
+    // prove that clip, not skipped as "known broken".
+    let values = ScanlineValues::default();
+    let defaults = default_defaults(values.session.color);
+
+    for width in 40..=300usize {
+        let registry = |src: &str| native(src, &values);
+        let input = RenderInput {
+            layout_src: DEFAULT_LAYOUT,
+            style_src: DEFAULT_STYLE,
+            defaults: &defaults,
+            width,
+            registry: &registry,
+        };
+        let out = render(&input).unwrap();
+        for row in &out.rows {
+            assert_eq!(visible_width(row), width, "width {width}: row {row:?}");
+        }
+    }
+}
+
+#[test]
 fn default_style_long_workspace_path_never_displaces_status() {
     let long_path = "x".repeat(120);
     let values = ScanlineValues {

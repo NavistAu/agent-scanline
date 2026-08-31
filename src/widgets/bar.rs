@@ -1,5 +1,5 @@
-//! Shared fill-bar painting primitive, ported from
-//! `columns::rate_limits::render_bar_segment`. Every widget that draws a
+//! Shared fill-bar painting primitive, ported from the legacy
+//! `render_bar_segment` column helper. Every widget that draws a
 //! usage/time bar (`rate`, the `context` widget's model-quota row) goes
 //! through [`paint_bar`] so the cell rules stay identical everywhere.
 

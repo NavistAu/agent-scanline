@@ -1,12 +1,12 @@
 //! The api_status widget: hourly incident sparkline (row 0) and component
 //! status — full sections at width >= 24, compact letters below — ported
-//! cell-for-cell from `columns::status`. The widget picks its variant from
-//! its own painted width, not from a fixed layout column.
+//! cell-for-cell from the legacy `status` column. The widget picks its
+//! variant from its own painted width, not from a fixed layout column.
 
 use crate::color::Rgb;
-use crate::columns::status::parse_iso_to_unix_secs;
 use crate::config::ColorConfig;
 use crate::grid::{Canvas, CellStyle};
+use crate::widgets::util::parse_iso_to_unix_secs;
 use crate::widgets::{Avail, PaintCtx, Size2, Widget};
 
 pub struct ApiStatusWidget {
@@ -80,7 +80,7 @@ fn severity_rank(s: &str) -> u8 {
     }
 }
 
-/// Ported from `columns::status::build_hourly_buckets`, with `now` threaded
+/// Ported from the legacy `build_hourly_buckets`, with `now` threaded
 /// in explicitly instead of reading the clock.
 fn build_hourly_buckets(incidents: &[serde_json::Value], hours: usize, now: u64) -> Vec<String> {
     let mut buckets: Vec<String> = vec!["none".to_string(); hours];
@@ -137,7 +137,7 @@ fn build_hourly_buckets(incidents: &[serde_json::Value], hours: usize, now: u64)
     buckets
 }
 
-/// Ported from `columns::status::render_status_sections`: bg-colored text
+/// Ported from the legacy `render_status_sections`: bg-colored text
 /// sections, one per component, each colored by its status.
 fn paint_status_sections(
     canvas: &mut Canvas,
@@ -170,7 +170,7 @@ fn paint_status_sections(
     }
 }
 
-/// Ported from `columns::status::render_status_compact`: a compact " W A C "
+/// Ported from the legacy `render_status_compact`: a compact " W A C "
 /// (7 visible cols) for narrow layouts — each component is a 2-char segment
 /// (space + bold letter) whose background carries the status color, a
 /// miniature of the full bg-strip widget, followed by one plain trailing

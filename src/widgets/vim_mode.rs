@@ -1,11 +1,11 @@
 //! The vim_mode widget: bold mode indicator (row 0), `OVERAGE` in red when
-//! rate-limited (row 1) — ported cell-for-cell from `columns::vim_mode`.
+//! rate-limited (row 1) — ported cell-for-cell from the legacy `vim_mode` column.
 
 use crate::color::{Rgb, visible_width};
 use crate::grid::{Canvas, CellStyle};
 use crate::widgets::{Avail, PaintCtx, Size2, Widget};
 
-/// Matches `columns::vim_mode::render_vim_mode`'s hardcoded overage red —
+/// Matches the legacy `render_vim_mode`'s hardcoded overage red —
 /// not `ColorConfig::red`.
 const OVERAGE_RED: Rgb = Rgb(0xff, 0x22, 0x22);
 

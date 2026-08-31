@@ -17,6 +17,14 @@ source changes in this plan.
   decrease from the pre-deps build is noise from codegen layout, not a real
   regression. Delta from Step 1's measured baseline: -16 bytes, well under
   the +200 KiB stop-and-report threshold.
+- After Task 13 (`main.rs` on the new pipeline; `src/columns/` and the
+  legacy `layout.rs` column-sizing/`fit_to_width`/bordered-frame code
+  deleted): `1952576`. Unlike the Step 4 measurement above, `taffy`,
+  `roxmltree`, and `cssparser` are now fully wired into the render path
+  (Tasks 1–12), so this delta (+182976 bytes / ~+179 KiB from the
+  unreferenced-deps baseline) is the real cost of the layout engine, not
+  noise — expected, and left for Task 14 to reconcile against the legacy
+  binary's own size.
 
 ## Fixture
 

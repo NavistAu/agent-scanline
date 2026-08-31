@@ -1,5 +1,5 @@
 //! The messages widget: up to two notification lines, yellow — ported
-//! cell-for-cell from `columns::messages`.
+//! cell-for-cell from the legacy `messages` column.
 
 use crate::color::visible_width;
 use crate::grid::{Canvas, CellStyle};

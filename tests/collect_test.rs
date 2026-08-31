@@ -1,5 +1,8 @@
 use claude_scanline::cache::{CacheEntry, now_secs, write_cache_atomic};
-use claude_scanline::collect::collect;
+use claude_scanline::collect::{
+    ModelMeter, autocompact_adjusted_usage, collect, find_model_meter, format_model_name,
+    shorten_path,
+};
 use claude_scanline::config::AppConfig;
 use claude_scanline::stdin::StdinData;
 use serde_json::json;
@@ -180,4 +183,127 @@ fn values_round_trip_serde() {
     // leading `#` must be rejected, not silently accepted.
     let bare_hex = r#""33aaff""#;
     assert!(serde_json::from_str::<claude_scanline::color::Rgb>(bare_hex).is_err());
+}
+
+// ─── pure collect-phase helpers ─────────────────────────────────────────────
+// Ported from tests/columns_test.rs and tests/workspace_test.rs (deleted in
+// Task 13): the only assertions there that widgets_test.rs doesn't cover,
+// since these helpers run entirely inside `collect()` — no widget ever calls
+// them directly.
+
+// ── format_model_name ───────────────────────────────────────────────────────
+
+#[test]
+fn model_name_opus_1m() {
+    let result = format_model_name("claude-opus-4-6", "Opus", 1_000_000);
+    assert_eq!(result, "Opus4.6-1M");
+}
+
+#[test]
+fn model_name_sonnet_200k() {
+    let result = format_model_name("claude-sonnet-4-6", "Sonnet", 200_000);
+    assert_eq!(result, "Sonnet4.6-200K");
+}
+
+#[test]
+fn model_name_haiku() {
+    // "claude-haiku-4-5-20251001": the date segment "20251001" has more than 2
+    // digits, so it must be excluded; version should be "4.5".
+    let result = format_model_name("claude-haiku-4-5-20251001", "Haiku", 200_000);
+    assert_eq!(result, "Haiku4.5-200K");
+}
+
+// ── autocompact_adjusted_usage ───────────────────────────────────────────────
+
+#[test]
+fn autocompact_low_raw_usage() {
+    // remaining=97 → raw_used=3 which is below the 5% ramp start → scale=0 → adjusted=0
+    let adjusted = autocompact_adjusted_usage(97.0);
+    assert!(adjusted < 5.0, "expected adjusted < 5, got {}", adjusted);
+}
+
+#[test]
+fn autocompact_high_raw_usage() {
+    // remaining=30 → raw_used=70 → well above 50% ramp end → scale=1
+    // adjusted = 70 / 83.5 * 100 ≈ 83.8 → rounded to 84
+    let adjusted = autocompact_adjusted_usage(30.0);
+    assert!(adjusted > 75.0, "expected adjusted > 75, got {}", adjusted);
+}
+
+// ── find_model_meter / ModelMeter ────────────────────────────────────────────
+
+fn usage_fixture() -> serde_json::Value {
+    json!({
+        "limits": [
+            {"kind": "session", "percent": 8, "resets_at": "2026-07-30T12:40:00+00:00", "scope": null},
+            {"kind": "weekly_all", "percent": 18, "resets_at": "2026-08-01T08:00:00+00:00", "scope": null},
+            {"kind": "weekly_scoped", "percent": 11, "resets_at": "2026-08-01T07:59:59+00:00",
+             "scope": {"model": {"id": null, "display_name": "Fable"}, "surface": null}}
+        ]
+    })
+}
+
+#[test]
+fn find_model_meter_matches_by_id() {
+    let meter = find_model_meter(&usage_fixture(), "claude-fable-5", "Fable 5").unwrap();
+    assert_eq!(meter.pct, 11.0);
+    assert!(meter.resets_at_secs.is_some());
+}
+
+#[test]
+fn find_model_meter_no_match_for_unmetered_model() {
+    assert_eq!(
+        find_model_meter(&usage_fixture(), "claude-opus-5", "Opus 5"),
+        None
+    );
+}
+
+#[test]
+fn find_model_meter_ignores_unscoped_limits() {
+    // weekly_all/session must never match even though they have no scope
+    let usage = json!({"limits": [
+        {"kind": "weekly_all", "percent": 50, "resets_at": null, "scope": null}
+    ]});
+    assert_eq!(find_model_meter(&usage, "claude-fable-5", "Fable 5"), None);
+}
+
+#[test]
+fn find_model_meter_null_data() {
+    assert_eq!(
+        find_model_meter(&serde_json::Value::Null, "claude-fable-5", "Fable 5"),
+        None
+    );
+}
+
+#[test]
+fn model_meter_type_is_public() {
+    // ModelMeter fields are part of collect's public API, used by main.rs.
+    let m = ModelMeter {
+        pct: 1.0,
+        resets_at_secs: None,
+    };
+    assert_eq!(m.pct, 1.0);
+}
+
+// ── shorten_path ─────────────────────────────────────────────────────────────
+
+#[test]
+fn shorten_path_home() {
+    let result = shorten_path("/Users/alice/ws/myproject", "/Users/alice");
+    assert_eq!(result, "~/ws/myproject");
+}
+
+#[test]
+fn shorten_path_deep() {
+    let result = shorten_path(
+        "/Users/alice/ws/deep/nested/project",
+        "/Users/alice",
+    );
+    assert_eq!(result, "~/\u{2026}/nested/project");
+}
+
+#[test]
+fn shorten_path_no_home() {
+    let result = shorten_path("/var/lib/some/deep/path", "/Users/alice");
+    assert_eq!(result, "/\u{2026}/deep/path");
 }

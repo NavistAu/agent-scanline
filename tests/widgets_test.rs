@@ -108,7 +108,7 @@ fn vim_mode_widget_overage_row1_is_red() {
     let grid = paint_into(&widget, 10, 2, &palette);
     assert_eq!(row_text(&grid, 1).trim_end(), "OVERAGE");
     let cell = grid.get(0, 1).unwrap();
-    // Matches columns::vim_mode::render_vim_mode's hardcoded literal, not
+    // Matches the legacy render_vim_mode's hardcoded literal, not
     // ColorConfig::red.
     assert_eq!(cell.style.fg, Some(Rgb(0xff, 0x22, 0x22)));
     assert!(cell.style.bold);
