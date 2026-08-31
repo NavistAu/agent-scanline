@@ -75,7 +75,11 @@ fn parse_container_prelude_inner<'i, 't>(
     input.skip_whitespace();
     let state = input.state();
     let name = match input.next() {
-        Ok(Token::Ident(id)) if id.as_ref() != "not" => Some(id.to_string()),
+        // `not`, `and` and `or` all start (or continue) a `<query>`, never
+        // a container name — a bare `@container and (...)` has no name.
+        Ok(Token::Ident(id)) if !matches!(id.as_ref(), "not" | "and" | "or") => {
+            Some(id.to_string())
+        }
         _ => {
             input.reset(&state);
             None
@@ -90,6 +94,15 @@ fn parse_container_prelude_inner<'i, 't>(
     Ok(ContainerCondition { name, cond })
 }
 
+/// Which boolean combinator a chain of `<in-parens>` uses — `and` and `or`
+/// never mix at the same nesting level without parentheses (CSS's own rule
+/// for this grammar), so a chain only ever needs to remember one.
+#[derive(Clone, Copy, PartialEq)]
+enum BoolOp {
+    And,
+    Or,
+}
+
 fn parse_query<'i, 't>(input: &mut Parser<'i, 't>) -> CResult<'i, Cond> {
     input.skip_whitespace();
     let state = input.state();
@@ -100,40 +113,41 @@ fn parse_query<'i, 't>(input: &mut Parser<'i, 't>) -> CResult<'i, Cond> {
     }
     input.reset(&state);
 
-    let mut conds = vec![parse_in_parens(input)?];
-    let mut op: Option<&'static str> = None;
+    let first = parse_in_parens(input)?;
+    // `chain` starts empty (a lone `<in-parens>` with no `and`/`or` at all)
+    // and is filled in on the first `and`/`or` seen; the type itself then
+    // makes a mismatched second operator a compile-time-exhaustive error
+    // to handle, not a runtime `unreachable!()`.
+    let mut chain: Option<(BoolOp, Vec<Cond>)> = None;
     loop {
         input.skip_whitespace();
         let state2 = input.state();
         let loc = input.current_source_location();
         let word = match input.next() {
-            Ok(Token::Ident(id)) if id.as_ref() == "and" => Some("and"),
-            Ok(Token::Ident(id)) if id.as_ref() == "or" => Some("or"),
+            Ok(Token::Ident(id)) if id.as_ref() == "and" => Some(BoolOp::And),
+            Ok(Token::Ident(id)) if id.as_ref() == "or" => Some(BoolOp::Or),
             _ => None,
         };
-        match word {
-            Some(w) => {
-                match op {
-                    None => op = Some(w),
-                    Some(existing) if existing == w => {}
-                    Some(_) => return cerr(loc, "mixing \"and\" and \"or\" requires parentheses"),
-                }
-                conds.push(parse_in_parens(input)?);
-            }
-            None => {
-                input.reset(&state2);
-                break;
-            }
+        let Some(op) = word else {
+            input.reset(&state2);
+            break;
+        };
+        match &mut chain {
+            None => chain = Some((op, vec![parse_in_parens(input)?])),
+            Some((existing, conds)) if *existing == op => conds.push(parse_in_parens(input)?),
+            Some(_) => return cerr(loc, "mixing \"and\" and \"or\" requires parentheses"),
         }
     }
-    Ok(match op {
-        // `op` only ever leaves `None` when the loop above pushed nothing
-        // past the first `parse_in_parens` call, so `conds` has exactly
-        // one element here — not a `cssparser`-result unwrap.
-        None => conds.into_iter().next().unwrap(),
-        Some("and") => Cond::And(conds),
-        Some("or") => Cond::Or(conds),
-        _ => unreachable!(),
+    Ok(match chain {
+        None => first,
+        Some((BoolOp::And, mut rest)) => {
+            rest.insert(0, first);
+            Cond::And(rest)
+        }
+        Some((BoolOp::Or, mut rest)) => {
+            rest.insert(0, first);
+            Cond::Or(rest)
+        }
     })
 }
 

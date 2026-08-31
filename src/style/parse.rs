@@ -5,15 +5,18 @@
 //! first problem instead.
 //!
 //! **Positions.** `cssparser::SourceLocation::line` is 0-based; every
-//! [`StyleError`] built from a stylesheet position adds 1 ([`err_at`]),
-//! matching the 1-based convention `markup::MarkupError` already uses. An
-//! inline `style="..."` attribute has no stylesheet position of its own —
-//! every [`Declaration`] and [`StyleError`] parsed from one instead carries
-//! the *owning element's* line/col, verbatim, regardless of where inside
-//! the attribute string the actual problem is ([`parse_declaration_list`]).
+//! [`StyleError`] and [`Rule`]/[`Declaration`] position built from a
+//! stylesheet position adds 1, all through the one conversion point
+//! ([`line_of`]) — matching the 1-based convention `markup::MarkupError`
+//! already uses. An inline `style="..."` attribute has no stylesheet
+//! position of its own — every [`Declaration`] and [`StyleError`] parsed
+//! from one instead carries the *owning element's* line/col, verbatim,
+//! regardless of where inside the attribute string the actual problem is
+//! ([`parse_declaration_list`]).
 
 use cssparser::{
-    Delimiter, ParseError, ParseErrorKind, Parser, ParserInput, SourceLocation, Token,
+    Delimiter, ParseError, ParseErrorKind, Parser, ParserInput, SourceLocation, SourcePosition,
+    Token,
 };
 
 use crate::style::value::{
@@ -49,14 +52,22 @@ impl std::fmt::Display for StyleError {
 
 impl std::error::Error for StyleError {}
 
-/// Builds a [`StyleError`] from a `cssparser` position, adding 1 to its
-/// 0-based line (see the module doc). Always [`StyleSource::Stylesheet`] —
-/// selectors and `@container` conditions never appear in an inline `style`
-/// attribute.
+/// The one place `cssparser`'s 0-based [`SourceLocation::line`] becomes
+/// this module's 1-based line — every stylesheet position ([`err_at`],
+/// [`PosMode::resolve`]'s `FromCss` arm, and [`parse_qualified_rule`]'s
+/// `Rule::line`) routes through here so the convention can't drift between
+/// call sites.
+fn line_of(loc: SourceLocation) -> u32 {
+    loc.line + 1
+}
+
+/// Builds a [`StyleError`] from a `cssparser` position (see [`line_of`]).
+/// Always [`StyleSource::Stylesheet`] — selectors and `@container`
+/// conditions never appear in an inline `style` attribute.
 pub(super) fn err_at(loc: SourceLocation, message: impl Into<String>) -> StyleError {
     StyleError {
         source: StyleSource::Stylesheet,
-        line: loc.line + 1,
+        line: line_of(loc),
         col: loc.column,
         message: message.into(),
     }
@@ -64,8 +75,10 @@ pub(super) fn err_at(loc: SourceLocation, message: impl Into<String>) -> StyleEr
 
 /// Lifts a plain [`StyleError`] result into the `ParseError` shape
 /// `parse_nested_block`/`parse_until_before` closures must return. The
-/// wrapped location is never read back — [`unwrap_parse_error`] only looks
-/// at `.kind`.
+/// `location` field is a placeholder that is never read back —
+/// [`unwrap_parse_error`] only looks at `.kind`, since every error this
+/// module produces already carries its own real, already-1-based position
+/// inside the `StyleError` it wraps.
 pub(super) fn lift<'i, T>(r: Result<T, StyleError>) -> Result<T, ParseError<'i, StyleError>> {
     r.map_err(|se| ParseError {
         kind: ParseErrorKind::Custom(se),
@@ -177,6 +190,10 @@ fn parse_rule_list<'i, 't>(
                 }
                 parse_qualified_rule(input, &mut rules, order, container)?;
             }
+            // Unreachable in practice: the `is_exhausted()` guard above
+            // already established there is a token to read, and nothing
+            // between there and here consumes input. Kept because `next()`
+            // is fallible by type, not because this path can actually run.
             Err(_) => return Ok(rules),
         }
     }
@@ -224,7 +241,7 @@ fn parse_qualified_rule<'i, 't>(
             declarations: declarations.clone(),
             container: container.cloned(),
             order: this_order,
-            line: rule_loc.line + 1,
+            line: line_of(rule_loc),
             col: rule_loc.column,
         });
     }
@@ -244,7 +261,7 @@ enum PosMode {
 impl PosMode {
     fn resolve(&self, loc: SourceLocation) -> (u32, u32) {
         match self {
-            PosMode::FromCss => (loc.line + 1, loc.column),
+            PosMode::FromCss => (line_of(loc), loc.column),
             PosMode::Fixed(line, col) => (*line, *col),
         }
     }
@@ -322,12 +339,16 @@ fn parse_one_declaration<'i, 't>(
 
     let value_start = input.position();
     let mut important_loc = None;
+    let mut value_end = None;
     input
         .parse_until_before(Delimiter::Semicolon, |input| {
-            scan_value(input, &mut important_loc)
+            scan_value(input, &mut important_loc, &mut value_end)
         })
         .map_err(unwrap_parse_error)?;
-    let raw = input.slice_from(value_start).trim().to_string();
+    let raw = input
+        .slice(value_start..value_end.unwrap_or(value_start))
+        .trim()
+        .to_string();
 
     if let Some(bang_loc) = important_loc {
         return Err(decl_err(pos, bang_loc, "!important is not supported"));
@@ -344,6 +365,10 @@ fn parse_one_declaration<'i, 't>(
         });
     }
 
+    // `var(` is matched case-sensitively, like every other keyword in this
+    // dialect (`style::value`'s module doc: matching is deliberately
+    // case-sensitive throughout) — `VAR(` here is not a var() reference,
+    // it's a typo, and gets validated (and rejected) like any other value.
     let target = match classify_property(&name) {
         PropertyClass::Supported(p) => {
             if !raw.contains("var(") {
@@ -375,16 +400,43 @@ fn parse_one_declaration<'i, 't>(
 }
 
 /// Drains a declaration's value tokens (already delimited to the next
-/// top-level `;` or end of block), recording the position of a `!` that
-/// turns out to start `!important`. The raw value text itself is captured
-/// separately, as the source slice between the colon and here.
+/// top-level `;` or end of block), recording:
+///
+/// - the position of a `!` that turns out to start `!important`;
+/// - in `value_end`, the position right after the last non-whitespace,
+///   non-comment token seen — so a *trailing* comment (`color: red /* x
+///   */`) never leaks into `raw` (the caller slices `value_start..value_end`,
+///   not all the way to the delimiter). A comment *inside* the value
+///   (`border: 1 /* c */ 2`) is not caught by this: `raw` is one
+///   contiguous source slice, not a token-by-token reconstruction, so the
+///   comment's bytes still sit between the two real tokens it separates.
 fn scan_value<'i, 't>(
     input: &mut Parser<'i, 't>,
     important_loc: &mut Option<SourceLocation>,
+    value_end: &mut Option<SourcePosition>,
 ) -> Result<(), ParseError<'i, StyleError>> {
     loop {
         let bang_loc = input.current_source_location();
-        match input.next_including_whitespace() {
+        match input.next_including_whitespace_and_comments() {
+            Ok(Token::WhiteSpace(_)) | Ok(Token::Comment(_)) => {}
+            Ok(
+                Token::Function(_)
+                | Token::ParenthesisBlock
+                | Token::SquareBracketBlock
+                | Token::CurlyBracketBlock,
+            ) => {
+                // `next*` silently skips a block's interior on the call
+                // *after* the one returning its opening token (see that
+                // method's doc), so `position()` taken right here would
+                // land just inside `var(` rather than after the whole
+                // `var(--pad)` run. Drain the block ourselves so the
+                // position recorded below is the real end.
+                input.parse_nested_block(|input| {
+                    while input.next_including_whitespace_and_comments().is_ok() {}
+                    Ok(())
+                })?;
+                *value_end = Some(input.position());
+            }
             Ok(Token::Delim('!')) => {
                 if input
                     .try_parse(|input| input.expect_ident_matching("important"))
@@ -392,8 +444,9 @@ fn scan_value<'i, 't>(
                 {
                     *important_loc = Some(bang_loc);
                 }
+                *value_end = Some(input.position());
             }
-            Ok(_) => {}
+            Ok(_) => *value_end = Some(input.position()),
             Err(_) => return Ok(()),
         }
     }

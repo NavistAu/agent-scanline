@@ -59,6 +59,12 @@ impl Selector {
 
     /// `path[0]` is the tree root, `path.last()` the candidate node being
     /// tested. `:root` matches only the root itself (`path.len() == 1`).
+    ///
+    /// The backtracking search in `matches_from` is exponential in
+    /// compounds × depth in the worst case; it is safe here only because
+    /// this dialect's layout trees run a handful of levels deep and its
+    /// selectors a handful of compounds — do not reuse this matcher for a
+    /// larger or attacker-controlled tree/selector shape.
     pub fn matches(&self, path: &[&Node]) -> bool {
         if self.root {
             return path.len() == 1;
@@ -93,10 +99,10 @@ fn compound_matches(compound: &Compound, node: &Node) -> bool {
     {
         return false;
     }
-    if compound
+    if !compound
         .ids
         .iter()
-        .any(|id| node.id.as_deref() != Some(id.as_str()))
+        .all(|id| node.id.as_deref() == Some(id.as_str()))
     {
         return false;
     }
@@ -281,6 +287,12 @@ fn parse_compound<'i, 't>(input: &mut Parser<'i, 't>) -> Result<Compound, StyleE
                     Ok(Token::Ident(name)) => name.to_string(),
                     _ => String::new(),
                 };
+                if name == "root" {
+                    return Err(err_at(
+                        ident_loc,
+                        "\":root\" is only valid as the sole selector",
+                    ));
+                }
                 return Err(err_at(
                     ident_loc,
                     format!("pseudo-class \":{name}\" is not supported"),

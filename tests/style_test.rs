@@ -7,7 +7,7 @@ use claude_scanline::style::value::{
     Shorthand, Value, classify_property, expand_shorthand, parse_color, parse_length, parse_value,
 };
 
-use claude_scanline::markup::{Node, NodeKind};
+use claude_scanline::markup::{Node, NodeKind, parse_layout};
 use claude_scanline::style::container::{Cond, ContainerCondition, parse_container_prelude};
 use claude_scanline::style::parse::{
     DeclTarget, StyleError, StyleSource, parse_declaration_list, parse_stylesheet,
@@ -410,12 +410,82 @@ fn selector_child_does_not_match_grandchild() {
 }
 
 #[test]
+fn matcher_via_parse_layout_descendant_and_child_across_grandchild() {
+    // Same claim as `selector_child_does_not_match_grandchild`, but the
+    // path comes from a real `layout.html` parse rather than hand-built
+    // `Node`s, so this also exercises `Node::children`/`parse_layout`
+    // wiring the way `render` (a later task) will actually walk the tree.
+    let doc = parse_layout(
+        "<statusline><row><box id=\"workspace\"><text>hi</text></box></row></statusline>",
+    )
+    .unwrap();
+    let row = &doc.children[0];
+    let box_node = &row.children[0];
+    let text_node = &box_node.children[0];
+    let path = [&doc, row, box_node, text_node];
+
+    assert!(one_selector("row text").matches(&path));
+    assert!(!one_selector("row > text").matches(&path));
+    assert!(one_selector("box > text").matches(&path));
+    assert!(one_selector("#workspace text").matches(&path));
+}
+
+#[test]
+fn root_selector_matches_only_the_root_path() {
+    let root = node(NodeKind::Statusline, None, &[]);
+    let row = node(NodeKind::Row, None, &[]);
+    let sel = one_selector(":root");
+
+    assert!(sel.matches(&[&root]));
+    assert!(!sel.matches(&[&root, &row]));
+}
+
+#[test]
+fn selector_matches_via_backtracking_search() {
+    // The coordinator-supplied shape: statusline > box.a > box.b > text,
+    // selector ".a box text". Every combinator here is descendant, so a
+    // right-to-left scan that only ever advances (never retries a earlier
+    // pick) already succeeds — this exercises the recursive multi-level
+    // ancestor search machinery, even though this particular arrangement
+    // happens to match on the very first candidate tried at each level.
+    let statusline = node(NodeKind::Statusline, None, &[]);
+    let box_a = node(NodeKind::Box, None, &["a"]);
+    let box_b = node(NodeKind::Box, None, &["b"]);
+    let text_node = node(NodeKind::Text, None, &[]);
+    let path = [&statusline, &box_a, &box_b, &text_node];
+    assert!(one_selector(".a box text").matches(&path));
+
+    // A case that genuinely requires retrying a rejected candidate: mixing
+    // a child combinator into the chain anchors one position exactly, so
+    // the *nearest* ancestor satisfying the middle compound (`box_near`,
+    // whose parent `box_mid` has no class "a") is a dead end, and the
+    // search must back off to a farther one (`box_mid`, whose parent
+    // `box_a` does have class "a") to find a match. A "greedy, no retry"
+    // matcher — commit to the first ancestor satisfying each compound and
+    // never reconsider — would wrongly report no match here.
+    let box_mid = node(NodeKind::Box, None, &[]);
+    let box_near = node(NodeKind::Box, None, &[]);
+    let backtrack_path = [&box_a, &box_mid, &box_near, &text_node];
+    assert!(one_selector("box.a > box text").matches(&backtrack_path));
+}
+
+#[test]
 fn selector_rejects_pseudo_star_attr() {
     assert!(selectors_of(":hover").is_err());
     assert!(selectors_of("*").is_err());
     assert!(selectors_of("[href]").is_err());
     assert!(selectors_of("box + text").is_err());
     assert!(selectors_of("box ~ text").is_err());
+}
+
+#[test]
+fn root_combined_with_other_selectors_names_root_specifically() {
+    // `:root` mixed into a larger selector gets a message naming the
+    // actual problem, not the generic "pseudo-class not supported" one
+    // used for everything else after `:`.
+    let err = selectors_of(".a :root").unwrap_err();
+    assert!(err.message.contains(":root"));
+    assert!(err.message.contains("sole selector"));
 }
 
 #[test]
@@ -460,7 +530,27 @@ fn shorthand_kept_whole_with_var() {
 fn shorthand_without_var_validated_at_parse() {
     let err = parse_stylesheet(".a { padding: banana; }").unwrap_err();
     assert_eq!(err.source, StyleSource::Stylesheet);
-    assert!(!err.message.is_empty());
+    // Names the bad value, not just any non-empty message.
+    assert!(err.message.contains("banana"), "message was {:?}", err.message);
+}
+
+#[test]
+fn trailing_comment_in_value_parses_clean() {
+    let sheet = parse_stylesheet(".a { color: red /* trailing */; }").unwrap();
+    assert_eq!(sheet.rules[0].declarations[0].raw, "red");
+
+    // Also with no trailing `;` at all before the closing brace.
+    let sheet = parse_stylesheet(".a { color: red /* trailing */ }").unwrap();
+    assert_eq!(sheet.rules[0].declarations[0].raw, "red");
+}
+
+#[test]
+fn comment_mentioning_var_does_not_skip_validation() {
+    // A comment that merely *mentions* the text "var(" must not make the
+    // `raw.contains("var(")` gate think the value contains a real var()
+    // reference and skip validation — "notacolor" is invalid regardless.
+    let err = parse_stylesheet(".a { color: notacolor /* var( */; }").unwrap_err();
+    assert!(err.message.contains("notacolor"), "message was {:?}", err.message);
 }
 
 #[test]
@@ -516,6 +606,18 @@ fn container_mixed_and_or_without_parens_is_error() {
 }
 
 #[test]
+fn container_height_and_cq_unit_errors() {
+    let err = container_of("(min-height: 10)").unwrap_err();
+    assert!(err.message.contains("height"), "message was {:?}", err.message);
+
+    let err = container_of("(height: 10)").unwrap_err();
+    assert!(err.message.contains("height"), "message was {:?}", err.message);
+
+    let err = container_of("(min-width: 30cqw)").unwrap_err();
+    assert!(err.message.contains("cqw"), "message was {:?}", err.message);
+}
+
+#[test]
 fn container_named() {
     let cc = container_of("sidebar (min-width: 30)").unwrap();
     assert_eq!(cc.name.as_deref(), Some("sidebar"));
@@ -539,6 +641,19 @@ fn nested_container_is_error() {
 }
 
 #[test]
+fn declaration_directly_inside_container_is_error() {
+    let err = parse_stylesheet("@container (min-width: 10) { color: red; }").unwrap_err();
+    assert!(
+        err.message.contains("@container") && err.message.contains("declaration"),
+        "message was {:?}",
+        err.message
+    );
+
+    // The same declaration wrapped in a rule is fine.
+    assert!(parse_stylesheet("@container (min-width: 10) { .a { color: red; } }").is_ok());
+}
+
+#[test]
 fn unsupported_at_rule_is_error() {
     let err = parse_stylesheet("@media (min-width: 10) { .a { color: red; } }").unwrap_err();
     assert!(err.message.contains("@media"));
@@ -558,6 +673,12 @@ fn spec_example_stylesheet_parses() {
 ";
     let sheet = parse_stylesheet(src).unwrap();
     assert_eq!(sheet.rules.len(), 6);
+
+    // The exact spelling Task 6's `var()`/`vars` lookups key on.
+    assert_eq!(
+        sheet.rules[0].declarations[0].property,
+        DeclTarget::Custom("--session-color".to_string())
+    );
 
     let containered: Vec<_> = sheet
         .rules
