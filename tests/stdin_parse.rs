@@ -99,7 +99,10 @@ fn parses_new_fields_when_present() {
     assert_eq!(data.exceeds_200k_tokens, Some(true));
     let pr = data.pr.as_ref().unwrap();
     assert_eq!(pr.number, Some(42));
-    assert_eq!(pr.url.as_deref(), Some("https://github.com/example/repo/pull/42"));
+    assert_eq!(
+        pr.url.as_deref(),
+        Some("https://github.com/example/repo/pull/42")
+    );
     assert_eq!(pr.review_state.as_deref(), Some("approved"));
     assert_eq!(pr.kind, None);
     assert_eq!(
@@ -135,6 +138,9 @@ fn wrong_shape_new_fields_parse_as_none() {
         r#"{"remote": []}"#,
     ];
     for extra in cases {
+        // Each case is a standalone `{"field": ...}` object; strip its outer
+        // braces so it can be spliced in as extra fields alongside the base
+        // payload below.
         let extra_body = &extra[1..extra.len() - 1];
         let json = format!(
             r#"{{

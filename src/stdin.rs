@@ -74,18 +74,21 @@ where
     Ok(serde_json::from_value::<T>(value).ok())
 }
 
+/// Reasoning effort level requested for the active model, when it has one.
 #[derive(Debug, Deserialize)]
 pub struct Effort {
     #[serde(default)]
     pub level: Option<String>,
 }
 
+/// Whether extended thinking is on for this turn.
 #[derive(Debug, Deserialize)]
 pub struct Thinking {
     #[serde(default)]
     pub enabled: Option<bool>,
 }
 
+/// The pull/merge request associated with the current branch, if any.
 #[derive(Debug, Deserialize)]
 pub struct PrInfo {
     #[serde(default)]
@@ -98,6 +101,11 @@ pub struct PrInfo {
     pub kind: Option<String>,
 }
 
+/// Not in the documented statusline schema (open feature request,
+/// claude-code issue #54981) — always `None` today. Kept as a lenient
+/// placeholder so a future Claude Code release that starts sending it
+/// parses without a code change; consumers (Task 4) must treat `None` as
+/// "unsupported", not "not remote".
 #[derive(Debug, Deserialize)]
 pub struct RemoteInfo {
     #[serde(default)]
