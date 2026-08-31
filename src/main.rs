@@ -31,6 +31,27 @@ fn main() {
         return;
     }
 
+    // Dispatch to eject subcommand: writes the built-in default layout.html
+    // and style.css to the XDG config dir for the user to customize.
+    if args.get(1).map(String::as_str) == Some("eject") {
+        let force = args.iter().skip(2).any(|a| a == "--force");
+        match config::eject(force) {
+            Ok(outcome) => {
+                for (path, status) in [outcome.layout, outcome.style] {
+                    match status {
+                        config::EjectStatus::Wrote => println!("wrote {}", path.display()),
+                        config::EjectStatus::Skipped => println!(
+                            "skipped {} (already exists; use --force to overwrite)",
+                            path.display()
+                        ),
+                    }
+                }
+            }
+            Err(e) => println!("claude-scanline: eject failed: {e}"),
+        }
+        return;
+    }
+
     // Read stdin JSON
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() {
@@ -116,7 +137,10 @@ fn main() {
         },
     ];
 
-    let use_borders = config.display.column_borders;
+    // `column_borders` moved to CSS (`widget { border: ... }`, spec §4) and
+    // AppConfig::display was removed in Task 12; this whole legacy render
+    // path — borders included — is deleted in Task 13.
+    let use_borders = false;
     let n_cols = cols.len();
     let (layout, status_compact) = if use_borders {
         // Each column: │ + space + content + space + │ = +4, plus 1 space between boxes, plus 2 indent

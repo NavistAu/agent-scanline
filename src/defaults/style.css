@@ -1,0 +1,63 @@
+/*
+ * Built-in default stylesheet (plan Task 12). Reproduces legacy main.rs's
+ * hardcoded five-column layout exactly: context bar, rate bars, git status,
+ * workspace path, and API status, in that order.
+ *
+ * Breakpoint tuning. The git widget (#git) is content-sized, clamped to
+ * 18..=36 cells wide (legacy clamped identically). A stylesheet cannot
+ * query a sibling's measured width from inside a @container condition, so
+ * the breakpoints below are fixed against G = 36, the legacy maximum a
+ * branch name could ever push #git to. At G = 36 this stylesheet's output
+ * matches legacy byte-for-byte (the golden fixture branch name is exactly
+ * 36 cells). At any narrower G the row never overflows — the freed space
+ * simply goes to #workspace's flex-grow — but #status may step down (to 7
+ * cells, then to none) up to (36 - G) cells of width earlier than legacy
+ * would have. That is the safe direction: tuning to a narrower G would let
+ * a long branch name push #status past the root edge. A user who wants
+ * legacy's tighter thresholds for their own branch-name lengths can `eject`
+ * and edit the numbers below.
+ */
+
+statusline {
+  border-left: 1;
+  border-style: accent;
+  border-color: var(--session-color);
+  padding-left: 3;
+}
+
+#main {
+  height: 2;
+  column-gap: 5;
+  align-items: stretch;
+}
+
+#context, #rate {
+  width: 28;
+  flex-shrink: 0;
+}
+
+#git {
+  min-width: 18;
+  max-width: 36;
+  flex-shrink: 0;
+}
+
+#workspace {
+  flex-grow: 1;
+  flex-basis: 0;
+  min-width: 20;
+  flex-shrink: 0;
+}
+
+#status {
+  width: 24;
+  flex-shrink: 0;
+}
+
+@container (max-width: 159) { #status { width: 7; } }
+@container (max-width: 142) { #status { display: none; } }
+@container (max-width: 130) { #git { display: none; } }
+
+/* Legacy's `column_borders = true` look, kept here for reference:
+widget { border: 1; border-color: var(--session-color-dim) }
+*/

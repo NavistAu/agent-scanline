@@ -1,4 +1,8 @@
-use claude_scanline::config::load_config_from_str;
+use claude_scanline::color::Rgb;
+use claude_scanline::config::{
+    self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE, EjectStatus, load_config_from_str,
+};
+use tempfile::TempDir;
 
 #[test]
 fn parse_full_config() {
@@ -66,4 +70,123 @@ anthropic_org_id = "org-only"
     assert_eq!(config.currency.fixed_rate, None);
     // credits defaults
     assert_eq!(config.credits.limit, 0.0);
+}
+
+#[test]
+fn unknown_display_table_is_ignored() {
+    // `display.column_borders` moved to CSS (Task 12); an old config file
+    // that still has a [display] table must not fail to parse.
+    let toml = r#"
+[display]
+column_borders = true
+"#;
+    load_config_from_str(toml).expect("an unknown [display] table should be ignored, not an error");
+}
+
+#[test]
+fn custom_defaults_emit_eleven_palette_names() {
+    let defaults = AppConfig::default().custom_defaults();
+    assert_eq!(defaults.len(), 11);
+    for (name, value) in &defaults {
+        assert!(
+            name.starts_with("--"),
+            "expected a custom property name, got {name:?}"
+        );
+        assert!(
+            value.starts_with('#'),
+            "expected a hex color, got {value:?}"
+        );
+    }
+}
+
+#[test]
+fn session_color_defaults_halves_each_channel() {
+    let defaults = config::session_color_defaults(Rgb(0x80, 0x40, 0x20));
+    assert_eq!(
+        defaults,
+        vec![
+            ("--session-color".to_string(), "#804020".to_string()),
+            ("--session-color-dim".to_string(), "#402010".to_string()),
+        ]
+    );
+}
+
+/// Points `XDG_CONFIG_HOME` at a fresh temp dir for the duration of `f`, so
+/// `layout_path`/`style_path`/`load_layout_sources`/`eject` all operate
+/// against an isolated `claude-scanline/` directory instead of the real
+/// user config.
+fn with_config_home<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
+    let dir = TempDir::new().unwrap();
+    let config_home = dir.path().join("config");
+    let scanline_dir = config_home.join("claude-scanline");
+    temp_env::with_var(
+        "XDG_CONFIG_HOME",
+        Some(config_home.to_str().unwrap()),
+        || f(&scanline_dir),
+    )
+}
+
+#[test]
+fn load_layout_sources_falls_back_per_file() {
+    with_config_home(|scanline_dir| {
+        // Neither file present -> both defaults.
+        let sources = config::load_layout_sources();
+        assert_eq!(sources.layout, DEFAULT_LAYOUT);
+        assert_eq!(sources.style, DEFAULT_STYLE);
+        assert!(!sources.from_files);
+
+        // Only layout.html present -> layout from disk, style still default.
+        std::fs::create_dir_all(scanline_dir).unwrap();
+        std::fs::write(
+            scanline_dir.join("layout.html"),
+            "<statusline></statusline>",
+        )
+        .unwrap();
+        let sources = config::load_layout_sources();
+        assert_eq!(sources.layout, "<statusline></statusline>");
+        assert_eq!(sources.style, DEFAULT_STYLE);
+        assert!(sources.from_files);
+
+        // Both present -> both from disk.
+        std::fs::write(scanline_dir.join("style.css"), "#custom { width: 1 }").unwrap();
+        let sources = config::load_layout_sources();
+        assert_eq!(sources.layout, "<statusline></statusline>");
+        assert_eq!(sources.style, "#custom { width: 1 }");
+        assert!(sources.from_files);
+    });
+}
+
+#[test]
+fn eject_writes_and_refuses_overwrite() {
+    with_config_home(|_scanline_dir| {
+        let outcome = config::eject(false).unwrap();
+        assert_eq!(outcome.layout.1, EjectStatus::Wrote);
+        assert_eq!(outcome.style.1, EjectStatus::Wrote);
+        assert_eq!(
+            std::fs::read_to_string(&outcome.layout.0).unwrap(),
+            DEFAULT_LAYOUT
+        );
+        assert_eq!(
+            std::fs::read_to_string(&outcome.style.0).unwrap(),
+            DEFAULT_STYLE
+        );
+
+        // A user edit survives a second eject without --force.
+        std::fs::write(&outcome.layout.0, "custom-layout").unwrap();
+        let outcome2 = config::eject(false).unwrap();
+        assert_eq!(outcome2.layout.1, EjectStatus::Skipped);
+        assert_eq!(outcome2.style.1, EjectStatus::Skipped);
+        assert_eq!(
+            std::fs::read_to_string(&outcome2.layout.0).unwrap(),
+            "custom-layout"
+        );
+
+        // --force overwrites it.
+        let outcome3 = config::eject(true).unwrap();
+        assert_eq!(outcome3.layout.1, EjectStatus::Wrote);
+        assert_eq!(
+            std::fs::read_to_string(&outcome3.layout.0).unwrap(),
+            DEFAULT_LAYOUT
+        );
+    });
 }

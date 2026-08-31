@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -17,23 +18,6 @@ pub struct AppConfig {
     pub credits: CreditsConfig,
     #[serde(default)]
     pub colors: ColorConfig,
-    #[serde(default)]
-    pub display: DisplayConfig,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct DisplayConfig {
-    /// Draw thin box borders around each column. Default: false.
-    #[serde(default)]
-    pub column_borders: bool,
-}
-
-impl Default for DisplayConfig {
-    fn default() -> Self {
-        Self {
-            column_borders: false,
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -317,6 +301,19 @@ impl AppConfig {
     }
 }
 
+/// The `--session-color`/`--session-color-dim` custom-property pair the
+/// engine supplies before `:root`, derived from `collect`'s `session.color`
+/// (spec §4's cascade defaults, plan Task 12). `--session-color-dim` halves
+/// each channel — the same computation `main.rs` used to do inline for the
+/// `column_borders` frame's dim border color.
+pub fn session_color_defaults(color: Rgb) -> Vec<(String, String)> {
+    let dim = Rgb(color.0 / 2, color.1 / 2, color.2 / 2);
+    vec![
+        ("--session-color".to_string(), color.to_hex()),
+        ("--session-color-dim".to_string(), dim.to_hex()),
+    ]
+}
+
 // ─── Config loading ──────────────────────────────────────────────────────────
 
 pub fn load_config_from_str(s: &str) -> Result<AppConfig, toml::de::Error> {
@@ -340,4 +337,86 @@ pub fn load_config() -> AppConfig {
     };
 
     load_config_from_str(&contents).unwrap_or_default()
+}
+
+// ─── Layout/style loading ────────────────────────────────────────────────────
+
+/// The built-in default layout markup — see `src/defaults/layout.html`.
+pub const DEFAULT_LAYOUT: &str = include_str!("defaults/layout.html");
+/// The built-in default stylesheet — see `src/defaults/style.css`.
+pub const DEFAULT_STYLE: &str = include_str!("defaults/style.css");
+
+pub fn layout_path() -> Option<PathBuf> {
+    let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-scanline");
+    Some(xdg_dirs.get_config_home()?.join("layout.html"))
+}
+
+pub fn style_path() -> Option<PathBuf> {
+    let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-scanline");
+    Some(xdg_dirs.get_config_home()?.join("style.css"))
+}
+
+/// The two source strings `render::render` runs, per the load rule: both
+/// user files present → both; neither → both built-in defaults; exactly one
+/// present → that one plus the other's built-in default. `from_files` is
+/// true when at least one of the two came from a user file on disk.
+pub struct LayoutSources {
+    pub layout: Cow<'static, str>,
+    pub style: Cow<'static, str>,
+    pub from_files: bool,
+}
+
+pub fn load_layout_sources() -> LayoutSources {
+    let layout_file = layout_path().and_then(|p| std::fs::read_to_string(p).ok());
+    let style_file = style_path().and_then(|p| std::fs::read_to_string(p).ok());
+    let from_files = layout_file.is_some() || style_file.is_some();
+    LayoutSources {
+        layout: layout_file
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed(DEFAULT_LAYOUT)),
+        style: style_file
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed(DEFAULT_STYLE)),
+        from_files,
+    }
+}
+
+// ─── eject ────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EjectStatus {
+    Wrote,
+    Skipped,
+}
+
+pub struct EjectOutcome {
+    pub layout: (PathBuf, EjectStatus),
+    pub style: (PathBuf, EjectStatus),
+}
+
+fn eject_one(path: &PathBuf, contents: &str, force: bool) -> std::io::Result<EjectStatus> {
+    if path.exists() && !force {
+        return Ok(EjectStatus::Skipped);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, contents)?;
+    Ok(EjectStatus::Wrote)
+}
+
+/// Writes [`DEFAULT_LAYOUT`] and [`DEFAULT_STYLE`] to [`layout_path`] and
+/// [`style_path`], creating the config directory as needed. Each file is
+/// skipped (left untouched) if it already exists, unless `force` is set.
+pub fn eject(force: bool) -> std::io::Result<EjectOutcome> {
+    let layout = layout_path()
+        .ok_or_else(|| std::io::Error::other("could not determine the config directory"))?;
+    let style = style_path()
+        .ok_or_else(|| std::io::Error::other("could not determine the config directory"))?;
+    let layout_status = eject_one(&layout, DEFAULT_LAYOUT, force)?;
+    let style_status = eject_one(&style, DEFAULT_STYLE, force)?;
+    Ok(EjectOutcome {
+        layout: (layout, layout_status),
+        style: (style, style_status),
+    })
 }
