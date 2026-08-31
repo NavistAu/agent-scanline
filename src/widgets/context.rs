@@ -106,7 +106,12 @@ fn paint_context_bar(
     }
 }
 
-/// Ported from `columns::context::render_model_quota_bar`.
+/// Ported from `columns::context::render_model_quota_bar`: model name (left)
+/// and usage percentage (right) inside a bar that fills left-to-right, with
+/// a pace marker at the expected-usage position for the 7-day window. The
+/// percentage moves next to the name when it would collide with the marker.
+/// Without a reset time, the bar falls back to threshold coloring and no
+/// marker.
 fn paint_model_quota_bar(
     canvas: &mut Canvas,
     y: usize,
@@ -192,8 +197,11 @@ fn paint_model_line(
     let mut x = canvas.put_str(0, y, model_name, CellStyle::default());
 
     if let Some(agent) = agent_name.filter(|a| !a.is_empty()) {
-        let short = if agent.len() > 8 {
-            format!("{}…", &agent[..7])
+        // char-based, not byte-slicing: the ported original's `&agent[..7]`
+        // panics on a multibyte agent name that isn't ASCII in its first 7
+        // bytes.
+        let short = if agent.chars().count() > 8 {
+            format!("{}…", agent.chars().take(7).collect::<String>())
         } else {
             agent.to_string()
         };

@@ -16,7 +16,12 @@ pub struct VimModeWidget {
 
 impl Widget for VimModeWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
-        let w = self.mode.as_deref().map(visible_width).unwrap_or(0);
+        let w = self
+            .mode
+            .as_deref()
+            .map(visible_width)
+            .unwrap_or(0)
+            .max(if self.overage { 7 } else { 0 });
         Size2 { w, h: 2 }
     }
 

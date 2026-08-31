@@ -82,6 +82,7 @@ fn window_pct_and_remaining(w: &Option<WindowValues>, now: u64) -> (f64, u64) {
     (pct, resets_at.saturating_sub(now))
 }
 
+// Duplicated from columns::rate_limits; the original is deleted in Task 13. Change both.
 fn window_duration_secs(label: &str) -> u64 {
     match label {
         "5H" => 5 * 3600,
@@ -90,6 +91,7 @@ fn window_duration_secs(label: &str) -> u64 {
     }
 }
 
+// Duplicated from columns::rate_limits; the original is deleted in Task 13. Change both.
 fn pace_marker_idx(left_width: usize, time_pct: f64) -> Option<usize> {
     if left_width > 0 && time_pct > 0.0 {
         let expected_filled = ((time_pct / 100.0) * left_width as f64).round() as usize;
@@ -100,6 +102,7 @@ fn pace_marker_idx(left_width: usize, time_pct: f64) -> Option<usize> {
     }
 }
 
+// Duplicated from columns::rate_limits; the original is deleted in Task 13. Change both.
 fn format_bar_text(text: &str, width: usize, align: TextAlign) -> String {
     if width == 0 {
         return String::new();
@@ -111,6 +114,15 @@ fn format_bar_text(text: &str, width: usize, align: TextAlign) -> String {
 }
 
 /// Ported from `columns::rate_limits::render_dual_bar`.
+///
+/// Left half: usage fill grows right-to-left, with a `│` pace marker showing
+/// where usage *should* be based on elapsed time. Color reflects deviation:
+/// green (on pace), orange/red (overuse), cyan/purple (underuse).
+///
+/// Center: `  LABEL  ` with 2-space padding, bold dark text on usage color.
+///
+/// Right half: time elapsed fill grows left-to-right. Color is inverted —
+/// green near reset (good), red when far from reset.
 #[allow(clippy::too_many_arguments)]
 fn paint_dual_bar(
     canvas: &mut Canvas,

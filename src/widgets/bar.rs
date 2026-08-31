@@ -19,8 +19,11 @@ pub struct BarSpec<'a> {
 }
 
 /// Paints one bar row into `canvas` at row `y`; the bar spans
-/// `spec.text.chars().count()` cells starting at column 0 (callers give the
-/// canvas exactly the width they want the bar to cover, e.g. via `Canvas::sub`).
+/// `canvas.width()` cells starting at column 0 (callers give the canvas
+/// exactly the width they want the bar to cover, e.g. via `Canvas::sub`). If
+/// `spec.text` is shorter than `canvas.width()`, the remainder is padded
+/// with plain `bar_empty` cells rather than left unpainted — every widget
+/// that builds `text` at exactly the canvas width is unaffected.
 ///
 /// Cell rules are exactly `render_bar_segment`'s: filled cells `bg fill, fg
 /// bar_dark_fg, bold`; empty cells `bg bar_empty`, with non-space text `fg
@@ -28,12 +31,26 @@ pub struct BarSpec<'a> {
 /// two rules above applies to its position).
 pub fn paint_bar(canvas: &mut Canvas, y: usize, spec: &BarSpec, palette: &ColorConfig) {
     let chars: Vec<char> = spec.text.chars().collect();
-    let len = chars.len();
-    let filled = spec.filled.min(len);
+    let text_len = chars.len();
+    let filled = spec.filled.min(text_len);
+    let width = canvas.width();
 
-    for (i, &ch) in chars.iter().enumerate() {
+    for i in 0..width {
+        let Some(&ch) = chars.get(i) else {
+            canvas.put(
+                i,
+                y,
+                ' ',
+                CellStyle {
+                    bg: Some(palette.bar_empty),
+                    ..Default::default()
+                },
+            );
+            continue;
+        };
+
         let is_filled = if spec.fill_from_right {
-            i >= len - filled
+            i >= text_len - filled
         } else {
             i < filled
         };

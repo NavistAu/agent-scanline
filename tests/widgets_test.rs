@@ -18,6 +18,7 @@ use claude_scanline::style::cascade::PaintProps;
 use claude_scanline::style::value::{BorderStyle, TextAlign};
 use claude_scanline::values::*;
 use claude_scanline::widgets::api_status::ApiStatusWidget;
+use claude_scanline::widgets::bar::{BarSpec, paint_bar};
 use claude_scanline::widgets::context::ContextWidget;
 use claude_scanline::widgets::git::GitWidget;
 use claude_scanline::widgets::messages::MessagesWidget;
@@ -148,6 +149,35 @@ fn vim_mode_measure_is_mode_visible_width() {
             height: None
         }),
         Size2 { w: 0, h: 2 }
+    );
+}
+
+#[test]
+fn vim_mode_measure_widens_for_overage() {
+    // mode=None + overage is the common case: row 1's "OVERAGE" (7 cells)
+    // must not be measured away just because row 0 has no mode text.
+    let no_mode_overage = VimModeWidget {
+        mode: None,
+        overage: true,
+    };
+    assert_eq!(
+        no_mode_overage.measure(Avail {
+            width: None,
+            height: None
+        }),
+        Size2 { w: 7, h: 2 }
+    );
+    // A short mode string must not clip "OVERAGE" either.
+    let short_mode_overage = VimModeWidget {
+        mode: Some("INSERT".to_string()),
+        overage: true,
+    };
+    assert_eq!(
+        short_mode_overage.measure(Avail {
+            width: None,
+            height: None
+        }),
+        Size2 { w: 7, h: 2 }
     );
 }
 
@@ -504,6 +534,30 @@ fn workspace_widget_top_no_agents_no_hourglass() {
 }
 
 #[test]
+fn workspace_widget_top_spinner_cycles_with_now_mod_4() {
+    // The spinner frame is `now % 4` into ['◐', '◓', '◑', '◒'] — pinned here
+    // so the cycle can't silently drift or start reading the clock again.
+    let palette = ColorConfig::default();
+    let workspace = WorkspaceValues {
+        active_tool: Some("bash".to_string()),
+        ..Default::default()
+    };
+    let grid0 = paint_into(
+        &WorkspaceWidget {
+            workspace: workspace.clone(),
+            now: 0,
+        },
+        40,
+        2,
+        &palette,
+    );
+    assert!(row_text(&grid0, 0).starts_with('◐'));
+
+    let grid3 = paint_into(&WorkspaceWidget { workspace, now: 3 }, 40, 2, &palette);
+    assert!(row_text(&grid3, 0).starts_with('◒'));
+}
+
+#[test]
 fn workspace_widget_bottom_shows_dir() {
     let palette = ColorConfig::default();
     let workspace = WorkspaceValues {
@@ -615,6 +669,47 @@ fn messages_widget_two_messages() {
     assert_eq!(grid.get(0, 1).unwrap().style.fg, Some(palette.yellow));
 }
 
+// ─── bar ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn paint_bar_fills_canvas_width_even_with_short_text() {
+    // paint_bar's contract is width = canvas.width(), not
+    // spec.text.chars().count() — a caller that hands it shorter text must
+    // still get a fully painted bar, with the tail as plain bar_empty cells.
+    let palette = ColorConfig::default();
+    let mut grid = CellGrid::new(10, 1);
+    {
+        let mut canvas = Canvas::new(
+            &mut grid,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 1,
+            },
+        );
+        paint_bar(
+            &mut canvas,
+            0,
+            &BarSpec {
+                text: "ab",
+                filled: 1,
+                fill: Rgb(1, 2, 3),
+                fill_from_right: false,
+                marker: None,
+            },
+            &palette,
+        );
+    }
+    for x in 2..10 {
+        assert_eq!(
+            grid.get(x, 0).unwrap().style.bg,
+            Some(palette.bar_empty),
+            "tail cell {x} beyond the text must still be painted bar_empty"
+        );
+    }
+}
+
 // ─── rate ───────────────────────────────────────────────────────────────────
 // Ported from rate_limits_test.rs: dual_bar_normal/high_usage/zero_usage,
 // overage_bar_balance/spent/no_amount. format_time_remaining's own cases are
@@ -636,6 +731,41 @@ fn rate_widget_dual_bar_five_hour_normal() {
     assert!(row0.contains("5H"));
     assert!(row0.contains("38%"));
     assert!(row0.contains("2h14m"));
+}
+
+#[test]
+fn rate_widget_dual_bar_left_half_fills_from_right() {
+    // The usage (left) half of a dual bar fills right-to-left: the cell
+    // nearest the center label fills first, the far-left cell fills last.
+    let palette = ColorConfig::default();
+    let rate = RateValues {
+        five_hour: Some(WindowValues {
+            used_pct: 38.0,
+            resets_at: 8040,
+        }),
+        ..Default::default()
+    };
+    let grid = paint_into(&RateWidget { rate, now: 0 }, 40, 2, &palette);
+
+    // Mirrors paint_dual_bar's own math for the "5H" row's left (usage) half.
+    let center_len = "  5H  ".chars().count();
+    let available = 40 - center_len;
+    let left_width = available / 2;
+    let window_secs = 5 * 3600u64;
+    let elapsed_secs = window_secs - 8040;
+    let time_pct = (elapsed_secs as f64 / window_secs as f64) * 100.0;
+    let usage_color = palette.usage_color(38.0, time_pct);
+
+    assert_eq!(
+        grid.get(0, 0).unwrap().style.bg,
+        Some(palette.bar_empty),
+        "leftmost cell of the left half must be unfilled"
+    );
+    assert_eq!(
+        grid.get(left_width - 1, 0).unwrap().style.bg,
+        Some(usage_color),
+        "rightmost cell of the left half must be filled"
+    );
 }
 
 #[test]

@@ -19,6 +19,9 @@ type Run = (String, CellStyle);
 
 impl Widget for GitWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
+        // The palette only affects which Rgb each run is painted with, never
+        // its text or char count, so any palette gives the correct width —
+        // the real one (from PaintCtx) isn't available at measure time.
         let palette = ColorConfig::default();
         let top = top_runs(&self.git, &palette);
         let bottom = bottom_runs(&self.git, &palette);
@@ -85,6 +88,12 @@ fn top_runs(git: &GitValues, palette: &ColorConfig) -> Vec<Run> {
 }
 
 /// Ported from `columns::git_col::render_git_bottom`.
+///
+/// The char between the branch glyph and the branch name is a reserved icon
+/// slot: a cyan `⌥` when in a worktree, a plain space otherwise, so the
+/// branch text never shifts. When the worktree name is a substring of the
+/// branch, that part of the branch is recoloured cyan instead of repeating
+/// the name; otherwise the name is appended in cyan.
 fn bottom_runs(git: &GitValues, palette: &ColorConfig) -> Vec<Run> {
     let worktree = git.worktree.as_deref().filter(|n| !n.is_empty());
     let mut runs: Vec<Run> = Vec::new();

@@ -19,6 +19,9 @@ const SPINNER_CHARS: [char; 4] = ['◐', '◓', '◑', '◒'];
 
 impl Widget for WorkspaceWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
+        // The palette only affects which Rgb each run is painted with, never
+        // its text or char count, so any palette gives the correct width —
+        // the real one (from PaintCtx) isn't available at measure time.
         let palette = ColorConfig::default();
         let top = top_runs(&self.workspace, self.now, &palette);
         let bottom = bottom_runs(&self.workspace, &palette);
@@ -86,6 +89,8 @@ fn top_runs(w: &WorkspaceValues, now: u64, palette: &ColorConfig) -> Vec<Run> {
     runs
 }
 
+/// Shorten a root-relative subdir to its last two components.
+// Duplicated from columns::workspace; the original is deleted in Task 13. Change both.
 fn shorten_subdir(subdir: &str) -> String {
     let parts: Vec<&str> = subdir.split('/').filter(|s| !s.is_empty()).collect();
     if parts.len() <= 2 {
@@ -96,6 +101,11 @@ fn shorten_subdir(subdir: &str) -> String {
 }
 
 /// Ported from `columns::workspace::render_workspace_bottom`.
+///
+/// When the activity is inside a linked worktree the subdir is drawn in cyan
+/// (matching the worktree indicator in the git widget) — the worktree path
+/// segment itself is elided, so `project/.worktrees/tree/subdir` reads as
+/// `project/subdir`.
 fn bottom_runs(w: &WorkspaceValues, palette: &ColorConfig) -> Vec<Run> {
     let mut runs: Vec<Run> = vec![(w.path.clone(), style_fg(palette.dir))];
     if !w.subdir.is_empty() {

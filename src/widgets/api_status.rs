@@ -137,7 +137,8 @@ fn build_hourly_buckets(incidents: &[serde_json::Value], hours: usize, now: u64)
     buckets
 }
 
-/// Ported from `columns::status::render_status_sections`.
+/// Ported from `columns::status::render_status_sections`: bg-colored text
+/// sections, one per component, each colored by its status.
 fn paint_status_sections(
     canvas: &mut Canvas,
     y: usize,
@@ -156,6 +157,8 @@ fn paint_status_sections(
             "CC" => ("■", "CLI"),
             other => ("●", other),
         };
+        // icon + 3-char label = 4 chars, centered in 8 = " ●WEB  "
+        // 3 sections of 8 = 24 chars (matching the sparkline width).
         let label = format!("  {icon}{abbr}  ");
         let style = CellStyle {
             bg: Some(color),
@@ -167,7 +170,11 @@ fn paint_status_sections(
     }
 }
 
-/// Ported from `columns::status::render_status_compact`.
+/// Ported from `columns::status::render_status_compact`: a compact " W A C "
+/// (7 visible cols) for narrow layouts — each component is a 2-char segment
+/// (space + bold letter) whose background carries the status color, a
+/// miniature of the full bg-strip widget, followed by one plain trailing
+/// space.
 fn paint_status_compact(
     canvas: &mut Canvas,
     y: usize,
