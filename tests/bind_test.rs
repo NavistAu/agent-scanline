@@ -273,6 +273,112 @@ fn object_without_kind_is_miss_and_collapses() {
     assert!(root.children[0].collapsed);
 }
 
+/// `resolve_value`'s decision table (spec §6 "Binding" — see `bind.rs`),
+/// exercised through `CombBinder::resolve` end to end: which JSON shapes
+/// hit vs. miss, and which kind a hit resolves to.
+#[test]
+fn resolve_value_decision_table() {
+    struct Case {
+        name: &'static str,
+        provider: &'static str,
+        plugin: bool,
+        value: serde_json::Value,
+        expect: Option<WidgetKind>,
+    }
+
+    let cases = vec![
+        Case {
+            name: "plugin object kind:renderable with fragment is a hit (exercises parse_fragment)",
+            provider: "chronoclaude",
+            plugin: true,
+            value: json!({"kind": "renderable", "fragment": "\u{1b}[35mhi\u{1b}[0m"}),
+            expect: Some(WidgetKind::Renderable),
+        },
+        Case {
+            name: "renderable missing fragment is a miss",
+            provider: "chronoclaude",
+            plugin: true,
+            value: json!({"kind": "renderable"}),
+            expect: None,
+        },
+        Case {
+            name: "template missing text is a miss",
+            provider: "chronoclaude",
+            plugin: true,
+            value: json!({"kind": "template"}),
+            expect: None,
+        },
+        Case {
+            name: "unrecognised kind is a miss",
+            provider: "chronoclaude",
+            plugin: true,
+            value: json!({"kind": "bogus", "text": "hi"}),
+            expect: None,
+        },
+        Case {
+            name: "number is a template of its JSON text",
+            provider: "p",
+            plugin: false,
+            value: json!(42),
+            expect: Some(WidgetKind::Template),
+        },
+        Case {
+            name: "bool is a template of its JSON text",
+            provider: "p",
+            plugin: false,
+            value: json!(true),
+            expect: Some(WidgetKind::Template),
+        },
+        Case {
+            name: "null is a miss",
+            provider: "p",
+            plugin: false,
+            value: json!(null),
+            expect: None,
+        },
+        Case {
+            name: "array is a miss",
+            provider: "p",
+            plugin: false,
+            value: json!([1, 2]),
+            expect: None,
+        },
+    ];
+
+    for case in cases {
+        let values = ScanlineValues::default();
+        let mut source = MapSource::with(case.provider, json!({"field": case.value}));
+        let templates = empty_templates();
+        let mut plugin_names = HashSet::new();
+        if case.plugin {
+            plugin_names.insert(case.provider.to_string());
+        }
+        let mut binder = CombBinder {
+            values: &values,
+            local: json!({}),
+            source: &mut source,
+            templates: &templates,
+            auto: Vec::new(),
+            plugin_names,
+        };
+
+        let src = format!("{}.field", case.provider);
+        match binder.resolve(&src) {
+            Resolution::Found(w) => {
+                assert_eq!(
+                    Some(w.kind),
+                    case.expect,
+                    "case {:?}: unexpected kind",
+                    case.name
+                );
+            }
+            Resolution::Miss { .. } => {
+                assert_eq!(None, case.expect, "case {:?}: expected a hit", case.name);
+            }
+        }
+    }
+}
+
 #[test]
 fn collapsed_plugin_miss_carries_plugin_origin() {
     let values = ScanlineValues::default();

@@ -975,6 +975,11 @@ fn build_node<'a>(
         collapsed: node.collapsed,
         defaults: node.defaults.clone(),
     };
+    // Unconditional: every node reaches this push exactly once, in preorder,
+    // regardless of kind or `display`. `bind.rs`'s `Bound::misses` node
+    // indices are computed by mimicking this exact walk before the cascade
+    // ever runs — changing this to skip or reorder any node would silently
+    // desync those indices from the ones assigned here.
     let idx = nodes.len();
     nodes.push(StyledNode {
         node: node_shallow,

@@ -31,6 +31,7 @@ impl<F: FnMut(&str) -> Option<Box<dyn Widget>>> Binder for FnBinder<F> {
                 kind: WidgetKind::Native,
                 origin: Origin::Fallback,
                 fetch: Fetch::Unavailable,
+                probe: None,
                 min_width: None,
                 widget,
             }),

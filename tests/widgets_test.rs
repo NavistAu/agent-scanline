@@ -1301,9 +1301,8 @@ fn native_returns_none_for_unknown_source() {
 #[test]
 fn template_widget_paints_with_paint_props() {
     let palette = ColorConfig::default();
-    let widget = TemplateWidget {
-        text: "hello".to_string(),
-    };
+    let widget = TemplateWidget::new("hello");
+    assert_eq!(widget.text(), "hello");
     assert_eq!(
         widget.measure(Avail {
             width: None,

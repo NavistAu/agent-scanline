@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use crate::bind::{Binder, MissRecord, Origin, WidgetKind, WidgetMeta, bind};
+use crate::bind::{Binder, MissRecord, Origin, WidgetMeta, bind};
 use crate::comb::Fetch;
 use crate::grid::CellGrid;
 use crate::layout::{LayoutError, Solved, solve};
@@ -150,8 +150,11 @@ pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
     let t_parse = Instant::now();
     let mut root = parse_layout(input.layout_src)?;
     let sheet = parse_stylesheet(input.style_src)?;
-    let bound = bind(&mut root, input.binder)?;
     let parse_us = t_parse.elapsed().as_micros();
+
+    let t_bind = Instant::now();
+    let bound = bind(&mut root, input.binder)?;
+    let bind_us = t_bind.elapsed().as_micros();
 
     let (mut widget_boxes, metas, misses) = bound.into_parts();
 
@@ -233,7 +236,7 @@ pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
 
     log_debug_lines(&tree, &solved, &stats, &metas, &misses);
     crate::debug_log!(
-        "render: parse={parse_us}µs cascade={cascade_us}µs solve={solve_us}µs paint={paint_us}µs tier2={tier2_used}"
+        "render: parse={parse_us}µs bind={bind_us}µs cascade={cascade_us}µs solve={solve_us}µs paint={paint_us}µs tier2={tier2_used}"
     );
 
     Ok(RenderOutput {
@@ -305,9 +308,19 @@ fn log_debug_lines(
     metas: &[WidgetMeta],
     misses: &[MissRecord],
 ) {
-    let miss_by_node: HashMap<usize, (Origin, &Fetch)> = misses
+    // Every `debug_log!` write below already no-ops when debug is off, but
+    // everything upstream of a write — the `HashMap` build, a per-widget
+    // `format!`, the (until now) `.expect()` — would still run on every
+    // render regardless. Bail before any of it.
+    if !crate::debug::is_enabled() {
+        return;
+    }
+
+    let miss_by_node: HashMap<usize, (Origin, Fetch)> = misses
         .iter()
-        .map(|(idx, _src, origin, fetch)| (*idx, (*origin, fetch)))
+        // `_src` goes unused here — `MissRecord` keeps it for Task 9/10's
+        // plugin-discovery debug lines, which do need the source string.
+        .map(|(idx, _src, origin, fetch)| (*idx, (*origin, fetch.clone())))
         .collect();
 
     for (idx, node) in tree.nodes.iter().enumerate() {
@@ -331,17 +344,23 @@ fn log_debug_lines(
         let (source, error) = match node.slot {
             Some(slot) => {
                 let meta = &metas[slot];
-                if meta.kind == WidgetKind::Native && crate::debug::is_enabled() {
-                    probe = format!(" comb_probe={}", probe_field(&meta.fetch));
+                if let Some(p) = &meta.probe {
+                    probe = format!(" comb_probe={}", probe_field(p));
                 }
                 (source_field(meta.origin, &meta.fetch), "none")
             }
             None => {
+                // Downgraded from an `.expect(...)`: `bind_widget` always
+                // does exactly one of "give this node a slot" or "record a
+                // miss for it", so a node with neither is an internal
+                // invariant break, not something a user action can trigger.
+                // Degrade to a wrong-but-harmless debug line instead of
+                // panicking the whole render over it.
                 let (origin, fetch) = miss_by_node
                     .get(&idx)
-                    .copied()
-                    .expect("a collapsed widget node must have a recorded miss");
-                (source_field(origin, fetch), "miss")
+                    .cloned()
+                    .unwrap_or((Origin::Comb, Fetch::Unavailable));
+                (source_field(origin, &fetch), "miss")
             }
         };
 

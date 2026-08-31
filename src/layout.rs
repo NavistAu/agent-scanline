@@ -152,10 +152,10 @@ fn avail_dim(known: Option<f32>, space: taffy::AvailableSpace) -> Option<usize> 
 
 /// Measures one taffy leaf that carries a node-index context: a `<text>`
 /// node sizes to its sanitized visible width and one row; a `<widget>` node
-/// defers to the registry (an unrecognized `src`, absent from `widgets`,
-/// measures zero). Never called for a context-less leaf — an empty
-/// `<row>`/`<box>` is short-circuited by the measure closure in `solve()`
-/// itself before this function is reached.
+/// defers to its `widgets` entry (a widget `bind::bind` couldn't resolve,
+/// absent from `widgets`, measures zero). Never called for a context-less
+/// leaf — an empty `<row>`/`<box>` is short-circuited by the measure
+/// closure in `solve()` itself before this function is reached.
 fn measure_leaf(tree: &StyledTree, widgets: &WidgetMap, idx: usize, avail: Avail) -> Size2 {
     let node = &tree.nodes[idx].node;
     if node.kind == NodeKind::Text {

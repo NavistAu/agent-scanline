@@ -221,7 +221,9 @@ impl Source for MapSource {
 /// `put` passes straight through and does not invalidate the cache: a
 /// `put`/`render` pass never interleaves — every `put` for a render happens
 /// before that render's `get`s start — so there is nothing to invalidate.
-/// Task 6's `CombBinder` wraps every render's `CombSource` in one of these.
+/// Task 9's `main.rs` wraps the render's `CombSource` in one of these
+/// (`CombBinder.source` is `&mut dyn Source` — the wrapping is the caller's
+/// job, not `bind.rs`'s).
 pub struct CachedSource<'a> {
     inner: &'a mut dyn Source,
     cache: HashMap<String, (Option<serde_json::Value>, Fetch)>,

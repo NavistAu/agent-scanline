@@ -58,6 +58,12 @@ pub struct ResolvedWidget {
     pub kind: WidgetKind,
     pub origin: Origin,
     pub fetch: Fetch,
+    /// The debug-only native probe result (spec §6): `Some` only when
+    /// [`CombBinder::resolve`] actually asked `source` about a native `src`
+    /// (which it only does when [`crate::debug::is_enabled`]); `None` for
+    /// every non-native widget, and for a native resolved by
+    /// [`NativeBinder`], which never probes at all.
+    pub probe: Option<Fetch>,
     pub min_width: Option<u32>,
     pub widget: Box<dyn Widget>,
 }
@@ -78,6 +84,8 @@ pub struct WidgetMeta {
     pub kind: WidgetKind,
     pub origin: Origin,
     pub fetch: Fetch,
+    /// See [`ResolvedWidget::probe`].
+    pub probe: Option<Fetch>,
     pub min_width: Option<u32>,
 }
 
@@ -136,6 +144,7 @@ impl Bound {
                 kind: w.kind,
                 origin: w.origin,
                 fetch: w.fetch,
+                probe: w.probe,
                 min_width: w.min_width,
             });
             boxes.push(Some(w.widget));
@@ -216,7 +225,11 @@ fn bind_node(node: &mut Node, ctx: &mut BindCtx) -> Result<(), MarkupError> {
     match node.kind {
         NodeKind::Text => bind_text(node, ctx)?,
         NodeKind::Widget => bind_widget(node, this_index, ctx),
-        _ => {}
+        // Unreachable in practice: a `WidgetsAuto` node is always consumed
+        // by `expand_auto_children` on its *parent* before `bind_node` ever
+        // visits it directly.
+        NodeKind::WidgetsAuto => {}
+        NodeKind::Statusline | NodeKind::Row | NodeKind::Box => {}
     }
 
     // Expansion happens before this node's children are ever indexed, so a
@@ -353,6 +366,7 @@ impl Binder for NativeBinder<'_> {
                 kind: WidgetKind::Native,
                 origin: Origin::Fallback,
                 fetch: Fetch::Unavailable,
+                probe: None,
                 min_width: None,
                 widget,
             }),
@@ -396,16 +410,14 @@ impl Binder for CombBinder<'_> {
             // Debug-only probe: `source=` stays `fallback` regardless (a
             // native's value came from memory, not comb), but render.rs's
             // extra `comb_probe=` field reports whether comb would also
-            // have answered. With debug off, no probe runs.
-            let fetch = if crate::debug::is_enabled() {
-                self.source.get(src).1
-            } else {
-                Fetch::Unavailable
-            };
+            // have answered. With debug off, no probe runs and `probe`
+            // stays `None` — never a stale/misleading `Fetch::Unavailable`.
+            let probe = crate::debug::is_enabled().then(|| self.source.get(src).1);
             return Resolution::Found(ResolvedWidget {
                 kind: WidgetKind::Native,
                 origin: Origin::Fallback,
-                fetch,
+                fetch: Fetch::Unavailable,
+                probe,
                 min_width: None,
                 widget,
             });
@@ -452,10 +464,16 @@ fn resolve_value(value: serde_json::Value, origin: Origin, fetch: Fetch) -> Reso
             let Some(kind) = map.get("kind").and_then(|v| v.as_str()) else {
                 return Resolution::Miss { origin, fetch };
             };
-            let min_width = map
-                .get("min_width")
-                .and_then(|v| v.as_u64())
-                .and_then(|n| u32::try_from(n).ok());
+            let min_width = match map.get("min_width") {
+                None => None,
+                Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(n) => Some(n),
+                    None => {
+                        crate::debug_log!("bind: min_width present but not a valid u32: {v}");
+                        None
+                    }
+                },
+            };
             match kind {
                 "renderable" => match map.get("fragment").and_then(|v| v.as_str()) {
                     Some(fragment) => found_renderable(fragment, origin, fetch, min_width),
@@ -465,6 +483,8 @@ fn resolve_value(value: serde_json::Value, origin: Origin, fetch: Fetch) -> Reso
                     Some(text) => found_template(text, origin, fetch, min_width),
                     None => Resolution::Miss { origin, fetch },
                 },
+                // An unrecognised `kind` is a plugin declaring a renderer
+                // this scanline doesn't have; miss, don't guess.
                 _ => Resolution::Miss { origin, fetch },
             }
         }
@@ -485,6 +505,7 @@ fn found_renderable(
         kind: WidgetKind::Renderable,
         origin,
         fetch,
+        probe: None,
         min_width,
         widget: Box::new(RenderableWidget {
             cells: ansi::parse_fragment(fragment),
@@ -497,6 +518,7 @@ fn found_template(text: &str, origin: Origin, fetch: Fetch, min_width: Option<u3
         kind: WidgetKind::Template,
         origin,
         fetch,
+        probe: None,
         min_width,
         widget: Box::new(TemplateWidget::new(text)),
     })

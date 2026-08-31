@@ -61,10 +61,12 @@ pub trait Widget {
     fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx);
 }
 
-/// Widget instances for the nodes that have one, by node index. Text nodes
-/// are measured/painted by the engine itself; `Widget` nodes get an
-/// instance from the registry ([`native`]) — a node with no entry here (an
-/// unrecognized `src`) measures as zero-size.
+/// Widget instances for the nodes that have one, by styled-tree node index.
+/// Text nodes are measured/painted by the engine itself; a `Widget` node's
+/// entry (if any) is a box `render.rs` moved here out of
+/// [`crate::bind::Bound`] — a node `bind::bind` couldn't resolve (a
+/// [`crate::bind::Resolution::Miss`]) has no entry and measures as
+/// zero-size.
 pub type WidgetMap = HashMap<usize, Box<dyn Widget>>;
 
 /// Builds the native widget instance for a `<widget src="...">` node, or
