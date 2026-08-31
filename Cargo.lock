@@ -292,9 +292,9 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "libbeachcomber"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dbea1d66bbdc002c447af8d787cc8f1888cb1d97e718d82bbacdaf6c91193c7"
+checksum = "a92ce232194d16ca5b9742fe9ce1ec0fed9d6d1c3a9b47f4845d597b5d0405b4"
 dependencies = [
  "libc",
  "minijinja",

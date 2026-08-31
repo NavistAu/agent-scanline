@@ -17,7 +17,7 @@ terminal_size = "0.4"
 libc = "0.2"
 
 
-libbeachcomber = "0.8"
+libbeachcomber = "0.9"
 
 [dev-dependencies]
 tempfile = "3"
