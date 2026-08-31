@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use claude_scanline::color::Rgb;
+use claude_scanline::color::{Rgb, visible_width};
 use claude_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
 use claude_scanline::layout::solve;
 use claude_scanline::markup::parse_layout;
@@ -247,4 +247,52 @@ fn child_background_overrides_parent() {
             Some(Rgb(0xff, 0x00, 0x00))
         );
     }
+}
+
+// ─── Test: a zero-sized-but-visible box still paints its children ─────────
+
+#[test]
+fn zero_sized_box_still_paints_its_children() {
+    // The box collapses to width:0/height:0 (rect == Rect::default()), but
+    // its text child (flex-shrink: 0, so it keeps its intrinsic size instead
+    // of shrinking into the collapsed container; align-items: flex-start so
+    // it isn't cross-axis stretched to that 0 height either) still solves to
+    // a real, nonzero rect and must still be painted.
+    let html = r#"<statusline><box style="width: 0; height: 0; align-items: flex-start">
+        <text style="flex-shrink: 0">hi</text>
+    </box></statusline>"#;
+    let tree = build_tree(html, "");
+    let widgets = WidgetMap::new();
+    let solved = solve(&tree, &widgets, 20).unwrap();
+    // 0=statusline, 1=box, 2=text
+    assert_eq!(solved.rects[1], Rect::default());
+    assert_ne!(solved.rects[2], Rect::default());
+
+    let mut grid = CellGrid::new(20, 1);
+    paint(&tree, &solved, &widgets, &mut grid);
+    assert_eq!(grid.get(0, 0).unwrap().ch, 'h');
+    assert_eq!(grid.get(1, 0).unwrap().ch, 'i');
+}
+
+// ─── Test: ellipsis truncation blanks a wide char it would split ──────────
+
+#[test]
+fn ellipsis_with_wide_chars_blanks_a_split_char() {
+    let html = r#"<statusline><text style="width: 6; text-overflow: ellipsis">中中中中</text></statusline>"#;
+    let (_tree, grid) = render(html, 6, 6, 1, &WidgetMap::new());
+    let chars: Vec<char> = grid.row_cells(0).iter().map(|c| c.ch).collect();
+    assert_eq!(chars, vec!['中', '\0', '中', '\0', ' ', '…']);
+
+    let rows = grid.to_ansi_rows();
+    assert_eq!(visible_width(&rows[0]), 6);
+}
+
+// ─── Test: a 1-row box with all four borders doesn't panic; bottom wins ───
+
+#[test]
+fn one_row_box_all_borders_bottom_wins() {
+    let html = r#"<statusline><box style="width: 4; height: 1; border: 1"></box></statusline>"#;
+    let (_tree, grid) = render(html, 4, 4, 1, &WidgetMap::new());
+    let row: String = grid.row_cells(0).iter().map(|c| c.ch).collect();
+    assert_eq!(row, "└──┘");
 }
