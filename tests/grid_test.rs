@@ -1,6 +1,43 @@
 use claude_scanline::color::{self, Rgb};
 use claude_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
 
+// ─── Test: Rect::inset saturates instead of underflowing ─────────────────────
+
+#[test]
+fn inset_saturates_and_can_empty() {
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        w: 2,
+        h: 5,
+    };
+    // Over-insetting the left edge saturates width to 0 rather than
+    // underflowing/panicking.
+    let inset = rect.inset(0, 0, 0, 5);
+    assert_eq!(inset.w, 0);
+    assert_eq!(inset.x, 5);
+    assert!(inset.is_empty());
+
+    // A normal inset on all sides shrinks as expected and stays non-empty.
+    let rect2 = Rect {
+        x: 1,
+        y: 1,
+        w: 10,
+        h: 10,
+    };
+    let inset2 = rect2.inset(1, 1, 1, 1);
+    assert_eq!(
+        inset2,
+        Rect {
+            x: 2,
+            y: 2,
+            w: 8,
+            h: 8,
+        }
+    );
+    assert!(!inset2.is_empty());
+}
+
 // ─── Test: fresh grid is all spaces with default style ───────────────────────
 
 #[test]

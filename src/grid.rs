@@ -3,9 +3,13 @@
 //! Widgets and the painter write into a [`CellGrid`] exclusively through a
 //! [`Canvas`], which clips every write to a [`Rect`]. A widget has no way to
 //! address a cell outside its clip because the `Canvas` API offers none —
-//! this is the structural rect guarantee (spec §5). The grid is flattened to
-//! ANSI-styled row strings by [`CellGrid::to_ansi_rows`], coalescing runs of
-//! identical style into a single SGR sequence.
+//! this is the structural rect guarantee (spec §5). The one exception: a
+//! write at a clip edge may blank the orphaned half of a wide character
+//! sitting in the immediately adjacent cell (see `clear_wide_at`) — that
+//! cleanup only ever writes a space over a dangling half, never content, so
+//! it cannot be used to place a character outside the clip. The grid is
+//! flattened to ANSI-styled row strings by [`CellGrid::to_ansi_rows`],
+//! coalescing runs of identical style into a single SGR sequence.
 
 use crate::color::Rgb;
 use unicode_width::UnicodeWidthChar;
@@ -77,6 +81,12 @@ pub struct CellStyle {
 
 /// One cell of the grid. `ch == '\0'` marks the continuation half of a wide
 /// character occupying the previous cell.
+///
+/// Grid-wide invariant: a `'\0'` cell is always immediately preceded (same
+/// row) by the width-2 character it continues; a width-2 character never
+/// occupies the last column of a row; `'\0'` never occupies column 0. Every
+/// mutation goes through [`Canvas::place`], which restores this invariant
+/// via `CellGrid::clear_wide_at` before writing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub ch: char,
@@ -122,7 +132,11 @@ impl CellGrid {
         Some(self.cells[y * self.w + x])
     }
 
+    /// # Panics
+    ///
+    /// Panics (in debug builds, via `debug_assert!`) if `y >= height()`.
     pub fn row_cells(&self, y: usize) -> &[Cell] {
+        debug_assert!(y < self.h, "CellGrid::row_cells: y out of bounds");
         &self.cells[y * self.w..(y + 1) * self.w]
     }
 
@@ -166,6 +180,12 @@ impl CellGrid {
 
     /// If `(x, y)` is one half of a wide character, blanks the other half so
     /// no dangling continuation or orphaned glyph is left behind.
+    ///
+    /// This is the one exception to a canvas write being confined to its
+    /// clip: the other half may sit in a cell just outside the clip that is
+    /// about to be edge-written. It only ever overwrites that cell with a
+    /// space, never with content, so it cannot be used to place a character
+    /// outside the clip.
     fn clear_wide_at(&mut self, x: usize, y: usize) {
         if x >= self.w || y >= self.h {
             return;
@@ -267,9 +287,11 @@ impl<'a> Canvas<'a> {
         self.clip.h
     }
 
-    /// Count of in-clip cell writes performed through this canvas so far
-    /// (for the debug line); writes made through a sub-canvas are counted on
-    /// that sub-canvas, not here.
+    /// Count of in-clip write operations performed through this canvas so
+    /// far (for the debug line) — not a count of cells. A wide character
+    /// counts once: `put_str("中中中")` consumes 6 cells but counts 3.
+    /// Writes made through a sub-canvas are counted on that sub-canvas, not
+    /// here.
     pub fn cells_written(&self) -> usize {
         self.written
     }
