@@ -1,0 +1,261 @@
+//! The rate widget: 5H/7D dual usage bars, or the overage countdown bar when
+//! `rate.overage` is set — ported cell-for-cell from `columns::rate_limits`.
+
+use crate::columns::rate_limits::{TextAlign, consistent_text_align, format_time_remaining};
+use crate::config::ColorConfig;
+use crate::grid::{Canvas, CellStyle, Rect};
+use crate::values::{OverageValues, RateValues, WindowValues};
+use crate::widgets::bar::{BarSpec, paint_bar};
+use crate::widgets::{Avail, PaintCtx, Size2, Widget};
+
+pub struct RateWidget {
+    pub rate: RateValues,
+    pub now: u64,
+}
+
+impl Widget for RateWidget {
+    fn measure(&self, avail: Avail) -> Size2 {
+        Size2 {
+            w: avail.width.unwrap_or(28),
+            h: 2,
+        }
+    }
+
+    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        let width = canvas.width();
+        let (five_pct, five_remaining) = window_pct_and_remaining(&self.rate.five_hour, self.now);
+        let (seven_pct, seven_remaining) = window_pct_and_remaining(&self.rate.seven_day, self.now);
+
+        if self.rate.overage {
+            let align = consistent_text_align(None, Some((seven_pct, seven_remaining)), width);
+            paint_overage_bar(
+                canvas,
+                0,
+                self.rate.overage_amount.as_ref(),
+                five_remaining,
+                width,
+                ctx.palette,
+            );
+            paint_dual_bar(
+                canvas,
+                1,
+                "7D",
+                seven_pct,
+                seven_remaining,
+                width,
+                ctx.palette,
+                align,
+            );
+        } else {
+            let align = consistent_text_align(
+                Some((five_pct, five_remaining)),
+                Some((seven_pct, seven_remaining)),
+                width,
+            );
+            paint_dual_bar(
+                canvas,
+                0,
+                "5H",
+                five_pct,
+                five_remaining,
+                width,
+                ctx.palette,
+                align,
+            );
+            paint_dual_bar(
+                canvas,
+                1,
+                "7D",
+                seven_pct,
+                seven_remaining,
+                width,
+                ctx.palette,
+                align,
+            );
+        }
+    }
+}
+
+fn window_pct_and_remaining(w: &Option<WindowValues>, now: u64) -> (f64, u64) {
+    let pct = w.as_ref().map(|w| w.used_pct).unwrap_or(0.0);
+    let resets_at = w.as_ref().map(|w| w.resets_at).unwrap_or(0);
+    (pct, resets_at.saturating_sub(now))
+}
+
+fn window_duration_secs(label: &str) -> u64 {
+    match label {
+        "5H" => 5 * 3600,
+        "7D" => 7 * 86400,
+        _ => 5 * 3600,
+    }
+}
+
+fn pace_marker_idx(left_width: usize, time_pct: f64) -> Option<usize> {
+    if left_width > 0 && time_pct > 0.0 {
+        let expected_filled = ((time_pct / 100.0) * left_width as f64).round() as usize;
+        let idx = left_width.saturating_sub(expected_filled);
+        Some(idx.min(left_width.saturating_sub(1)))
+    } else {
+        None
+    }
+}
+
+fn format_bar_text(text: &str, width: usize, align: TextAlign) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    match align {
+        TextAlign::Right => format!("{:>width$} ", text, width = width.saturating_sub(1)),
+        TextAlign::Left => format!(" {:<width$}", text, width = width.saturating_sub(1)),
+    }
+}
+
+/// Ported from `columns::rate_limits::render_dual_bar`.
+#[allow(clippy::too_many_arguments)]
+fn paint_dual_bar(
+    canvas: &mut Canvas,
+    y: usize,
+    label: &str,
+    usage_pct: f64,
+    time_remaining_secs: u64,
+    total_width: usize,
+    palette: &ColorConfig,
+    text_align: TextAlign,
+) {
+    let time_str = format_time_remaining(time_remaining_secs);
+    let pct_str = format!("{:.0}%", usage_pct);
+
+    let center = format!("  {label}  ");
+    let center_len = center.chars().count();
+
+    let available = total_width.saturating_sub(center_len);
+    let left_width = available / 2;
+    let right_width = available - left_width;
+
+    let window_secs = window_duration_secs(label);
+    let elapsed_secs = window_secs.saturating_sub(time_remaining_secs);
+    let time_pct = if window_secs > 0 {
+        (elapsed_secs as f64 / window_secs as f64) * 100.0
+    } else {
+        0.0
+    };
+    let remaining_pct = 100.0 - time_pct;
+
+    let usage_color = palette.usage_color(usage_pct, time_pct);
+    let left_filled = ((usage_pct / 100.0) * left_width as f64).round() as usize;
+    let marker = pace_marker_idx(left_width, time_pct);
+    let left_text = format_bar_text(&pct_str, left_width, text_align);
+    {
+        let mut left_canvas = canvas.sub(Rect {
+            x: 0,
+            y,
+            w: left_width,
+            h: 1,
+        });
+        paint_bar(
+            &mut left_canvas,
+            0,
+            &BarSpec {
+                text: &left_text,
+                filled: left_filled,
+                fill: usage_color,
+                fill_from_right: true,
+                marker,
+            },
+            palette,
+        );
+    }
+
+    let center_style = CellStyle {
+        bg: Some(palette.bar_empty),
+        fg: Some(palette.bar_label_fg),
+        bold: true,
+        ..Default::default()
+    };
+    canvas.put_str(left_width, y, &center, center_style);
+
+    let time_color = palette.time_remaining_color(remaining_pct);
+    let right_filled = ((time_pct / 100.0) * right_width as f64).round() as usize;
+    let right_text = format!(
+        " {:<width$}",
+        time_str,
+        width = right_width.saturating_sub(1)
+    );
+    {
+        let mut right_canvas = canvas.sub(Rect {
+            x: left_width + center_len,
+            y,
+            w: right_width,
+            h: 1,
+        });
+        paint_bar(
+            &mut right_canvas,
+            0,
+            &BarSpec {
+                text: &right_text,
+                filled: right_filled,
+                fill: time_color,
+                fill_from_right: false,
+                marker: None,
+            },
+            palette,
+        );
+    }
+}
+
+/// Ported from `columns::rate_limits::render_overage_bar`.
+fn paint_overage_bar(
+    canvas: &mut Canvas,
+    y: usize,
+    amount: Option<&OverageValues>,
+    time_remaining_secs: u64,
+    total_width: usize,
+    palette: &ColorConfig,
+) {
+    let label = match amount {
+        Some(ov) if ov.kind == "balance" => format!(" OVER: ${:.2}{} ", ov.value, ov.currency),
+        Some(ov) if ov.kind == "spent" => {
+            format!(" OVER: ${:.2}{} spent ", ov.value, ov.currency)
+        }
+        _ => " OVER ".to_string(),
+    };
+    let label_len = label.chars().count();
+
+    let label_style = CellStyle {
+        fg: Some(palette.red),
+        bold: true,
+        ..Default::default()
+    };
+    canvas.put_str(0, y, &label, label_style);
+
+    let right_width = total_width.saturating_sub(label_len);
+    if right_width == 0 {
+        return;
+    }
+
+    let time_str = format_time_remaining(time_remaining_secs);
+    let window_secs = 5 * 3600u64;
+    let elapsed_secs = window_secs.saturating_sub(time_remaining_secs);
+    let elapsed_pct = (elapsed_secs as f64 / window_secs as f64).clamp(0.0, 1.0);
+    let right_filled = (elapsed_pct * right_width as f64).round() as usize;
+    let right_text = format!("{:^width$}", time_str, width = right_width);
+
+    let mut right_canvas = canvas.sub(Rect {
+        x: label_len,
+        y,
+        w: right_width,
+        h: 1,
+    });
+    paint_bar(
+        &mut right_canvas,
+        0,
+        &BarSpec {
+            text: &right_text,
+            filled: right_filled,
+            fill: palette.green,
+            fill_from_right: false,
+            marker: None,
+        },
+        palette,
+    );
+}

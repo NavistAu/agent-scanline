@@ -1,15 +1,26 @@
 //! The `Widget` trait: the contract between a widget implementation and the
 //! layout/paint engine. [`Widget::measure`] sizes a widget during taffy's
 //! solve (`layout::solve`, Task 7); [`Widget::paint`] draws it into its
-//! solved rect (a later task). Concrete widgets are built in Task 11 — this
-//! module only defines the trait, the small value types it trades in, and
-//! the map that looks a widget instance up by node index.
+//! solved rect. This module defines the trait, the small value types it
+//! trades in, the map that looks a widget instance up by node index, and
+//! [`native`], the registry that builds the seven built-in widgets from a
+//! `src` string and a [`ScanlineValues`] snapshot.
 
 use std::collections::HashMap;
 
 use crate::config::ColorConfig;
 use crate::grid::Canvas;
 use crate::style::cascade::PaintProps;
+use crate::values::ScanlineValues;
+
+pub mod api_status;
+pub mod bar;
+pub mod context;
+pub mod git;
+pub mod messages;
+pub mod rate;
+pub mod vim_mode;
+pub mod workspace;
 
 /// Space available to a widget being measured along one axis. `None` means
 /// max-content: size to the widget's natural content, unconstrained.
@@ -50,6 +61,44 @@ pub trait Widget {
 
 /// Widget instances for the nodes that have one, by node index. Text nodes
 /// are measured/painted by the engine itself; `Widget` nodes get an
-/// instance from the registry (Task 11) — a node with no entry here (an
+/// instance from the registry ([`native`]) — a node with no entry here (an
 /// unrecognized `src`) measures as zero-size.
 pub type WidgetMap = HashMap<usize, Box<dyn Widget>>;
+
+/// Builds the native widget instance for a `<widget src="...">` node, or
+/// `None` for an unrecognized `src`. Each widget holds a clone of the slice
+/// of `values` it needs.
+pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
+    match src {
+        "scanline.context" => Some(Box::new(context::ContextWidget {
+            context: values.context.clone(),
+            model: values.model.clone(),
+            session: values.session.clone(),
+            now: values.now,
+        })),
+        "scanline.rate" => Some(Box::new(rate::RateWidget {
+            rate: values.rate.clone(),
+            now: values.now,
+        })),
+        "scanline.git" => Some(Box::new(git::GitWidget {
+            git: values.git.clone(),
+        })),
+        "scanline.workspace" => Some(Box::new(workspace::WorkspaceWidget {
+            workspace: values.workspace.clone(),
+            now: values.now,
+        })),
+        "scanline.api_status" => Some(Box::new(api_status::ApiStatusWidget {
+            components: values.api_status.components.clone(),
+            incidents: values.api_status.incidents.clone(),
+            now: values.now,
+        })),
+        "scanline.vim_mode" => Some(Box::new(vim_mode::VimModeWidget {
+            mode: values.vim_mode.clone(),
+            overage: values.rate.overage,
+        })),
+        "scanline.messages" => Some(Box::new(messages::MessagesWidget {
+            messages: values.messages.clone(),
+        })),
+        _ => None,
+    }
+}
