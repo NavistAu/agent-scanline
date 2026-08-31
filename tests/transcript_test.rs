@@ -7,7 +7,7 @@ fn lines(raw: &[&str]) -> Vec<String> {
 #[test]
 fn extract_active_tool() {
     let input = lines(&[r#"{"type":"tool_use","id":"t1","name":"Bash","status":"started"}"#]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert_eq!(info.active_tool.as_deref(), Some("Bash"));
 }
 
@@ -17,7 +17,7 @@ fn tool_completed_clears_active() {
         r#"{"type":"tool_use","id":"t1","name":"Bash","status":"started"}"#,
         r#"{"type":"tool_result","id":"t1"}"#,
     ]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert!(
         info.active_tool.is_none(),
         "active_tool should be None after tool_result"
@@ -30,7 +30,7 @@ fn count_running_agents() {
         r#"{"type":"agent_launch","agent_id":"a1"}"#,
         r#"{"type":"agent_launch","agent_id":"a2"}"#,
     ]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert_eq!(info.running_agents, 2);
 }
 
@@ -41,14 +41,14 @@ fn agent_complete_decrements_count() {
         r#"{"type":"agent_launch","agent_id":"a2"}"#,
         r#"{"type":"agent_complete","agent_id":"a1"}"#,
     ]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert_eq!(info.running_agents, 1);
 }
 
 #[test]
 fn extract_session_name() {
     let input = lines(&[r#"{"type":"custom-title","title":"My Session"}"#]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert_eq!(info.session_name.as_deref(), Some("My Session"));
 }
 
@@ -59,7 +59,7 @@ fn handles_malformed_lines() {
         r#"{"broken":"#,
         r#"{"type":"custom-title","title":"Valid Session"}"#,
     ]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert_eq!(
         info.session_name.as_deref(),
         Some("Valid Session"),
@@ -74,7 +74,7 @@ fn extract_last_touched_file_from_edit() {
     let input = lines(&[
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/repo/src/a.rs","old_string":"x","new_string":"y"}}]}}"#,
     ]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert_eq!(info.touched_files, vec!["/repo/src/a.rs"]);
 }
 
@@ -84,7 +84,7 @@ fn touched_files_in_order() {
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/repo/one.rs"}}]}}"#,
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/repo/two.rs"}}]}}"#,
     ]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert_eq!(info.touched_files, vec!["/repo/one.rs", "/repo/two.rs"]);
 }
 
@@ -93,7 +93,7 @@ fn last_touched_ignores_read_and_bash() {
     let input = lines(&[
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/elsewhere/x.rs"}},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#,
     ]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert!(info.touched_files.is_empty());
 }
 
@@ -102,7 +102,7 @@ fn last_touched_notebook_path() {
     let input = lines(&[
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"NotebookEdit","input":{"notebook_path":"/repo/nb.ipynb"}}]}}"#,
     ]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert_eq!(info.touched_files, vec!["/repo/nb.ipynb"]);
 }
 
@@ -111,7 +111,7 @@ fn touched_files_within_one_message() {
     let input = lines(&[
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/repo/first.rs"}},{"type":"tool_use","name":"Edit","input":{"file_path":"/repo/second.rs"}}]}}"#,
     ]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert_eq!(
         info.touched_files,
         vec!["/repo/first.rs", "/repo/second.rs"]
@@ -123,7 +123,7 @@ fn touched_files_dedupe_consecutive() {
     let input = lines(&[
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/repo/a.rs"}},{"type":"tool_use","name":"Edit","input":{"file_path":"/repo/a.rs"}}]}}"#,
     ]);
-    let info = parse_transcript_lines(&input);
+    let info = parse_transcript_lines(&input, None);
     assert_eq!(info.touched_files, vec!["/repo/a.rs"]);
 }
 
@@ -184,4 +184,67 @@ fn scan_agents_ignores_non_jsonl() {
     std::fs::write(dir.join("agent-1.meta.json"), "{}").unwrap();
     let mut offsets = HashMap::new();
     assert!(scan_agent_touches(&dir, &mut offsets).is_empty());
+}
+
+// --- agent-color (/color) tests ---
+
+use claude_scanline::transcript::read_transcript;
+
+#[test]
+fn agent_color_record_parsed_last_wins() {
+    let input = lines(&[
+        r#"{"type":"agent-color","agentColor":"purple","sessionId":"sess-1"}"#,
+        r#"{"type":"agent-color","agentColor":"blue","sessionId":"sess-1"}"#,
+    ]);
+    let info = parse_transcript_lines(&input, Some("sess-1"));
+    assert_eq!(info.agent_color.as_deref(), Some("blue"));
+}
+
+#[test]
+fn agent_color_other_session_ignored() {
+    let input =
+        lines(&[r#"{"type":"agent-color","agentColor":"purple","sessionId":"sess-other"}"#]);
+    let info = parse_transcript_lines(&input, Some("sess-1"));
+    assert!(info.agent_color.is_none());
+}
+
+#[test]
+fn agent_color_without_session_id_ignored() {
+    let input = lines(&[r#"{"type":"agent-color","agentColor":"purple"}"#]);
+    let info = parse_transcript_lines(&input, Some("sess-1"));
+    assert!(info.agent_color.is_none());
+}
+
+#[test]
+fn agent_color_ignored_when_no_session_given() {
+    let input = lines(&[r#"{"type":"agent-color","agentColor":"purple","sessionId":"sess-1"}"#]);
+    let info = parse_transcript_lines(&input, None);
+    assert!(info.agent_color.is_none());
+}
+
+#[test]
+fn agent_color_absent_is_none() {
+    let input = lines(&[r#"{"type":"custom-title","title":"Valid Session"}"#]);
+    let info = parse_transcript_lines(&input, Some("sess-1"));
+    assert!(info.agent_color.is_none());
+}
+
+#[test]
+fn read_transcript_passes_session_id_through() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("transcript.jsonl");
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n",
+            r#"{"type":"agent-color","agentColor":"orange","sessionId":"sess-1"}"#
+        ),
+    )
+    .unwrap();
+
+    let (info, _offset) = read_transcript(&path, 0, Some("sess-1"));
+    assert_eq!(info.agent_color.as_deref(), Some("orange"));
+
+    let (info_none, _offset) = read_transcript(&path, 0, None);
+    assert!(info_none.agent_color.is_none());
 }

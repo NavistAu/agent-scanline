@@ -76,7 +76,8 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
             .and_then(|e| e.data.as_u64())
             .unwrap_or(0);
 
-        let (info, new_off) = transcript::read_transcript(path, start_offset);
+        let (info, new_off) =
+            transcript::read_transcript(path, start_offset, Some(data.session_id.as_str()));
 
         // Save new offset back to cache
         if let Some(cache_p) = cache_path(&offset_cache_key) {
@@ -93,6 +94,51 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
         (transcript::TranscriptInfo::default(), 0)
     };
     let _ = new_offset; // used indirectly via cache write above
+
+    // ── Session color (/color) ────────────────────────────────────────────────
+    // Persisted separately from transcript-pos: a colour seen in an earlier
+    // delta must be remembered across renders. Seeding here (a full rescan
+    // when no colour entry exists at all) is independent of activity seeding
+    // below — it must never reset agent-pos or replay old subagent touches.
+    let color_cache_key = format!("session-color-{}.json", data.session_id);
+    let color_entry = cache_path(&color_cache_key).and_then(|p| cache::read_cache(&p));
+    let seed_color = color_entry.is_none();
+    let mut color_name: Option<String> = color_entry
+        .as_ref()
+        .and_then(|e| e.data.as_str())
+        .map(str::to_string);
+
+    if seed_color {
+        if let Some(path_str) = data.transcript_path.as_deref() {
+            let (seed_info, _) =
+                transcript::read_transcript(Path::new(path_str), 0, Some(data.session_id.as_str()));
+            color_name = seed_info.agent_color;
+        }
+        if let Some(cache_p) = cache_path(&color_cache_key) {
+            let entry = cache::CacheEntry {
+                fetched_at: cache::now_secs(),
+                ttl_secs: 86400,
+                data: match &color_name {
+                    Some(name) => serde_json::Value::String(name.clone()),
+                    None => serde_json::Value::Null,
+                },
+            };
+            let _ = cache::write_cache_atomic(&cache_p, &entry);
+        }
+    }
+
+    if let Some(delta_color) = transcript_info.agent_color.clone() {
+        color_name = Some(delta_color.clone());
+        if let Some(cache_p) = cache_path(&color_cache_key) {
+            let entry = cache::CacheEntry {
+                fetched_at: cache::now_secs(),
+                ttl_secs: 86400,
+                data: serde_json::Value::String(delta_color),
+            };
+            let _ = cache::write_cache_atomic(&cache_p, &entry);
+        }
+    }
+    let _ = color_name; // wired into ScanlineValues by plan 3 task 3
 
     // ── Git info / activity locus ─────────────────────────────────────────────
     let cwd = data
@@ -131,7 +177,11 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
     let mut candidates: Vec<String> = if seeding {
         data.transcript_path
             .as_deref()
-            .map(|p| transcript::read_transcript(Path::new(p), 0).0.touched_files)
+            .map(|p| {
+                transcript::read_transcript(Path::new(p), 0, None)
+                    .0
+                    .touched_files
+            })
             .unwrap_or_default()
     } else {
         transcript_info.touched_files.clone()
