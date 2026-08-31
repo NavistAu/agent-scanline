@@ -1,9 +1,11 @@
 //! Control-character sanitisation and SGR-to-[`Cell`] fragment parsing.
 //!
 //! [`sanitize_text`] is the text-grade rule: it strips every
-//! `char::is_control()` character and nothing else, matching
-//! `Canvas::put_str`'s own skip so a widget's measured length and painted
-//! length always agree (spec §5). [`parse_fragment`] is the typed sibling
+//! `char::is_control()` character and nothing else — the same control-char
+//! skip `Canvas::put_str` applies before it measures width, so measured
+//! display width and painted width always agree (spec §5). `put_str` also
+//! skips zero-width characters, which `sanitize_text` does not filter; the
+//! width reading is the true one. [`parse_fragment`] is the typed sibling
 //! that actually understands ANSI escape sequences — SGR (`m`) changes
 //! style state, every other sequence is discarded whole — so `grid`'s
 //! `to_ansi_rows` output can be parsed back and checked cell-for-cell.
@@ -70,9 +72,13 @@ fn color_256(n: u8) -> Rgb {
 
 /// Parses one fragment of text carrying ANSI escape sequences into styled
 /// [`Cell`]s. Only CSI SGR (`ESC [ ... m`) sequences affect style; every
-/// other recognized escape class (CSI non-`m`, OSC, DCS/SOS/PM/APC, two-byte)
-/// is discarded whole. A truncated sequence at end of input is discarded
-/// silently. Never produces a `'\0'` cell.
+/// other recognized escape class (CSI non-`m`, OSC, DCS/SOS/PM/APC, nF, and
+/// plain two-byte escapes) is discarded whole. A truncated sequence at end
+/// of input is discarded silently — for an unterminated OSC or
+/// DCS/SOS/PM/APC sequence (no BEL/ST before the fragment ends), that
+/// silently swallows the rest of the input, not just a trailing fragment,
+/// since there is no terminator left to resume scanning from. Never
+/// produces a `'\0'` cell.
 pub fn parse_fragment(s: &str) -> Vec<Cell> {
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0usize;
@@ -179,8 +185,25 @@ fn classify_escape(chars: &[char], start: usize) -> Option<EscapeSeq> {
                 j += 1;
             }
         }
+        c if ('\u{20}'..='\u{2f}').contains(&c) => {
+            // nF sequence: ESC, one or more intermediate bytes (0x20-0x2F),
+            // then a final byte (0x30-0x7E) — e.g. `tput sgr0`'s `ESC ( B`.
+            let mut j = start + 2;
+            loop {
+                let c = *chars.get(j)?;
+                if ('\u{20}'..='\u{2f}').contains(&c) {
+                    j += 1;
+                    continue;
+                }
+                if ('\u{30}'..='\u{7e}').contains(&c) {
+                    return Some(EscapeSeq::Other { end: j + 1 });
+                }
+                return None;
+            }
+        }
         _ => {
-            // Two-byte escape: ESC + one char.
+            // Two-byte escape: ESC + one char (whose second byte is not an
+            // intermediate byte, so it can't be the start of an nF sequence).
             Some(EscapeSeq::Other { end: start + 2 })
         }
     }

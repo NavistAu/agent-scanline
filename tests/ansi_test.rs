@@ -67,6 +67,74 @@ fn fragment_discards_cursor_move_and_osc() {
     }
 }
 
+// ─── Test: nF escape sequences (e.g. `tput sgr0`'s ESC ( B) are discarded ──
+
+#[test]
+fn fragment_nf_sequence_is_discarded() {
+    let cells = parse_fragment("\x1b[1mA\x1b[m\x1b(BZ");
+    assert_eq!(cells.len(), 2);
+    assert_eq!(cells[0].ch, 'A');
+    assert!(cells[0].style.bold);
+    assert_eq!(cells[1].ch, 'Z');
+    assert_eq!(cells[1].style, CellStyle::default());
+
+    // Multi-intermediate nF sequence.
+    let cells = parse_fragment("A\x1b%(0B");
+    assert_eq!(cells.len(), 2);
+    assert_eq!(cells[0].ch, 'A');
+    assert_eq!(cells[1].ch, 'B');
+
+    // Truncated nF sequence at EOF is dropped silently.
+    let cells = parse_fragment("A\x1b(");
+    assert_eq!(cells.len(), 1);
+    assert_eq!(cells[0].ch, 'A');
+}
+
+// ─── Test: named 8/16-colour SGR params and their clears ───────────────────
+
+#[test]
+fn fragment_named_and_bright_colors() {
+    let cells = parse_fragment("\x1b[31mA");
+    assert_eq!(cells[0].style.fg, Some(Rgb(0xcd, 0x00, 0x00)));
+
+    let cells = parse_fragment("\x1b[90mA");
+    assert_eq!(cells[0].style.fg, Some(Rgb(0x7f, 0x7f, 0x7f)));
+
+    let cells = parse_fragment("\x1b[41mA");
+    assert_eq!(cells[0].style.bg, Some(Rgb(0xcd, 0x00, 0x00)));
+
+    let cells = parse_fragment("\x1b[105mA");
+    assert_eq!(cells[0].style.bg, Some(Rgb(0xff, 0x00, 0xff)));
+
+    let cells = parse_fragment("\x1b[31;41mA\x1b[39;49mB");
+    assert_eq!(cells[0].style.fg, Some(Rgb(0xcd, 0x00, 0x00)));
+    assert_eq!(cells[0].style.bg, Some(Rgb(0xcd, 0x00, 0x00)));
+    assert_eq!(cells[1].style.fg, None);
+    assert_eq!(cells[1].style.bg, None);
+}
+
+// ─── Test: malformed/incomplete 38/48 sequences fail safe ──────────────────
+
+#[test]
+fn fragment_malformed_sgr_is_ignored() {
+    for seq in ["\x1b[38mA", "\x1b[38;5mA", "\x1b[38;2;10mA"] {
+        let cells = parse_fragment(seq);
+        assert_eq!(cells.len(), 1, "{seq:?}");
+        assert_eq!(cells[0].ch, 'A');
+        assert_eq!(cells[0].style, CellStyle::default(), "{seq:?}");
+    }
+
+    let cells = parse_fragment("\x1b[38;5;300mA");
+    assert_eq!(cells.len(), 1);
+    assert_eq!(cells[0].ch, 'A');
+    assert_eq!(cells[0].style, CellStyle::default());
+
+    let cells = parse_fragment("\x1b[38;5;300;1mA");
+    assert_eq!(cells.len(), 1);
+    assert!(cells[0].style.bold);
+    assert_eq!(cells[0].style.fg, None);
+}
+
 // ─── Test: a truncated/malformed sequence at end of input is dropped ───────
 
 #[test]
