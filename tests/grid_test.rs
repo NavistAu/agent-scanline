@@ -425,3 +425,70 @@ fn ansi_row_visible_width_equals_grid_width() {
     let rows = grid.to_ansi_rows();
     assert_eq!(color::visible_width(&rows[0]), 6);
 }
+
+// ─── Test: a clip wider than the grid reports its nominal size, drops
+//     off-grid writes, and stays fast to fill ─────────────────────────────
+
+#[test]
+fn clip_wider_than_grid_reports_nominal_width_and_drops_offgrid_writes() {
+    let mut grid = CellGrid::new(5, 1);
+    // A clip whose nominal width dwarfs the grid — the shape `Canvas::new`
+    // produces for a `flex-shrink: 0` node whose solved rect overflows a
+    // too-narrow terminal (Task 14's golden-test fix to `Canvas::new`, and
+    // the fast-path fix to `Canvas::fill`). `usize::MAX / 2` doubles as a
+    // pin on that fast path: if `fill` ever regressed to iterating the
+    // nominal width again, this test would hang instead of quietly passing.
+    let huge = usize::MAX / 2;
+    let clip = Rect {
+        x: 2,
+        y: 0,
+        w: huge,
+        h: 1,
+    };
+
+    {
+        let mut canvas = Canvas::new(&mut grid, clip);
+
+        // width()/height() report the node's true nominal size, not
+        // clamped to the grid — a widget measures its own layout against
+        // this, even when most of the rect is off-grid.
+        assert_eq!(canvas.width(), huge);
+        assert_eq!(canvas.height(), 1);
+
+        // An in-grid write lands: clip-relative x=0 is abs_x = clip.x + 0
+        // = 2, inside the 5-wide grid.
+        canvas.put(0, 0, 'A', CellStyle::default());
+
+        // An out-of-grid write (abs_x = clip.x + 100 = 102, past the
+        // grid's 5 columns) is silently dropped — no panic, no
+        // out-of-bounds access.
+        canvas.put(100, 0, 'B', CellStyle::default());
+    }
+    assert_eq!(grid.get(2, 0).unwrap().ch, 'A', "the in-grid write landed");
+    for x in 0..5 {
+        assert_ne!(
+            grid.get(x, 0).unwrap().ch,
+            'B',
+            "the off-grid write never landed"
+        );
+    }
+
+    // fill() over the oversized clip completes immediately (bounded to the
+    // visible portion, not `huge` no-op iterations) and only touches what's
+    // actually on the grid: columns 0-1 are left of the clip and untouched,
+    // columns 2-4 are inside it and filled.
+    {
+        let mut canvas = Canvas::new(&mut grid, clip);
+        canvas.fill('x', CellStyle::default());
+    }
+    for x in 0..2 {
+        assert_eq!(
+            grid.get(x, 0).unwrap().ch,
+            ' ',
+            "cell {x} is left of the clip and should be untouched"
+        );
+    }
+    for x in 2..5 {
+        assert_eq!(grid.get(x, 0).unwrap().ch, 'x', "cell {x} should be filled");
+    }
+}

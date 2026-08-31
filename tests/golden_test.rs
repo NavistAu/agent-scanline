@@ -34,7 +34,8 @@ fn fixture_values() -> ScanlineValues {
         roundtrip_value, raw_value,
         "fixture_values.json doesn't round-trip through ScanlineValues — check for misspelled \
          or stale keys (the value structs have no deny_unknown_fields, so a typo silently drops \
-         a field to its Default instead of erroring)"
+         a field to its Default instead of erroring), or a field was added to ScanlineValues \
+         without updating the fixture"
     );
 
     parsed
@@ -74,7 +75,12 @@ fn render_rows(values: &ScanlineValues, width: usize) -> Vec<String> {
 /// Reads a captured `.ans` file into its row strings (one per line, no
 /// trailing newline on each).
 fn read_ans_rows(path: &Path) -> Vec<String> {
-    let raw = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+    let raw = std::fs::read_to_string(path).unwrap_or_else(|e| {
+        panic!(
+            "read {path:?}: {e} — regenerate the eight legacy captures with \
+             tests/golden/legacy/capture.sh (see tests/golden/legacy/README.md)"
+        )
+    });
     raw.lines().map(str::to_string).collect()
 }
 
@@ -85,12 +91,15 @@ fn cell_key(c: &Cell) -> (char, Option<Rgb>, Option<Rgb>, bool) {
     (c.ch, c.style.fg, c.style.bg, c.style.bold)
 }
 
-/// Widths where the legacy renderer dropped a trailing column without
-/// padding the gap it left behind — the new engine's grid is always exactly
-/// `width` cells, so its row is longer here. Documented (with the reasoning)
-/// in `tests/golden/legacy/README.md`; only a common *prefix* comparison
-/// applies at these widths, and only because the extra new-side cells are
-/// blank filler, never a missing legacy glyph.
+/// The plan's documented contingency for a width where the legacy renderer
+/// dropped a trailing column without padding the gap it left behind — the
+/// new engine's grid is always exactly `width` cells, so its row would be
+/// longer there. Currently empty: no width needed it (see the "Legacy
+/// equality result" section of `tests/golden/legacy/README.md`). If a
+/// future width ever does, add it here — the prefix branch below still
+/// requires every legacy glyph to be present at the same column, and
+/// additionally requires the new row's extra tail to be blank filler, never
+/// a missing legacy glyph in disguise.
 const PREFIX_ONLY_WIDTHS: &[usize] = &[];
 
 #[test]
@@ -125,6 +134,17 @@ fn legacy_cell_equality_across_eight_widths() {
                     new_row.len(),
                     legacy_row.len()
                 );
+                // The plan's prefix contingency only excuses a legacy row
+                // that's shorter because it never padded a dropped column's
+                // gap — the new engine's extra tail must be blank filler,
+                // not a legacy glyph that quietly went missing.
+                for (col, cell) in new_row.iter().enumerate().skip(legacy_row.len()) {
+                    assert_eq!(
+                        cell.ch, ' ',
+                        "width {width} row {row_idx} col {col}: expected blank filler past the \
+                         legacy row's length, found {cell:?}"
+                    );
+                }
             } else {
                 assert_eq!(
                     new_row.len(),
@@ -150,10 +170,34 @@ fn legacy_cell_equality_across_eight_widths() {
     }
 }
 
+/// True for any value that opts in to `UPDATE_GOLDEN=1`-style regeneration —
+/// set-but-empty or explicit `"0"` (e.g. a shell habit of `UPDATE_GOLDEN=0`
+/// to mean "off", or a CI env block that always sets the var) must not
+/// silently start overwriting the snapshots.
+fn update_golden_requested() -> bool {
+    match std::env::var("UPDATE_GOLDEN") {
+        Ok(v) => !v.is_empty() && v != "0",
+        Err(_) => false,
+    }
+}
+
+/// The 0-based index of the first line at which `a` and `b` differ, if any —
+/// used to point a snapshot-mismatch failure at the actual differing row
+/// instead of dumping both whole files.
+fn first_differing_line(a: &str, b: &str) -> Option<usize> {
+    a.lines()
+        .zip(b.lines())
+        .position(|(x, y)| x != y)
+        .or_else(|| {
+            let (la, lb) = (a.lines().count(), b.lines().count());
+            (la != lb).then_some(la.min(lb))
+        })
+}
+
 #[test]
 fn self_snapshot_across_eight_widths() {
     let values = fixture_values();
-    let update = std::env::var("UPDATE_GOLDEN").is_ok();
+    let update = update_golden_requested();
 
     for width in WIDTHS {
         let root_width = statusline_width(width);
@@ -169,16 +213,20 @@ fn self_snapshot_across_eight_widths() {
 
         let expected = std::fs::read_to_string(&path).unwrap_or_else(|e| {
             panic!(
-                "read {path:?}: {e} — run `UPDATE_GOLDEN=1 cargo test --test golden_test` to \
-                 generate it"
+                "read {path:?}: {e} — run `UPDATE_GOLDEN=1 cargo test --test golden_test \
+                 self_snapshot_across_eight_widths` to generate it, then review with `git diff \
+                 tests/golden/new/` before committing"
             )
         });
-        assert_eq!(
-            joined, expected,
-            "width {width}: rendered output no longer matches tests/golden/new/w{width}.ans \
-             (run `UPDATE_GOLDEN=1 cargo test --test golden_test` to accept, after checking \
-             the diff is intentional)"
-        );
+        if joined != expected {
+            let row = first_differing_line(&joined, &expected);
+            panic!(
+                "width {width}: rendered output no longer matches tests/golden/new/w{width}.ans \
+                 (first differing row: {row:?}) — run `UPDATE_GOLDEN=1 cargo test --test \
+                 golden_test self_snapshot_across_eight_widths` to accept, then review the \
+                 change with `git diff tests/golden/new/` before committing"
+            );
+        }
     }
 }
 

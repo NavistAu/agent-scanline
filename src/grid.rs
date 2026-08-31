@@ -3,13 +3,16 @@
 //! Widgets and the painter write into a [`CellGrid`] exclusively through a
 //! [`Canvas`], which clips every write to a [`Rect`]. A widget has no way to
 //! address a cell outside its clip because the `Canvas` API offers none —
-//! this is the structural rect guarantee (spec §5). The one exception: a
-//! write at a clip edge may blank the orphaned half of a wide character
-//! sitting in the immediately adjacent cell (see `clear_wide_at`) — that
-//! cleanup only ever writes a space over a dangling half, never content, so
-//! it cannot be used to place a character outside the clip. The grid is
-//! flattened to ANSI-styled row strings by [`CellGrid::to_ansi_rows`],
-//! coalescing runs of identical style into a single SGR sequence.
+//! this is the structural rect guarantee (spec §5). That clip is the node's
+//! own nominal rect and may itself extend past the grid's physical bounds
+//! (see [`Canvas::new`]); every write still lands only where the clip and
+//! the grid both agree, never beyond. The one exception: a write at a clip
+//! edge may blank the orphaned half of a wide character sitting in the
+//! immediately adjacent cell (see `clear_wide_at`) — that cleanup only ever
+//! writes a space over a dangling half, never content, so it cannot be used
+//! to place a character outside the clip. The grid is flattened to
+//! ANSI-styled row strings by [`CellGrid::to_ansi_rows`], coalescing runs of
+//! identical style into a single SGR sequence.
 
 use crate::color::Rgb;
 use unicode_width::UnicodeWidthChar;
@@ -255,7 +258,8 @@ fn merge_style(existing: CellStyle, incoming: CellStyle) -> CellStyle {
 
 /// The only write path into a [`CellGrid`]. Every write is clip-relative and
 /// silently dropped outside the clip — a widget cannot address a cell it
-/// doesn't own.
+/// doesn't own. The clip itself may extend past the grid's physical bounds
+/// (see [`Canvas::new`]); writes past the grid are silently dropped too.
 pub struct Canvas<'a> {
     grid: &'a mut CellGrid,
     clip: Rect,
@@ -292,11 +296,32 @@ impl<'a> Canvas<'a> {
         self.clip.h
     }
 
-    /// Count of in-clip write operations performed through this canvas so
-    /// far (for the debug line) — not a count of cells. A wide character
-    /// counts once: `put_str("中中中")` consumes 6 cells but counts 3.
-    /// Writes made through a sub-canvas are counted on that sub-canvas, not
-    /// here.
+    /// `width()` bounded to what can actually land on the grid — `0` once
+    /// `clip.x` is at or past the grid's right edge. Iteration helper only:
+    /// nothing a widget calls, since a widget's own layout math wants the
+    /// nominal [`Canvas::width`]. Used to keep loop counts proportional to
+    /// visible work in [`Canvas::fill`] and `paint::paint_border`'s
+    /// horizontal runs, where a large nominal width with a tiny visible
+    /// sliver (a `flex-shrink: 0` node overflowing a narrow terminal) would
+    /// otherwise iterate every no-op cell up to the full nominal size.
+    pub(crate) fn visible_width(&self) -> usize {
+        self.clip
+            .w
+            .min(self.grid.width().saturating_sub(self.clip.x))
+    }
+
+    /// The height counterpart of [`Canvas::visible_width`].
+    pub(crate) fn visible_height(&self) -> usize {
+        self.clip
+            .h
+            .min(self.grid.height().saturating_sub(self.clip.y))
+    }
+
+    /// Count of in-clip write operations that landed on the grid, performed
+    /// through this canvas so far (for the debug line) — not a count of
+    /// cells. A wide character counts once: `put_str("中中中")` consumes 6
+    /// cells but counts 3. Writes made through a sub-canvas are counted on
+    /// that sub-canvas, not here.
     pub fn cells_written(&self) -> usize {
         self.written
     }
@@ -332,10 +357,19 @@ impl<'a> Canvas<'a> {
     /// Fills the whole clip with `ch`/`style`. Unlike `put`, `bg` is always
     /// replaced (even by `None`) — there is no existing content to merge
     /// with, this call defines it.
+    ///
+    /// Iterates [`Canvas::visible_width`]/[`Canvas::visible_height`], not
+    /// the nominal `width()`/`height()` — `place` would no-op every cell
+    /// past the grid anyway, so bounding the loop changes nothing about
+    /// which cells get written, only how many no-op iterations it takes to
+    /// find that out (measurably slow otherwise for a large nominal clip
+    /// with a tiny visible sliver).
     pub fn fill(&mut self, ch: char, style: CellStyle) {
-        for y in 0..self.clip.h {
+        let max_x = self.visible_width();
+        let max_y = self.visible_height();
+        for y in 0..max_y {
             let mut x = 0usize;
-            while x < self.clip.w {
+            while x < max_x {
                 let used = self.place(x, y, ch, style, false);
                 x += used.max(1);
             }

@@ -141,6 +141,45 @@ paint.
   `XDG_CACHE_HOME` must be an absolute path — the binary resolves it as
   given — so `capture.sh` always builds these under `mktemp -d`.
 
+## fixture_values.json
+
+`../fixture_values.json` (one directory up, at `tests/golden/`, not under
+`legacy/` — it's the new engine's input, not a legacy capture) is a
+`ScanlineValues` (Task 10's `Deserialize`d value structs) that encodes
+exactly what `collect::collect` produces from this directory's `stdin.json`
++ fixture repo, under the same isolated environment `capture.sh` builds. It
+is what `tests/golden_test.rs` feeds to `render::render` at each of the
+eight widths — the legacy-equality test never runs `collect::collect`
+itself, only the render pipeline downstream of it.
+
+To re-derive it: build the same fixture git repo, XDG dirs, and
+`BEACHCOMBER_SOCKET` this directory's `capture.sh` builds (steps above), run
+`collect::collect(&data, &config)` on the substituted `stdin.json` under
+that environment, and write the result with
+`serde_json::to_string_pretty(&values)`. Two fields need a manual pin
+afterward, for host/run independence rather than because `collect` is wrong:
+- `now` — clock-derived and otherwise different every run. Safe to pin to
+  any fixed value here specifically because this fixture has no
+  `active_tool` (workspace spinner is inert), no model quota (context
+  widget's countdown is inert), and no incidents (api_status's hourly
+  buckets are inert) — every other fixture would need to check this before
+  relying on it.
+- `workspace.project_root` — the fixture repo's `mktemp -d` path. No widget
+  reads it (only `path`, the already-shortened display form, is), so it's
+  pinned to a stable placeholder rather than baked in from one particular
+  run.
+
+**Scope note:** `fixture_values.json` is a `ScanlineValues` snapshot, not a
+stdin blob — the golden gate exercises `render::render` (markup → cascade →
+solve → paint) against fixed values, and deliberately bypasses
+`collect::collect` entirely. A bug or behavior change in `collect` itself
+(git parsing, transcript scanning, cache reads, path shortening, ...) is out
+of this gate's scope and won't be caught here regardless of what this
+fixture encodes — `tests/collect_test.rs` owns that surface. This fixture
+only needs to be re-derived when `ScanlineValues`'s shape changes (see the
+round-trip guard in `golden_test.rs::fixture_values`) or when the legacy
+capture's own `stdin.json`/fixture-repo setup changes.
+
 ## Capturing
 
 ```

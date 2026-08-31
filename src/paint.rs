@@ -140,13 +140,18 @@ fn paint_border(grid: &mut CellGrid, rect: Rect, border: &Edges<u8>, paint: &Pai
         BorderStyle::Accent => ('▄', '▀', '▐', '▌'),
     };
 
+    // Bounded to `visible_width()`, not the nominal `w` — a border-box
+    // whose rect overflows a too-narrow grid (see `Canvas::new`) would
+    // otherwise walk every no-op column up to the full nominal width, same
+    // rationale as `Canvas::fill`.
+    let visible_w = canvas.visible_width();
     if has_top {
-        for x in 0..w {
+        for x in 0..visible_w {
             canvas.put(x, 0, top_ch, style);
         }
     }
     if has_bottom {
-        for x in 0..w {
+        for x in 0..visible_w {
             canvas.put(x, h - 1, bottom_ch, style);
         }
     }
@@ -163,8 +168,16 @@ fn paint_border(grid: &mut CellGrid, rect: Rect, border: &Edges<u8>, paint: &Pai
 
     // Corners: only where two adjacent sides are both present. Solid gets a
     // dedicated corner glyph; Accent's corner "takes the vertical side's
-    // glyph" (left_ch/right_ch). Written last, so on a 1-row box with both
-    // top and bottom borders the bottom corner wins by this source order.
+    // glyph" (left_ch/right_ch). Written last (top corners then bottom),
+    // defensively — a degenerate rect (e.g. a border-box whose height
+    // collapses to a single grid-visible row, `w`/`h` still computed from
+    // the nominal, un-clamped clip) could in principle put a top and a
+    // bottom corner on the same cell, and this order picks bottom in that
+    // case. In practice, on this engine's own solve, no bordered box ever
+    // actually lands both at row 0 — see
+    // `box_taller_than_grid_paints_only_the_visible_row` in
+    // tests/paint_test.rs for why a "1-row" bordered box is really 2 rows
+    // with only the top one visible, not a same-row collision.
     let corner = |style_kind: BorderStyle, vertical: char, solid: char| match style_kind {
         BorderStyle::Solid => solid,
         BorderStyle::Accent => vertical,
