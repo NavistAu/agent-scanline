@@ -1,0 +1,194 @@
+// Task 14: the layout engine's acceptance gate — cell-for-cell equality
+// against the frozen legacy renderer's captured output (tests/golden/legacy/,
+// Task 0), plus a self-snapshot regression net going forward.
+
+use std::path::Path;
+
+use claude_scanline::ansi::parse_rows;
+use claude_scanline::color::{Rgb, visible_width};
+use claude_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
+use claude_scanline::grid::Cell;
+use claude_scanline::layout::statusline_width;
+use claude_scanline::render::{RenderInput, render};
+use claude_scanline::values::ScanlineValues;
+use claude_scanline::widgets::native;
+
+/// `$COLUMNS` values Task 0's `capture.sh` swept — the root width the engine
+/// sees is `statusline_width(N)` (`N - 4`).
+const WIDTHS: [usize; 8] = [60, 80, 100, 120, 135, 160, 200, 250];
+
+fn fixture_values() -> ScanlineValues {
+    let raw =
+        std::fs::read_to_string(fixture_path()).expect("read tests/golden/fixture_values.json");
+
+    // Serde round-trip guard (Task 10 carry-forward): the value structs lack
+    // `deny_unknown_fields`, so a misspelled key in the fixture would
+    // silently deserialize to a default instead of erroring. Re-serializing
+    // the parsed struct and diffing against the raw `serde_json::Value`
+    // catches that.
+    let parsed: ScanlineValues = serde_json::from_str(&raw).expect("parse fixture_values.json");
+    let raw_value: serde_json::Value = serde_json::from_str(&raw).expect("parse fixture as Value");
+    let roundtrip_value: serde_json::Value =
+        serde_json::to_value(&parsed).expect("serialize ScanlineValues");
+    assert_eq!(
+        roundtrip_value, raw_value,
+        "fixture_values.json doesn't round-trip through ScanlineValues — check for misspelled \
+         or stale keys (the value structs have no deny_unknown_fields, so a typo silently drops \
+         a field to its Default instead of erroring)"
+    );
+
+    parsed
+}
+
+fn fixture_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture_values.json")
+}
+
+fn legacy_path(width: usize) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/legacy/w{width}.ans"))
+}
+
+fn new_path(width: usize) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/new/w{width}.ans"))
+}
+
+fn default_defaults(session_color: Rgb) -> Vec<(String, String)> {
+    let mut defaults = AppConfig::default().custom_defaults();
+    defaults.extend(config::session_color_defaults(session_color));
+    defaults
+}
+
+fn render_rows(values: &ScanlineValues, width: usize) -> Vec<String> {
+    let defaults = default_defaults(values.session.color);
+    let registry = |src: &str| native(src, values);
+    let input = RenderInput {
+        layout_src: DEFAULT_LAYOUT,
+        style_src: DEFAULT_STYLE,
+        defaults: &defaults,
+        width,
+        registry: &registry,
+    };
+    render(&input).expect("default layout+style render").rows
+}
+
+/// Reads a captured `.ans` file into its row strings (one per line, no
+/// trailing newline on each).
+fn read_ans_rows(path: &Path) -> Vec<String> {
+    let raw = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+    raw.lines().map(str::to_string).collect()
+}
+
+/// The four attributes the plan's legacy-equality assertion compares —
+/// deliberately narrower than full `CellStyle` (dim/italic/underline aren't
+/// part of this contract).
+fn cell_key(c: &Cell) -> (char, Option<Rgb>, Option<Rgb>, bool) {
+    (c.ch, c.style.fg, c.style.bg, c.style.bold)
+}
+
+/// Widths where the legacy renderer dropped a trailing column without
+/// padding the gap it left behind — the new engine's grid is always exactly
+/// `width` cells, so its row is longer here. Documented (with the reasoning)
+/// in `tests/golden/legacy/README.md`; only a common *prefix* comparison
+/// applies at these widths, and only because the extra new-side cells are
+/// blank filler, never a missing legacy glyph.
+const PREFIX_ONLY_WIDTHS: &[usize] = &[];
+
+#[test]
+fn legacy_cell_equality_across_eight_widths() {
+    let values = fixture_values();
+
+    for width in WIDTHS {
+        let root_width = statusline_width(width);
+        let new_rows = render_rows(&values, root_width);
+        let legacy_rows = read_ans_rows(&legacy_path(width));
+
+        let new_cells = parse_rows(&new_rows);
+        let legacy_cells = parse_rows(&legacy_rows);
+
+        assert_eq!(
+            new_cells.len(),
+            legacy_cells.len(),
+            "width {width}: row count differs — new has {}, legacy has {}",
+            new_cells.len(),
+            legacy_cells.len()
+        );
+
+        let prefix_only = PREFIX_ONLY_WIDTHS.contains(&width);
+
+        for (row_idx, (new_row, legacy_row)) in new_cells.iter().zip(&legacy_cells).enumerate() {
+            if prefix_only {
+                assert!(
+                    new_row.len() >= legacy_row.len(),
+                    "width {width} row {row_idx}: new row ({}) is shorter than legacy row \
+                     ({}) — expected only a documented trailing-gap shortfall on the legacy \
+                     side",
+                    new_row.len(),
+                    legacy_row.len()
+                );
+            } else {
+                assert_eq!(
+                    new_row.len(),
+                    legacy_row.len(),
+                    "width {width} row {row_idx}: cell count differs — new has {}, legacy has \
+                     {} (visible_width new={}, legacy={})",
+                    new_row.len(),
+                    legacy_row.len(),
+                    visible_width(&new_rows[row_idx]),
+                    visible_width(&legacy_rows[row_idx]),
+                );
+            }
+
+            for (col, legacy_cell) in legacy_row.iter().enumerate() {
+                let new_cell = &new_row[col];
+                let (nk, lk) = (cell_key(new_cell), cell_key(legacy_cell));
+                assert_eq!(
+                    nk, lk,
+                    "width {width} row {row_idx} col {col}: cell mismatch\n  new:    {new_cell:?}\n  legacy: {legacy_cell:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn self_snapshot_across_eight_widths() {
+    let values = fixture_values();
+    let update = std::env::var("UPDATE_GOLDEN").is_ok();
+
+    for width in WIDTHS {
+        let root_width = statusline_width(width);
+        let rows = render_rows(&values, root_width);
+        let joined = rows.join("\n") + "\n";
+        let path = new_path(width);
+
+        if update {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &joined).unwrap();
+            continue;
+        }
+
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+            panic!(
+                "read {path:?}: {e} — run `UPDATE_GOLDEN=1 cargo test --test golden_test` to \
+                 generate it"
+            )
+        });
+        assert_eq!(
+            joined, expected,
+            "width {width}: rendered output no longer matches tests/golden/new/w{width}.ans \
+             (run `UPDATE_GOLDEN=1 cargo test --test golden_test` to accept, after checking \
+             the diff is intentional)"
+        );
+    }
+}
+
+#[test]
+fn every_row_is_exactly_root_width() {
+    let values = fixture_values();
+    for width in 40..=300usize {
+        let rows = render_rows(&values, width);
+        for row in &rows {
+            assert_eq!(visible_width(row), width, "width {width}: row {row:?}");
+        }
+    }
+}

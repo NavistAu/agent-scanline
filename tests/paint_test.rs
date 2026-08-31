@@ -287,12 +287,26 @@ fn ellipsis_with_wide_chars_blanks_a_split_char() {
     assert_eq!(visible_width(&rows[0]), 6);
 }
 
-// ─── Test: a 1-row box with all four borders doesn't panic; bottom wins ───
+// ─── Test: a box taller than its grid doesn't panic; only what fits paints ─
 
 #[test]
-fn one_row_box_all_borders_bottom_wins() {
+fn box_taller_than_grid_paints_only_the_visible_row() {
+    // `height: 1` plus all four borders solves to a real rect height of 2
+    // (border top + border bottom rows; content collapses to 0) — never 1,
+    // so top and bottom border rows never land on the same absolute row
+    // through any real solve. This test instead grids a physically shorter
+    // canvas (1 row) than the box's own solved rect (2 rows), the vertical
+    // analogue of a `flex-shrink: 0` row overflowing a too-narrow terminal
+    // horizontally (Task 14's golden-test fix to `Canvas::new`): the box's
+    // own canvas sees its true, un-clamped height, so the bottom border row
+    // (absolute y=1) is real work that lands outside the physical grid and
+    // is silently dropped by `Canvas::place`'s grid-bounds check — not a
+    // top/bottom collision, and not a panic. Top wins here simply because
+    // it's the only border row inside the grid; `solid_border_all_sides_
+    // with_corners` above already covers the normal, uncramped case where
+    // both corners are visible and distinct.
     let html = r#"<statusline><box style="width: 4; height: 1; border: 1"></box></statusline>"#;
     let (_tree, grid) = render(html, 4, 4, 1, &WidgetMap::new());
     let row: String = grid.row_cells(0).iter().map(|c| c.ch).collect();
-    assert_eq!(row, "└──┘");
+    assert_eq!(row, "┌──┐");
 }

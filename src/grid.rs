@@ -263,16 +263,20 @@ pub struct Canvas<'a> {
 }
 
 impl<'a> Canvas<'a> {
-    /// `clip` is in grid-absolute coordinates and is clamped to the grid's
-    /// own bounds.
+    /// `clip` is in grid-absolute coordinates and is a node's own solved
+    /// rect, taken as-is — *not* pre-intersected with the grid's own bounds.
+    /// A node whose rect runs past the grid edge (flex-shrink: 0 content
+    /// overflowing a too-narrow terminal, spec's `overflow: visible`
+    /// default) must still see its full nominal width through
+    /// [`Canvas::width`]/[`Canvas::height`] — that's what lets a widget like
+    /// the rate bars lay out its content once, correctly, for its true
+    /// width, exactly as the legacy renderer did before truncating the
+    /// finished row string. `place` (and `set`/`clear_wide_at` beneath it)
+    /// independently bounds-check every write against `self.grid`'s actual
+    /// dimensions, so writes past the physical grid are silently dropped
+    /// regardless — clamping `clip` here would only ever corrupt the width a
+    /// widget measures itself against, never add any safety.
     pub fn new(grid: &'a mut CellGrid, clip: Rect) -> Self {
-        let grid_rect = Rect {
-            x: 0,
-            y: 0,
-            w: grid.width(),
-            h: grid.height(),
-        };
-        let clip = intersect(clip, grid_rect);
         Canvas {
             grid,
             clip,

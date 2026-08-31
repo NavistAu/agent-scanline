@@ -25,6 +25,66 @@ source changes in this plan.
   unreferenced-deps baseline) is the real cost of the layout engine, not
   noise — expected, and left for Task 14 to reconcile against the legacy
   binary's own size.
+- After Task 14 (this task — `tests/golden_test.rs`, `fixture_values.json`,
+  and the one `src/grid.rs` engine fix below; no new dependencies, no new
+  `use` statements outside `tests/`): `1952576`, byte-for-byte identical to
+  Task 13's measurement. Final delta from the legacy binary itself (this
+  checkout's own pre-layout-engine baseline, `1769616`): `+182960` bytes
+  (~+178.7 KiB) — matching spec §8's ballpark once accounted for the newer
+  dependency versions this checkout carries (spec §8 estimated ~+97 KiB
+  against older pins). Reconciled: the layout engine's fixed cost is the
+  taffy/roxmltree/cssparser dependency weight from Task 13, and this task
+  adds none of its own — a `src/grid.rs` fix that only reorders which `Rect`
+  a `Canvas` stores (see below) doesn't move the needle at this scale.
+
+## Legacy equality result
+
+All eight widths (`60 80 100 120 135 160 200 250`) pass **exact** cell-for-cell
+equality (`ch`, `fg`, `bg`, `bold`) against their `wN.ans` file — no width
+needed the plan's documented prefix-only fallback for a legacy row shorter
+than the new one.
+
+Width 60 (root width 56) initially failed with a real content mismatch in
+the `#rate` widget, not a truncation difference: at that width `#context`
+(28, `flex-shrink: 0`) + `#rate` (28, `flex-shrink: 0`) overflow the
+available row, so `#rate`'s solved rect (`x: 37, w: 28`) runs past the
+56-cell grid's right edge. `Canvas::new` was intersecting every node's clip
+rect against the grid's own physical bounds, so `RateWidget::paint` saw
+`canvas.width() == 19` (the visible remainder) instead of its true `28`, and
+recomputed its whole 5H/7D bar layout — text alignment, marker position, the
+center label's offset — for a 19-wide bar instead of a 28-wide one. The
+legacy renderer never had this problem: it built the full 28-wide bar text
+once and truncated the finished *row string* to the terminal width,
+preserving the left prefix of the correct, wider layout.
+
+Fixed in `src/grid.rs`: `Canvas::new` no longer intersects `clip` against
+the grid's bounds — it stores the node's rect as-is. This is safe because
+every actual write already bounds-checks against the physical grid
+independently, several layers deep (`Canvas::place`'s `abs_x >=
+self.grid.width()` check, `CellGrid::set`, and `CellGrid::clear_wide_at` all
+guard against the real grid dimensions before touching a cell), so nothing
+outside the grid was ever reachable — the intersection was only ever
+corrupting the width/height a widget measures itself against, never adding
+real safety. After the fix, `#rate` at width 56 sees its true 28-cell
+canvas, lays out identically to the legacy renderer, and the tail past
+column 55 is silently dropped at write time — exactly reproducing the
+legacy row's left-truncated content byte-for-byte (`ch`/`fg`/`bg`/`bold`).
+
+One pre-existing test, `tests/paint_test.rs`'s `one_row_box_all_borders_
+bottom_wins`, relied on the old (incorrect) clamping to force a top/bottom
+border collision on a box whose grid was shorter than its own solved rect —
+taffy never actually solves a bordered box down to a genuine 1-row rect (the
+minimum with all four borders is 2: one row per border edge), so the test's
+"1-row box" was really a 2-row box painted into an intentionally 1-row grid.
+Under the old clamped behavior, that undersizing happened to make the box's
+own row math collide at row 0; under the fix, the box correctly sees its
+true 2-row height, paints its top border into the grid's one visible row,
+and its bottom border row lands outside the grid and is silently dropped —
+no collision, no panic. Renamed to `box_taller_than_grid_paints_only_the_
+visible_row` with an assertion update to match (see the test's own comment
+for the full trace); `solid_border_all_sides_with_corners` already covers
+the normal, uncramped case where distinct top and bottom corners both
+paint.
 
 ## Fixture
 
