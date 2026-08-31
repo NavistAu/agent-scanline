@@ -1,3 +1,10 @@
+//! Debug logging is intentionally loud on stderr — Claude Code captures a
+//! statusline command's stderr, so that's the delivery mechanism, not a
+//! side channel (spec §7). Use `--verbose` for a one-off run when you want
+//! to see what a render decided without touching `config.toml`; leave
+//! `debug = false` (the default) otherwise, since every enabled render logs
+//! a line per widget plus timing, every time.
+
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::OnceLock;
@@ -6,11 +13,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static DEBUG_ENABLED: OnceLock<bool> = OnceLock::new();
 static LOG_PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
 
-/// Initialise debug from config. Call once at startup, before any `debug_log!`.
-/// The env var `CLAUDE_STATUSLINE_DEBUG` still works as an override.
-pub fn init(config_debug: bool) {
-    let enabled = std::env::var("CLAUDE_STATUSLINE_DEBUG").is_ok() || config_debug;
-    let _ = DEBUG_ENABLED.set(enabled);
+/// Initialise debug from config and the `--verbose` CLI flag. Call once at
+/// startup, before any `debug_log!`. The env var `CLAUDE_STATUSLINE_DEBUG`
+/// still works as an override. When enabled by any of the three, every
+/// `debug::log` line goes to both stderr (which Claude Code captures — spec
+/// §7) and the file sink; there is no file-only mode.
+pub fn init(config_debug: bool, verbose: bool) {
+    let enabled = std::env::var("CLAUDE_STATUSLINE_DEBUG").is_ok() || config_debug || verbose;
+    // The `.set()` call itself must always run — `debug_assert!` alone would
+    // compile the whole expression out (side effect included) in release
+    // builds. Only the "did it actually take" check is debug-only: a `false`
+    // here means some `debug_log!` fired before `init()` (via
+    // `is_enabled()`'s `get_or_init`) and pinned this to the env-var-only
+    // default, silently making this `set` a no-op — loud in dev builds so
+    // that ordering bug doesn't hide quietly in production.
+    let was_unset = DEBUG_ENABLED.set(enabled).is_ok();
+    debug_assert!(
+        was_unset,
+        "debug::init called after DEBUG_ENABLED was already read — an earlier debug_log! ran before init"
+    );
 }
 
 /// Check whether debug logging is active.
@@ -24,20 +45,21 @@ fn log_path() -> Option<&'static std::path::PathBuf> {
         .as_ref()
 }
 
-/// Append a timestamped line to the debug log file.
-/// No-op if debug is not enabled or the log path can't be resolved.
+/// Append a timestamped line to stderr and the debug log file.
+/// No-op if debug is not enabled.
 pub fn log(msg: &str) {
     if !is_enabled() {
         return;
     }
-    let Some(path) = log_path() else { return };
-    let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) else {
-        return;
-    };
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
+    eprintln!("{ts} {msg}");
+    let Some(path) = log_path() else { return };
+    let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
     let _ = writeln!(f, "{ts} {msg}");
 }
 

@@ -23,9 +23,9 @@ for free:
    on beachcomber's poll cadence and writes the fragment back into the cache
    (`widget:chronoclaude`, per-session path).
 3. **Render**: scanline queries `widget:<name>` alongside the git query and
-   splices the cached fragment into a column. Output is opaque ANSI text;
-   `visible_width()` already handles escapes for layout. Stale values render
-   as-is (beachcomber never blocks a read).
+   splices the cached fragment into a `<widget>` node in `layout.html`.
+   Output is opaque ANSI text; `visible_width()` already handles escapes for
+   layout. Stale values render as-is (beachcomber never blocks a read).
 
 Config sketch on the scanline side:
 
@@ -48,5 +48,6 @@ Open questions:
   the provider needs each session's blob — that's what the push step is for.
 - A time-elapsed widget cached for a few seconds is fine; per-render
   accuracy would need the fragment logic reimplemented in-process.
-- Multiple widgets → one column with joined fragments, or one droppable
-  column each — decide when a second widget shows up.
+- Multiple widgets → one `<widget>` with joined fragments, or one `<widget>`
+  each with its own `@container` breakpoint to hide it on a narrow terminal
+  — decide when a second widget shows up.

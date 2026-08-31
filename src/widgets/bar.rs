@@ -1,0 +1,82 @@
+//! Shared fill-bar painting primitive, ported from the legacy
+//! `render_bar_segment` column helper. Every widget that draws a
+//! usage/time bar (`rate`, the `context` widget's model-quota row) goes
+//! through [`paint_bar`] so the cell rules stay identical everywhere.
+
+use crate::color::Rgb;
+use crate::config::ColorConfig;
+use crate::grid::{Canvas, CellStyle};
+
+/// One row of a fill bar: the text to overlay, how many cells (from the
+/// appropriate edge) are filled, the fill color, and an optional pace-marker
+/// cell index.
+pub struct BarSpec<'a> {
+    pub text: &'a str,
+    pub filled: usize,
+    pub fill: Rgb,
+    pub fill_from_right: bool,
+    pub marker: Option<usize>,
+}
+
+/// Paints one bar row into `canvas` at row `y`; the bar spans
+/// `canvas.width()` cells starting at column 0 (callers give the canvas
+/// exactly the width they want the bar to cover, e.g. via `Canvas::sub`). If
+/// `spec.text` is shorter than `canvas.width()`, the remainder is padded
+/// with plain `bar_empty` cells rather than left unpainted — every widget
+/// that builds `text` at exactly the canvas width is unaffected.
+///
+/// Cell rules are exactly `render_bar_segment`'s: filled cells `bg fill, fg
+/// bar_dark_fg, bold`; empty cells `bg bar_empty`, with non-space text `fg
+/// bar_label_fg, bold`; the marker cell shows `▏` (styled by whichever of the
+/// two rules above applies to its position).
+pub fn paint_bar(canvas: &mut Canvas, y: usize, spec: &BarSpec, palette: &ColorConfig) {
+    let chars: Vec<char> = spec.text.chars().collect();
+    let text_len = chars.len();
+    let filled = spec.filled.min(text_len);
+    let width = canvas.width();
+
+    for i in 0..width {
+        let Some(&ch) = chars.get(i) else {
+            canvas.put(
+                i,
+                y,
+                ' ',
+                CellStyle {
+                    bg: Some(palette.bar_empty),
+                    ..Default::default()
+                },
+            );
+            continue;
+        };
+
+        let is_filled = if spec.fill_from_right {
+            i >= text_len - filled
+        } else {
+            i < filled
+        };
+        let is_marker = spec.marker == Some(i);
+        let display_ch = if is_marker { '▏' } else { ch };
+
+        let style = if is_filled {
+            CellStyle {
+                bg: Some(spec.fill),
+                fg: Some(palette.bar_dark_fg),
+                bold: true,
+                ..Default::default()
+            }
+        } else if is_marker || display_ch != ' ' {
+            CellStyle {
+                bg: Some(palette.bar_empty),
+                fg: Some(palette.bar_label_fg),
+                bold: true,
+                ..Default::default()
+            }
+        } else {
+            CellStyle {
+                bg: Some(palette.bar_empty),
+                ..Default::default()
+            }
+        };
+        canvas.put(i, y, display_ch, style);
+    }
+}

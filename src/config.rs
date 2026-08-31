@@ -1,7 +1,10 @@
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::color::Rgb;
+use crate::style::value::{ColorSpec, parse_color};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct AppConfig {
@@ -15,23 +18,6 @@ pub struct AppConfig {
     pub credits: CreditsConfig,
     #[serde(default)]
     pub colors: ColorConfig,
-    #[serde(default)]
-    pub display: DisplayConfig,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct DisplayConfig {
-    /// Draw thin box borders around each column. Default: false.
-    #[serde(default)]
-    pub column_borders: bool,
-}
-
-impl Default for DisplayConfig {
-    fn default() -> Self {
-        Self {
-            column_borders: false,
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -223,6 +209,109 @@ impl ColorConfig {
             self.red
         }
     }
+
+    /// Builds a palette from a node's resolved custom properties (cascade
+    /// Task 6, spec §4). The eleven [`PALETTE_VAR_NAMES`] are looked up
+    /// with their leading `--`; a missing or unparsable one falls back to
+    /// that field's `ColorConfig::default()` value. A `transparent`-valued
+    /// entry (never produced by `parse_color`, but `ColorSpec` has the
+    /// variant) also falls back — a palette entry can't be transparent.
+    pub fn from_vars(vars: &HashMap<String, String>) -> Self {
+        let default = ColorConfig::default();
+        let get = |name: &str, fallback: Rgb| -> Rgb {
+            vars.get(name)
+                .and_then(|raw| parse_color(raw).ok())
+                .and_then(|c| match c {
+                    ColorSpec::Rgb(rgb) => Some(rgb),
+                    ColorSpec::Transparent => None,
+                })
+                .unwrap_or(fallback)
+        };
+        let [
+            green,
+            yellow,
+            orange,
+            red,
+            blue,
+            purple,
+            cyan,
+            dir,
+            bar_empty,
+            bar_dark_fg,
+            bar_label_fg,
+        ] = PALETTE_VAR_NAMES;
+        Self {
+            green: get(green, default.green),
+            yellow: get(yellow, default.yellow),
+            orange: get(orange, default.orange),
+            red: get(red, default.red),
+            blue: get(blue, default.blue),
+            purple: get(purple, default.purple),
+            cyan: get(cyan, default.cyan),
+            dir: get(dir, default.dir),
+            bar_empty: get(bar_empty, default.bar_empty),
+            bar_dark_fg: get(bar_dark_fg, default.bar_dark_fg),
+            bar_label_fg: get(bar_label_fg, default.bar_label_fg),
+        }
+    }
+}
+
+/// The eleven palette custom-property names, with their leading `--` —
+/// shared between `ColorConfig::from_vars` (read) and
+/// `AppConfig::custom_defaults` (write) so the two lists can't drift apart.
+const PALETTE_VAR_NAMES: [&str; 11] = [
+    "--green",
+    "--yellow",
+    "--orange",
+    "--red",
+    "--blue",
+    "--purple",
+    "--cyan",
+    "--dir",
+    "--bar-empty",
+    "--bar-dark-fg",
+    "--bar-label-fg",
+];
+
+impl AppConfig {
+    /// The eleven palette custom properties (spec §4's `config.toml`:
+    /// "`[colors]` is read and becomes the default values of the matching
+    /// CSS custom properties"), as `("--name", "#rrggbb")` pairs — the
+    /// cascade's `defaults` argument for the root node.
+    pub fn custom_defaults(&self) -> Vec<(String, String)> {
+        let c = &self.colors;
+        let values = [
+            c.green,
+            c.yellow,
+            c.orange,
+            c.red,
+            c.blue,
+            c.purple,
+            c.cyan,
+            c.dir,
+            c.bar_empty,
+            c.bar_dark_fg,
+            c.bar_label_fg,
+        ];
+        PALETTE_VAR_NAMES
+            .iter()
+            .zip(values)
+            .map(|(name, rgb)| (name.to_string(), rgb.to_hex()))
+            .collect()
+    }
+}
+
+/// The `--session-color`/`--session-color-dim` custom-property pair the
+/// engine supplies before `:root`, derived from `collect`'s `session.color`
+/// (spec §4's cascade defaults, plan Task 12). `--session-color-dim` halves
+/// each channel — the same computation `main.rs` used to do inline for the
+/// `column_borders` frame's dim border color.
+pub fn session_color_defaults(color: Rgb) -> Vec<(String, String)> {
+    let dim = Rgb(color.0 / 2, color.1 / 2, color.2 / 2);
+    vec![
+        ("--session-color".to_string(), color.to_hex()),
+        ("--session-color-dim".to_string(), dim.to_hex()),
+    ]
 }
 
 // ─── Config loading ──────────────────────────────────────────────────────────
@@ -248,4 +337,142 @@ pub fn load_config() -> AppConfig {
     };
 
     load_config_from_str(&contents).unwrap_or_default()
+}
+
+// ─── Layout/style loading ────────────────────────────────────────────────────
+
+/// The built-in default layout markup — see `src/defaults/layout.html`.
+pub const DEFAULT_LAYOUT: &str = include_str!("defaults/layout.html");
+/// The built-in default stylesheet — see `src/defaults/style.css`.
+pub const DEFAULT_STYLE: &str = include_str!("defaults/style.css");
+
+pub fn layout_path() -> Option<PathBuf> {
+    let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-scanline");
+    Some(xdg_dirs.get_config_home()?.join("layout.html"))
+}
+
+pub fn style_path() -> Option<PathBuf> {
+    let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-scanline");
+    Some(xdg_dirs.get_config_home()?.join("style.css"))
+}
+
+/// The two source strings `render::render` runs, per the load rule: both
+/// user files present → both; neither → both built-in defaults; exactly one
+/// present → that one plus the other's built-in default. `layout_from_file`/
+/// `style_from_file` track each source's own origin — `main.rs`'s
+/// render-error path reads whichever one the error actually names to say
+/// "your style.css" instead of "the built-in default" when attributing a
+/// load error to a source.
+pub struct LayoutSources {
+    pub layout: Cow<'static, str>,
+    pub style: Cow<'static, str>,
+    pub layout_from_file: bool,
+    pub style_from_file: bool,
+}
+
+/// A [`read_source_file`] result carrying enough context for the caller to
+/// tell a user apart from the built-in default and to surface an unreadable
+/// file: `Ok(None)` means no file exists (silently use the built-in
+/// default); `Err` means one exists but couldn't be read (also falls back
+/// to the built-in default, but the caller must say so — spec §7).
+type ReadSourceResult = Result<Option<String>, std::io::Error>;
+
+/// Reads `path` for [`load_layout_sources`]. A file that exists but can't be
+/// read (permissions, encoding, ...) is distinguished from one that was
+/// never there at all, so the caller can fall back to the built-in default
+/// in both cases while only reporting the former.
+fn read_source_file(path: &Path) -> ReadSourceResult {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(_) if !path.exists() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn load_layout_sources() -> LayoutSources {
+    let layout_result = layout_path().map(|p| read_source_file(&p));
+    let style_result = style_path().map(|p| read_source_file(&p));
+
+    let layout_file = match layout_result {
+        Some(Ok(contents)) => contents,
+        Some(Err(e)) => {
+            eprintln!("claude-scanline: using built-in default (couldn't read layout.html: {e})");
+            None
+        }
+        None => None,
+    };
+    let style_file = match style_result {
+        Some(Ok(contents)) => contents,
+        Some(Err(e)) => {
+            eprintln!("claude-scanline: using built-in default (couldn't read style.css: {e})");
+            None
+        }
+        None => None,
+    };
+
+    LayoutSources {
+        layout_from_file: layout_file.is_some(),
+        style_from_file: style_file.is_some(),
+        layout: layout_file
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed(DEFAULT_LAYOUT)),
+        style: style_file
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed(DEFAULT_STYLE)),
+    }
+}
+
+// ─── eject ────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EjectStatus {
+    Wrote,
+    Skipped,
+}
+
+/// The per-file outcome of [`eject`]. Each field carries its target path
+/// alongside its own `io::Result` — one file failing (e.g. a permissions
+/// error on `style.css`) never hides whether the other file succeeded, so a
+/// caller can report both instead of stopping at the first error.
+pub struct EjectOutcome {
+    pub layout: (PathBuf, std::io::Result<EjectStatus>),
+    pub style: (PathBuf, std::io::Result<EjectStatus>),
+}
+
+/// Writes `contents` to `path` unless it already exists and `force` is
+/// false. Every I/O error is rewrapped to carry `path` in its message —
+/// `create_dir_all` and `write`'s own errors don't otherwise name which of
+/// the two ejected files they came from.
+fn eject_one(path: &Path, contents: &str, force: bool) -> std::io::Result<EjectStatus> {
+    if path.exists() && !force {
+        return Ok(EjectStatus::Skipped);
+    }
+    let with_path =
+        |e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(with_path)?;
+    }
+    std::fs::write(path, contents).map_err(with_path)?;
+    Ok(EjectStatus::Wrote)
+}
+
+/// Writes [`DEFAULT_LAYOUT`] and [`DEFAULT_STYLE`] to [`layout_path`] and
+/// [`style_path`], creating the config directory as needed. Each file is
+/// skipped (left untouched) if it already exists, unless `force` is set.
+/// The two writes are independent: a failure on one is reported in its own
+/// `EjectOutcome` field rather than aborting the other. Only the case where
+/// the config directory itself can't be determined (no `$XDG_CONFIG_HOME`
+/// and no `$HOME`) is a hard `Err` for the whole call, since neither file
+/// even has a path to try.
+pub fn eject(force: bool) -> std::io::Result<EjectOutcome> {
+    let layout = layout_path()
+        .ok_or_else(|| std::io::Error::other("could not determine the config directory"))?;
+    let style = style_path()
+        .ok_or_else(|| std::io::Error::other("could not determine the config directory"))?;
+    let layout_result = eject_one(&layout, DEFAULT_LAYOUT, force);
+    let style_result = eject_one(&style, DEFAULT_STYLE, force);
+    Ok(EjectOutcome {
+        layout: (layout, layout_result),
+        style: (style, style_result),
+    })
 }

@@ -12,7 +12,7 @@ Run `mise install` if a required tool version is missing.
 - `cargo build` — debug build
 - `cargo build --release` — optimized binary (LTO, strip, size-optimized)
 - `cargo test` — run all tests
-- `cargo test <test_name>` — run a single test (e.g. `cargo test test_compute_layout_basic`)
+- `cargo test <test_name>` — run a single test (e.g. `cargo test statusline_width_reserves_claude_code_inset`)
 
 Tests live in `tests/` as integration tests against the `claude_scanline` library crate.
 
@@ -20,26 +20,43 @@ Tests live in `tests/` as integration tests against the `claude_scanline` librar
 
 Single Rust binary (`claude-scanline`) with a companion library crate (`claude_scanline`).
 
-### Two execution modes
+### Execution modes
 
-1. **Statusline mode** (default): reads Claude Code's JSON status blob from stdin, renders a 2-line ANSI statusline to stdout. This path is **synchronous only** — no network calls.
+1. **Statusline mode** (default, no args): reads Claude Code's JSON status blob from stdin, renders an ANSI statusline (2 rows with the default layout, but the layout is configurable) to stdout. This path is **synchronous only** — no network calls. `--verbose` turns on debug logging for this one run without touching `config.toml`.
 2. **Refresh mode** (`claude-scanline refresh <source>`): fetches one external data source and writes it to the XDG cache. Spawned as a detached background subprocess by the statusline path when cached data is stale.
+3. **Eject** (`claude-scanline eject [--force]`): writes the built-in default `layout.html`/`style.css` to the XDG config dir as a starting point for customization; skips a file that already exists unless `--force` is given.
+
+`main.rs`'s usage guard runs before any of the above: `--help`/`-h`/`help` prints usage and exits 0; any other unrecognized flag or subcommand prints usage to stderr and exits 2 — otherwise a typo'd invocation would fall through to statusline mode and block forever reading stdin.
 
 ### Data flow
 
+The renderer is a small declarative layout engine — CSS-like cascade +
+flexbox solve + cell paint — driven by two config-editable source files
+(`layout.html`, `style.css`) instead of hardcoded column code:
+
 ```
 Claude Code JSON (stdin)
-  → stdin.rs (StdinData deserialization)
-  → main.rs (orchestrates everything)
-    → config.rs     (TOML config from XDG config dir)
-    → git.rs        (git status from activity locus, falling back to cwd)
-    → transcript.rs (JSONL transcript parsing with seek offsets)
-    → cache.rs      (read cached network data, spawn refresh if stale)
-    → bridge.rs     (writes context % to tmpfile for external hooks)
-    → columns/*     (6 column renderers produce top/bottom line strings)
-    → layout.rs     (column width allocation, fit-to-width, bordered frame)
-  → stdout (2-line ANSI output)
+  → stdin.rs   (StdinData deserialization)
+  → main.rs    (orchestrates everything)
+    → config.rs     (TOML config; loads layout.html/style.css, XDG or built-in)
+    → collect.rs     (gathers every fact a render needs into ScanlineValues:
+                       git.rs, transcript.rs, cache.rs, bridge.rs, and the
+                       stdin data itself, all in one pass)
+    → render.rs      (the pipeline: markup + stylesheet parse, cascade,
+                       taffy solve, paint — see below)
+      → markup.rs        (layout.html → Node tree, six whitelisted tags)
+      → style/*          (style.css + inline style="" → cascade → StyledTree)
+      → layout.rs::solve  (StyledTree → taffy flexbox solve → absolute Rects)
+      → widgets/*        (native widget registry: measure + paint per src)
+      → paint.rs         (StyledTree + Rects + widgets → CellGrid)
+      → grid.rs          (CellGrid → ANSI row strings)
+  → stdout (N-line ANSI output, one println! per row)
 ```
+
+`collect::collect` is the only place that reads stdin/git/transcript/cache —
+everything downstream (`render::render` and the widgets) operates on the
+immutable `ScanlineValues` snapshot it produces, plus the two source strings
+and the resolved config defaults.
 
 ### Activity locus (`git.rs` + `transcript.rs`)
 
@@ -66,21 +83,62 @@ Two extra signal paths keep this accurate in practice:
   `agent-pos-<session>.json`, mtime-ordered) and their touches take
   precedence over main-loop ones in the reverse walk.
 
-### Layout engine (`layout.rs`)
+### The layout engine (`render.rs`, `markup.rs`, `style/`, `layout.rs`, `grid.rs`, `paint.rs`)
 
-Columns have three sizing modes: `Fixed(n)`, `Flex` (fills remaining space), and `Droppable(n)` (dropped right-to-left when terminal is too narrow). The layout reserves 1 char for the left border (`▐`). `fit_to_width()` handles ANSI-aware string padding/truncation with Unicode width support; truncation copies escape sequences through and appends a reset, so colors survive any cut.
+`render::render` runs the pipeline once per statusline: parse `layout.html`
+(`markup::parse_layout`, six tags — `statusline`, `row`, `box`, `widget`,
+`text`, `widgets-auto`) and `style.css` (`style::parse::parse_stylesheet`),
+cascade them into a `StyledTree` (`style::cascade::compute` — selectors,
+`var()` custom properties, `@container` queries against known container
+widths), solve the flexbox layout with `taffy` (`layout::solve` — new code
+added by the layout engine; `terminal_width`/`statusline_width` are the only
+pre-widget-platform holdovers left in `layout.rs`), then paint every node
+into a `CellGrid` (`paint::paint`) which flattens to ANSI row strings
+(`CellGrid::to_ansi_rows`). A `@container` condition against a
+flex-derived container width that isn't known before the first solve
+triggers one extra cascade+solve pass (tier 2) — capped at two passes total,
+never a loop.
 
-Width budget: `terminal_width()` (from `$COLUMNS`, set per-pane by Claude Code) minus 4. Claude Code's notification area prints on its own row, but Claude Code insets the statusline itself — 2 columns of left indent plus a 2-column right margin — and truncates anything longer than `$COLUMNS - 4` with an ellipsis. The status column is adaptive via `compute_layout_adaptive`: full (24) → compact (7, ` W A C ` + 7-hour sparkline) → dropped, always before the workspace path column gives up its 20-col minimum. A final ANSI-safe row clamp prevents wrapping when the detected width is wrong (e.g. `$COLUMNS` absent → `/dev/tty` returns the outer terminal width).
+Width budget: `terminal_width()` (from `$COLUMNS`, set per-pane by Claude
+Code) minus `CC_STATUSLINE_INSET` (4) — Claude Code's notification area
+prints on its own row, but Claude Code insets the statusline itself (2
+columns of left indent, 2 of right margin) and truncates anything longer
+than `$COLUMNS - 4` with an ellipsis. That result (`statusline_width`) is
+the root `<statusline>` node's forced width; the grid is always exactly that
+many cells, so every emitted row is exactly that wide regardless of whether
+the layout itself overflows its box.
 
-### Column renderers (`src/columns/`)
+### Native widgets (`src/widgets/`)
 
-Each column module exposes functions that return `String` (top line) and `String` (bottom line):
-- `vim_mode` — vim mode indicator (C1, fixed 8)
-- `context` — context window bar + model name (C2, fixed 22)
-- `workspace` — git/tool status + path/branch (C3, flex)
-- `rate_limits` — 5H/7D rate bars or credit bar when in overage (C4, fixed 26)
-- `messages` — notification messages (C5, droppable 20)
-- `status` — Anthropic API sparkline + component dots (C6, droppable 16)
+Each widget implements the `Widget` trait (`measure` + `paint`, `mod.rs`)
+and is looked up by its `<widget src="...">` value via the `native`
+registry, which clones the slice of `ScanlineValues` it needs:
+- `scanline.context` — context window bar + model name/quota bar
+- `scanline.rate` — 5H/7D rate bars, or the overage countdown bar
+- `scanline.git` — diff stats, dirty dot, branch + ahead/behind + worktree
+- `scanline.workspace` — `+N -N`, active tool spinner, running-agent count, path
+- `scanline.api_status` — hourly incident sparkline + component status
+- `scanline.vim_mode` — vim mode indicator, `OVERAGE` when rate-limited
+- `scanline.messages` — up to two notification lines
+
+`widgets/bar.rs` holds the shared bar-painting primitive; `timeutil.rs`
+(top-level, not under `widgets/`) holds `parse_iso_to_unix_secs`, the one
+pure time helper shared between a widget (`api_status`) and `collect.rs` —
+kept out of `widgets/` so `collect.rs` never needs to import from the
+widget layer.
+
+### Config surface
+
+Three optional files under `$XDG_CONFIG_HOME/claude-scanline/`:
+`config.toml` (colors, currency, credits, auth — `config::AppConfig`),
+`layout.html`, and `style.css`. The latter two default independently to the
+built-in `src/defaults/layout.html` and `src/defaults/style.css` when
+absent; `claude-scanline eject` writes both built-in defaults to disk as a
+starting point for customization (`--force` to overwrite existing files).
+`[colors]` in `config.toml` seeds
+the eleven palette custom properties (`--green`, `--bar-empty`, ...) as
+cascade defaults on the root; the session border color is injected the same
+way as `--session-color`/`--session-color-dim`.
 
 ### Network sources (`src/sources/`)
 
@@ -95,6 +153,6 @@ Background-refreshed via `cache.rs` read-or-refresh pattern. Each source writes 
 ### Key design constraints
 
 - The render path (stdin → stdout) must never block on network I/O. All external data comes from the cache, and stale-while-revalidate is the pattern.
-- ANSI color output uses raw truecolor escapes (`\x1b[38;2;r;g;bm`). The `color.rs` module provides `strip_ansi()` and `visible_width()` for correct width calculations in the presence of escape sequences.
+- ANSI color output uses raw truecolor escapes (`\x1b[38;2;r;g;bm`). `color::visible_width()` is the width API — correct cell-width calculation in the presence of escape sequences and wide characters. `color::strip_ansi()` is a separate helper (mainly for tests) that strips escapes down to the plain text; it doesn't itself measure width.
 - Config is TOML loaded from `$XDG_CONFIG_HOME/claude-scanline/config.toml`.
 - Cache files live in `$XDG_CACHE_HOME/claude-scanline/`.

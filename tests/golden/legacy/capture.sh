@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Captures the legacy (pre-layout-engine) claude-scanline renderer's 2-line
+# ANSI statusline output at a range of terminal widths, from a deterministic
+# fixture. Ground truth for the layout-engine port's legacy-equality test.
+#
+# Usage: capture.sh <path-to-claude-scanline-binary>
+set -euo pipefail
+
+if [ "$#" -ne 1 ]; then
+  echo "usage: $0 <path-to-claude-scanline-binary>" >&2
+  exit 1
+fi
+
+BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# --- Deterministic fixture git repo, outside $HOME so shorten_path always
+#     collapses it to /…/golden/fixture-repo, regardless of machine. ---
+REPO="$WORK/golden/fixture-repo"
+mkdir -p "$REPO"
+git -C "$REPO" init -q -b feat/golden-fixture-with-a-long-name
+git -C "$REPO" config user.email "golden@example.com"
+git -C "$REPO" config user.name "Golden Fixture"
+git -C "$REPO" config commit.gpgsign false
+echo "committed" > "$REPO/committed.txt"
+git -C "$REPO" add committed.txt
+git -C "$REPO" commit -q -m "initial commit"
+echo "modified" > "$REPO/committed.txt"   # unstaged change -> dirty
+
+# --- Substitute the fixture repo path into a temp copy of stdin.json. ---
+STDIN_JSON="$WORK/stdin.json"
+sed "s|@FIXTURE_REPO@|$REPO|" "$SCRIPT_DIR/stdin.json" > "$STDIN_JSON"
+
+# BEACHCOMBER_SOCKET longer than 104 bytes is rejected up front by
+# libbeachcomber instead of trying to auto-start a daemon and wait, so git
+# info always comes from the `git status` subprocess fallback (lines_added /
+# lines_removed / files_changed are 0 there).
+LONG_SOCK="/tmp/$(printf 'x%.0s' {1..120})/sock"
+
+for N in 60 80 100 120 135 160 200 250; do
+  # A fresh XDG_CACHE_HOME copy per width: the binary spawns detached
+  # background refreshes (oauth-usage, credits, auth) for caches it doesn't
+  # find, and those can complete and write back before the *next* width in
+  # this loop runs. Isolating each capture into its own copy of the tracked
+  # fixture cache keeps every render starting from identical, known state.
+  ITER_CACHE="$WORK/cache-$N"
+  cp -R "$SCRIPT_DIR/cache" "$ITER_CACHE"
+
+  COLUMNS="$N" \
+  XDG_CACHE_HOME="$ITER_CACHE" \
+  XDG_CONFIG_HOME="$WORK/config-$N" \
+  BEACHCOMBER_SOCKET="$LONG_SOCK" \
+  "$BIN" < "$STDIN_JSON" > "$SCRIPT_DIR/w${N}.ans"
+done
