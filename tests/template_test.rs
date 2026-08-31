@@ -1,4 +1,4 @@
-use claude_scanline::comb::{Fetch, MapSource, Source};
+use claude_scanline::comb::{CachedSource, Fetch, MapSource, Source};
 use claude_scanline::comb_config::{user_provider_names_in, user_virtual_fields_in};
 use claude_scanline::template::TemplateEngine;
 use serde_json::json;
@@ -156,11 +156,15 @@ fn single_tag_is_a_template() {
 #[test]
 fn scanline_ref_comes_from_local_without_source_call() {
     let local = json!({"git": {"dirty": true}});
-    let mut source = MapSource::default();
+    let mut source = SpySource {
+        inner: MapSource::default(),
+        calls: Vec::new(),
+    };
     let result = engine()
         .render("{{ scanline.git.dirty }}", &local, &mut source)
         .unwrap();
     assert_eq!(result, "true");
+    assert!(source.calls.is_empty());
 }
 
 #[test]
@@ -196,6 +200,22 @@ fn env_ref() {
     let eng = TemplateEngine::new(Vec::new(), env_vars);
     let result = eng.render("{{ env.FOO }}", &local, &mut source).unwrap();
     assert_eq!(result, "bar");
+}
+
+#[test]
+fn env_values_are_sanitised_before_filters() {
+    // Same contract as `context_values_are_sanitised_before_filters`, but
+    // for `env.*`: env values are attacker-adjacent (anything the calling
+    // shell exported) and are sanitised once in `TemplateEngine::new`.
+    let local = json!({});
+    let mut source = MapSource::default();
+    let mut env_vars = HashMap::new();
+    env_vars.insert("X".to_string(), "ab\x1b[31mcdef".to_string());
+    let eng = TemplateEngine::new(Vec::new(), env_vars);
+    let result = eng
+        .render("{{ env.X | truncate(4) }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "ab[3...");
 }
 
 #[test]
@@ -307,4 +327,128 @@ fn template_literal_text_is_sanitised() {
         .render("a\tb{{ x.v }}", &local, &mut source)
         .unwrap();
     assert_eq!(result, "ab!");
+}
+
+#[test]
+fn multi_field_object_renders_space_joined_lines() {
+    // `render_data` joins a multi-key object's `key=value` lines with '\n'.
+    // The one-row constraint turns that into a single space rather than
+    // letting the final `sanitize_text` delete the newline outright and
+    // butt the lines together ("a=1b=2").
+    let local = json!({});
+    let mut source = MapSource::with("x", json!({"a": 1, "b": 2}));
+    let result = engine()
+        .render("{{ cache.x }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "a=1 b=2");
+}
+
+#[test]
+fn cache_scanline_ref_fetches_whole_payload_from_local() {
+    let local = json!({"a": 1, "b": 2});
+    let mut source = SpySource {
+        inner: MapSource::default(),
+        calls: Vec::new(),
+    };
+    let result = engine()
+        .render("{{ cache.scanline }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "a=1 b=2");
+    assert!(source.calls.is_empty());
+}
+
+#[test]
+fn bare_scanline_is_not_a_ref_and_renders_empty() {
+    // `scanline` with no dot doesn't classify as any `Ref` variant at all
+    // (see `classify_dotted`), so it's an ordinary undefined top-level
+    // variable — falsy, and empty once evaluated — not a fetch of the
+    // whole payload. `{{ cache.scanline }}` (above) is how a template gets
+    // the whole payload.
+    let local = json!({"a": 1});
+    let mut source = MapSource::default();
+    let result = engine()
+        .render("{{ scanline }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "");
+}
+
+/// A `Source` that is always unavailable — the daemon-outage case.
+struct UnavailableSource;
+
+impl Source for UnavailableSource {
+    fn put(&mut self, _key: &str, _data: serde_json::Value, _ttl: Option<&str>) -> bool {
+        false
+    }
+
+    fn get(&mut self, _key: &str) -> (Option<serde_json::Value>, Fetch) {
+        (None, Fetch::Unavailable)
+    }
+
+    fn available(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn daemon_outage_renders_empty_not_error() {
+    let local = json!({});
+    let mut source = UnavailableSource;
+    let result = engine()
+        .render("{{ git.branch }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "");
+}
+
+#[test]
+fn bool_rendering_differs_between_single_tag_and_multi_tag_paths() {
+    // Upstream quirk, pinned so a `minijinja`/`render_data` version bump
+    // that changes either side is caught: the typed single-tag path renders
+    // a bool through `libbeachcomber::render::render_data`, i.e. Rust's
+    // `bool::to_string()` (lowercase); a template with surrounding literal
+    // text renders the same bool through minijinja's own `Display` impl
+    // (Python-style, capitalised). User-facing documentation of this split
+    // lands in Task 9.
+    let local = json!({"git": {"dirty": true}});
+    let mut source = MapSource::default();
+
+    let single_tag = engine()
+        .render("{{ scanline.git.dirty }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(single_tag, "true");
+
+    let multi_tag = engine()
+        .render("[{{ scanline.git.dirty }}]", &local, &mut source)
+        .unwrap();
+    assert_eq!(multi_tag, "[True]");
+}
+
+#[test]
+fn cached_source_memoises_repeated_gets() {
+    let mut spy = SpySource {
+        inner: MapSource::with("git", json!({"branch": "main"})),
+        calls: Vec::new(),
+    };
+    let mut cached = CachedSource::new(&mut spy);
+    assert_eq!(
+        cached.get("git.branch"),
+        (
+            Some(json!("main")),
+            Fetch::Hit {
+                stale: false,
+                age_ms: 0
+            }
+        )
+    );
+    assert_eq!(
+        cached.get("git.branch"),
+        (
+            Some(json!("main")),
+            Fetch::Hit {
+                stale: false,
+                age_ms: 0
+            }
+        )
+    );
+    drop(cached);
+    assert_eq!(spy.calls, vec!["git.branch".to_string()]);
 }

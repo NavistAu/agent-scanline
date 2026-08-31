@@ -21,7 +21,7 @@
 
 use crate::debug_log;
 use libbeachcomber::{Client, ClientConfig, CombError, CombResult, Session};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -206,5 +206,51 @@ impl Source for MapSource {
 
     fn available(&self) -> bool {
         true
+    }
+}
+
+// ─── CachedSource ────────────────────────────────────────────────────────────
+
+/// A `Source` that memoises each distinct key's `get` result — hit, miss, or
+/// unavailable alike — for as long as this wrapper lives. A single render
+/// pass may ask for the same key more than once (a virtual field's own
+/// expression re-deriving a ref another `<text>` node already fetched, or
+/// two nodes referencing the same provider field); this turns every repeat
+/// into a map lookup instead of a second round trip to `inner`.
+///
+/// `put` passes straight through and does not invalidate the cache: a
+/// `put`/`render` pass never interleaves — every `put` for a render happens
+/// before that render's `get`s start — so there is nothing to invalidate.
+/// Task 6's `CombBinder` wraps every render's `CombSource` in one of these.
+pub struct CachedSource<'a> {
+    inner: &'a mut dyn Source,
+    cache: HashMap<String, (Option<serde_json::Value>, Fetch)>,
+}
+
+impl<'a> CachedSource<'a> {
+    pub fn new(inner: &'a mut dyn Source) -> Self {
+        Self {
+            inner,
+            cache: HashMap::new(),
+        }
+    }
+}
+
+impl Source for CachedSource<'_> {
+    fn put(&mut self, key: &str, data: serde_json::Value, ttl: Option<&str>) -> bool {
+        self.inner.put(key, data, ttl)
+    }
+
+    fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch) {
+        if let Some(cached) = self.cache.get(key) {
+            return cached.clone();
+        }
+        let result = self.inner.get(key);
+        self.cache.insert(key.to_string(), result.clone());
+        result
+    }
+
+    fn available(&self) -> bool {
+        self.inner.available()
     }
 }

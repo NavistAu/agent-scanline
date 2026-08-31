@@ -9,6 +9,10 @@
 //! template renders identically with no daemon running (spec §3's "one
 //! uniform path", deliberately refined: `scanline.*` never round-trips
 //! through `source`). Every other ref is fetched from `source`.
+//!
+//! The whole payload is `{{ cache.scanline }}` (a `cache.P` provider ref); a
+//! bare `{{ scanline }}` is not dotted, so it is not a ref at all — it
+//! renders as an ordinary undefined top-level variable, i.e. empty.
 
 use crate::ansi;
 use crate::comb::Source;
@@ -29,11 +33,20 @@ pub struct TemplateEngine {
 impl TemplateEngine {
     /// `user_virtual` overrides/extends the built-in virtual fields
     /// (`comb_config::user_virtual_fields`); `env_vars` is the environment
-    /// `env.*` refs resolve against.
+    /// `env.*` refs resolve against. `env_vars` is attacker-adjacent (it can
+    /// carry anything the calling shell exported) and is sanitised once
+    /// here, up front, the same way every daemon-fetched value is sanitised
+    /// per-render in [`Self::render`] — so `{{ env.X | truncate(n) }}`
+    /// counts visible characters for an env value exactly like it does for
+    /// a provider field.
     pub fn new(
         user_virtual: Vec<((String, String), String)>,
         env_vars: HashMap<String, String>,
     ) -> Self {
+        let env_vars = env_vars
+            .into_iter()
+            .map(|(k, v)| (k, ansi::sanitize_text(&v)))
+            .collect();
         Self {
             vf: VirtualFields::with_config_overrides(user_virtual),
             env_vars,
@@ -51,6 +64,11 @@ impl TemplateEngine {
     /// Renders `template` against `local` (the `scanline.*` data — the put
     /// payload) and `source` (every other provider).
     ///
+    /// Call this only when [`Self::is_template`] is true. Literal text
+    /// routed here becomes a compile error under `libbeachcomber`'s one
+    /// expression syntax, which treats an untagged source as a bare
+    /// expression — the caller (Task 6) is what guards the split.
+    ///
     /// A ref discovery or evaluation failure is returned positioned at the
     /// `<text>` node, like a compile error; a fetch miss never errors — a
     /// statusline never aborts on a fetch.
@@ -62,10 +80,19 @@ impl TemplateEngine {
     ) -> Result<String, String> {
         let refs = eval::daemon_refs(template, &self.vf)?;
 
+        // The closure never fails (every miss is `Ok(None)`), so `E =
+        // Infallible` and this `Result` is always `Ok` — the `unwrap` can't
+        // panic.
         let daemon_data = eval::fetch_daemon_data::<Infallible>(&refs, |key| {
             Ok(if is_scanline_key(key) {
                 scanline_local(local, key).map(sanitize_value)
             } else {
+                // The `Fetch` (hit/miss/unavailable) is discarded: a
+                // provider that hasn't computed this field yet and a daemon
+                // that isn't running both feed the closure the same `None`,
+                // so a template renders empty either way. Task 5
+                // differentiates hit/miss/unavailable for status-dot
+                // widgets; a template's job here is only to fill in text.
                 let (value, _fetch) = source.get(key);
                 value.map(sanitize_value)
             })
@@ -78,10 +105,17 @@ impl TemplateEngine {
         };
         let value = eval::evaluate(template, &self.vf, &ctx)?;
 
-        let text = match value {
+        let mut text = match value {
             serde_json::Value::String(s) => s,
             other => render_data(Some(&other)),
         };
+        // One-row constraint: a multi-field object (`render_data`'s
+        // `key=value` lines) or a multi-line `<text>` body would otherwise
+        // have its newlines deleted outright by `sanitize_text` below,
+        // butting adjacent lines together (`"a=1b=2"`). A newline becomes a
+        // single space instead; every other control character is stripped
+        // as usual.
+        text = text.replace('\n', " ");
         Ok(ansi::sanitize_text(&text))
     }
 }
