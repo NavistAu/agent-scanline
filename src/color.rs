@@ -46,6 +46,11 @@ impl<'de> serde::Deserialize<'de> for Rgb {
 }
 
 /// A palette of 16 visually distinct colors for session identification.
+/// The first eight entries (red..orange, "hot pink") happen to share their
+/// values with `named_session_color` below, but that's coincidental, not a
+/// coupling: the `/color` names are spec-fixed and independent of this hash
+/// palette, so the two tables are free to evolve separately with no sync
+/// obligation.
 const SESSION_PALETTE: [Rgb; 16] = [
     Rgb(0xff, 0x44, 0x44), // red
     Rgb(0x00, 0xcc, 0x66), // green
@@ -71,6 +76,35 @@ pub fn session_color(session_id: &str) -> Rgb {
     session_id.hash(&mut hasher);
     let idx = (hasher.finish() as usize) % SESSION_PALETTE.len();
     SESSION_PALETTE[idx]
+}
+
+/// Maps a `/color` name to its fixed RGB value. These eight names happen to
+/// share their values with eight of the sixteen `SESSION_PALETTE` hash
+/// entries (by coincidence of the palette's original design, not by
+/// reference from here) — anything outside the eight is `None`, including
+/// names that only exist as a palette hash target (e.g. "lime", "mint").
+pub fn named_session_color(name: &str) -> Option<Rgb> {
+    match name {
+        "red" => Some(Rgb(0xff, 0x44, 0x44)),
+        "green" => Some(Rgb(0x00, 0xcc, 0x66)),
+        "yellow" => Some(Rgb(0xff, 0xcc, 0x00)),
+        "blue" => Some(Rgb(0x33, 0xaa, 0xff)),
+        "purple" => Some(Rgb(0xcc, 0x66, 0xff)),
+        "cyan" => Some(Rgb(0x00, 0xcc, 0xcc)),
+        "orange" => Some(Rgb(0xff, 0x99, 0x00)),
+        "pink" => Some(Rgb(0xff, 0x33, 0x66)),
+        _ => None,
+    }
+}
+
+/// Halves each channel — the dim variant used for the bordered look
+/// (formerly computed inline in `main.rs`, then in
+/// `config::session_color_defaults`). Named `dim_rgb` rather than `dim` to
+/// avoid clashing with `color::dim() -> &'static str` if that ANSI SGR-2
+/// helper still existed; it doesn't (removed in plan 1's close-out), but the
+/// name stays for clarity.
+pub fn dim_rgb(c: Rgb) -> Rgb {
+    Rgb(c.0 / 2, c.1 / 2, c.2 / 2)
 }
 
 /// Returns an ANSI truecolor foreground escape sequence for the given RGB value.

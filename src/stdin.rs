@@ -21,6 +21,95 @@ pub struct StdinData {
     pub agent: Option<AgentInfo>,
     #[serde(default)]
     pub worktree: Option<WorktreeInfo>,
+    /// Top-level bool. Verified 2026-09-01 against
+    /// https://code.claude.com/docs/en/statusline.md.
+    #[serde(default, deserialize_with = "lenient")]
+    pub fast_mode: Option<bool>,
+    /// Object `{ "level": "low"|"medium"|"high"|"xhigh"|"max" }`; absent
+    /// when the model has no effort parameter. Verified 2026-09-01 against
+    /// https://code.claude.com/docs/en/statusline.md.
+    #[serde(default, deserialize_with = "lenient")]
+    pub effort: Option<Effort>,
+    /// Object `{ "enabled": bool }`. Verified 2026-09-01 against
+    /// https://code.claude.com/docs/en/statusline.md.
+    #[serde(default, deserialize_with = "lenient")]
+    pub thinking: Option<Thinking>,
+    /// Top-level bool — a fixed 200k-token threshold, independent of the
+    /// model's actual context window size. Verified 2026-09-01 against
+    /// https://code.claude.com/docs/en/statusline.md.
+    #[serde(default, deserialize_with = "lenient")]
+    pub exceeds_200k_tokens: Option<bool>,
+    /// Object, snake_case fields. Absent outside a repo, before a PR
+    /// exists, or after merge; `review_state` and `kind` are independently
+    /// absent (`kind` is GitLab-only — "mr" — and absent for GitHub).
+    /// Verified 2026-09-01 against
+    /// https://code.claude.com/docs/en/statusline.md.
+    #[serde(default, deserialize_with = "lenient")]
+    pub pr: Option<PrInfo>,
+    /// NOT in the documented schema (open feature request, claude-code
+    /// issue #54981). Kept as a lenient placeholder that is always None
+    /// today.
+    #[serde(default, deserialize_with = "lenient")]
+    pub remote: Option<RemoteInfo>,
+}
+
+/// Deserialise as `serde_json::Value` first, then try `T`; any shape that is
+/// not `T` becomes `None` instead of failing the whole payload. `#[serde(default)]`
+/// alone only covers an ABSENT key — a present key with the wrong shape still
+/// needs this to avoid blanking the whole statusline.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    // A JSON array can accidentally satisfy a derived struct's Deserialize
+    // impl through its positional (tuple-like) visit_seq fallback — e.g. an
+    // empty array `[]` succeeds against a struct whose fields are all
+    // `Option`. None of these fields is ever an array in any valid shape,
+    // so treat one as a shape mismatch outright rather than let it through.
+    if value.is_array() {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value::<T>(value).ok())
+}
+
+/// Reasoning effort level requested for the active model, when it has one.
+#[derive(Debug, Deserialize)]
+pub struct Effort {
+    #[serde(default)]
+    pub level: Option<String>,
+}
+
+/// Whether extended thinking is on for this turn.
+#[derive(Debug, Deserialize)]
+pub struct Thinking {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// The pull/merge request associated with the current branch, if any.
+#[derive(Debug, Deserialize)]
+pub struct PrInfo {
+    #[serde(default)]
+    pub number: Option<u64>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub review_state: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+/// Not in the documented statusline schema (open feature request,
+/// claude-code issue #54981) — always `None` today. Kept as a lenient
+/// placeholder so a future Claude Code release that starts sending it
+/// parses without a code change; consumers (Task 4) must treat `None` as
+/// "unsupported", not "not remote".
+#[derive(Debug, Deserialize)]
+pub struct RemoteInfo {
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -19,6 +19,11 @@ pub struct TranscriptInfo {
     /// absolute paths in worktrees never move the cwd). The consumer walks
     /// this back-to-front for the most recent path it can accept.
     pub touched_files: Vec<String>,
+    /// Name of the `/color` agent color (e.g. "purple") from the last
+    /// accepted `agent-color` record for the session passed to
+    /// `parse_transcript_lines`/`read_transcript`. `None` when no such
+    /// record was seen, or when no session was given to filter by.
+    pub agent_color: Option<String>,
 }
 
 /// Internal representation of a single JSONL line in a Claude Code transcript.
@@ -33,6 +38,10 @@ struct TranscriptLine {
     title: Option<String>,
     slug: Option<String>,
     message: Option<serde_json::Value>,
+    #[serde(rename = "agentColor")]
+    agent_color: Option<String>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
 }
 
 /// Tool names whose `file_path`-style input marks where work is happening.
@@ -77,12 +86,16 @@ fn collect_touched_in_message(message: &serde_json::Value, out: &mut Vec<String>
 /// - `agent_complete` → remove `agent_id` from running-agents set
 /// - `custom-title` → set `session_name` from the `title` field
 /// - Fallback: any line with a `slug` field sets `session_name` if not yet set
+/// - `agent-color` → set `agent_color` from `agentColor` when the record's
+///   `sessionId` is present and equals `session_id`; ignored entirely when
+///   `session_id` is `None`. The last accepted record wins.
 /// - Malformed JSON lines are silently skipped
-pub fn parse_transcript_lines(lines: &[String]) -> TranscriptInfo {
+pub fn parse_transcript_lines(lines: &[String], session_id: Option<&str>) -> TranscriptInfo {
     let mut active_tools: HashMap<String, String> = HashMap::new();
     let mut running_agent_ids: HashSet<String> = HashSet::new();
     let mut session_name: Option<String> = None;
     let mut touched_files: Vec<String> = Vec::new();
+    let mut agent_color: Option<String> = None;
 
     for raw in lines {
         let line: TranscriptLine = match serde_json::from_str(raw) {
@@ -123,6 +136,13 @@ pub fn parse_transcript_lines(lines: &[String]) -> TranscriptInfo {
                     collect_touched_in_message(message, &mut touched_files);
                 }
             }
+            Some("agent-color") => {
+                if let (Some(sid), Some(color)) = (session_id, line.agent_color.clone())
+                    && line.session_id.as_deref() == Some(sid)
+                {
+                    agent_color = Some(color);
+                }
+            }
             _ => {}
         }
 
@@ -141,13 +161,19 @@ pub fn parse_transcript_lines(lines: &[String]) -> TranscriptInfo {
         running_agents: running_agent_ids.len(),
         session_name,
         touched_files,
+        agent_color,
     }
 }
 
 /// Open the transcript file at `path`, seek to `start_offset`, read remaining
 /// lines, parse them, and return the resulting `TranscriptInfo` together with
-/// the new byte offset (end of file).
-pub fn read_transcript(path: &Path, start_offset: u64) -> (TranscriptInfo, u64) {
+/// the new byte offset (end of file). `session_id` is passed through to
+/// `parse_transcript_lines` to filter `agent-color` records.
+pub fn read_transcript(
+    path: &Path,
+    start_offset: u64,
+    session_id: Option<&str>,
+) -> (TranscriptInfo, u64) {
     let file = match File::open(path) {
         Ok(f) => f,
         Err(_) => return (TranscriptInfo::default(), start_offset),
@@ -173,7 +199,7 @@ pub fn read_transcript(path: &Path, start_offset: u64) -> (TranscriptInfo, u64) 
 
     let new_offset = reader.stream_position().unwrap_or(start_offset);
 
-    let info = parse_transcript_lines(&lines);
+    let info = parse_transcript_lines(&lines, session_id);
     (info, new_offset)
 }
 
@@ -204,7 +230,7 @@ pub fn scan_agent_touches(subagents_dir: &Path, offsets: &mut HashMap<String, u6
     let mut touched: Vec<String> = Vec::new();
     for (_, name, path) in files {
         let start = offsets.get(&name).copied().unwrap_or(0);
-        let (info, new_off) = read_transcript(&path, start);
+        let (info, new_off) = read_transcript(&path, start, None);
         touched.extend(info.touched_files);
         offsets.insert(name, new_off);
     }

@@ -18,6 +18,8 @@ pub struct AppConfig {
     pub credits: CreditsConfig,
     #[serde(default)]
     pub colors: ColorConfig,
+    #[serde(default)]
+    pub color: ColorSectionConfig,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -64,6 +66,25 @@ impl Default for CreditsConfig {
             limit: default_credits_limit(),
         }
     }
+}
+
+// ─── Session color mode ("/color" vs the session-id hash) ───────────────────
+
+/// The `[color]` table: `session = "follow" | "hash"`.
+#[derive(Debug, Default, Deserialize)]
+pub struct ColorSectionConfig {
+    #[serde(default)]
+    pub session: SessionColorMode,
+}
+
+/// `follow` (default): a known `/color` name overrides the hashed session
+/// color. `hash`: always use the hashed session color, ignoring `/color`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionColorMode {
+    #[default]
+    Follow,
+    Hash,
 }
 
 // ─── Color configuration ─────────────────────────────────────────────────────
@@ -307,7 +328,7 @@ impl AppConfig {
 /// each channel — the same computation `main.rs` used to do inline for the
 /// `column_borders` frame's dim border color.
 pub fn session_color_defaults(color: Rgb) -> Vec<(String, String)> {
-    let dim = Rgb(color.0 / 2, color.1 / 2, color.2 / 2);
+    let dim = crate::color::dim_rgb(color);
     vec![
         ("--session-color".to_string(), color.to_hex()),
         ("--session-color-dim".to_string(), dim.to_hex()),

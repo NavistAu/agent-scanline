@@ -3,6 +3,8 @@
 //! model line (`render_model_line`) — ported cell-for-cell from the legacy
 //! `context` column.
 
+use unicode_width::UnicodeWidthChar;
+
 use crate::config::ColorConfig;
 use crate::grid::{Canvas, CellStyle};
 use crate::values::{ContextValues, ModelValues, SessionValues};
@@ -26,7 +28,24 @@ impl Widget for ContextWidget {
 
     fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let width = canvas.width();
-        paint_context_bar(canvas, 0, self.context.used_pct, width, ctx.palette);
+        paint_context_bar(
+            canvas,
+            0,
+            self.context.used_pct,
+            self.context.exceeds_200k,
+            width,
+            ctx.palette,
+        );
+
+        // Name part is shared by both row-1 variants, so a quota meter never
+        // hides the fast/thinking state.
+        let mut name_part = self.model.short.clone();
+        if self.model.fast {
+            name_part.push('⚡');
+        }
+        if self.model.thinking {
+            name_part.push('💭');
+        }
 
         if let Some(quota) = &self.model.quota {
             let remaining = quota
@@ -35,7 +54,7 @@ impl Widget for ContextWidget {
             paint_model_quota_bar(
                 canvas,
                 1,
-                &self.model.short,
+                &name_part,
                 quota.pct,
                 remaining,
                 width,
@@ -45,24 +64,37 @@ impl Widget for ContextWidget {
             paint_model_line(
                 canvas,
                 1,
-                &self.model.short,
+                &name_part,
                 self.session.agent.as_deref(),
                 self.session.name.as_deref(),
+                self.model.effort.as_deref(),
             );
         }
     }
 }
 
 /// Ported from the legacy `render_context_bar`: the percentage label
-/// tracks the right edge of the filled region.
+/// tracks the right edge of the filled region. `exceeds_200k` (spec §9, no
+/// legacy behaviour) swaps the label for a `⚠ NN% ` warning and forces the
+/// fill to `palette.red` regardless of `used_pct` — the bar's threshold
+/// colouring no longer means anything once the fixed 200k ceiling is passed.
+/// Every char in `pct_str` (digits, `%`, spaces, and `⚠` U+26A0) is
+/// unicode-width 1 — verified with `UnicodeWidthChar::width`, unlike the
+/// fast/thinking glyphs used in row 1 — so this function's char-index ==
+/// column assumption holds and needs no display-width accounting.
 fn paint_context_bar(
     canvas: &mut Canvas,
     y: usize,
     used_pct: f64,
+    exceeds_200k: bool,
     width: usize,
     palette: &ColorConfig,
 ) {
-    let pct_str = format!("{:.0}% ", used_pct);
+    let pct_str = if exceeds_200k {
+        format!("⚠ {:.0}% ", used_pct)
+    } else {
+        format!("{:.0}% ", used_pct)
+    };
     let pct_chars: Vec<char> = pct_str.chars().collect();
     let pct_len = pct_chars.len();
 
@@ -72,7 +104,11 @@ fn paint_context_bar(
     let pct_start = filled.saturating_sub(pct_len);
     let pct_end = (pct_start + pct_len).min(width);
 
-    let color = palette.threshold(used_pct);
+    let color = if exceeds_200k {
+        palette.red
+    } else {
+        palette.threshold(used_pct)
+    };
 
     for i in 0..width {
         let is_filled = i < filled;
@@ -106,12 +142,32 @@ fn paint_context_bar(
     }
 }
 
+/// Display width of one character, floored at 1 (matches `paint_bar`'s own
+/// column-advance rule: a zero/None-width char still consumes a column here
+/// since it's about to be placed literally, not skipped).
+fn char_cols(ch: char) -> usize {
+    UnicodeWidthChar::width(ch).unwrap_or(1).max(1)
+}
+
 /// Ported from the legacy `render_model_quota_bar`: model name (left)
 /// and usage percentage (right) inside a bar that fills left-to-right, with
 /// a pace marker at the expected-usage position for the 7-day window. The
 /// percentage moves next to the name when it would collide with the marker.
 /// Without a reset time, the bar falls back to threshold coloring and no
 /// marker.
+///
+/// `model_name` may carry the width-2 fast/thinking glyphs (⚡/💭) — the
+/// legacy layout assumed 1 char == 1 column throughout (a fixed-size
+/// `Vec<char>` row indexed by name's raw char position), which overflows
+/// the bar's actual column budget whenever a wide glyph is present, pushing
+/// later content (the `%` label) past `width` where `paint_bar` silently
+/// drops it. So the row is built by DISPLAY WIDTH, not char count: `name` is
+/// truncated by cumulative column width, and the text is assembled by
+/// appending explicit runs (never indexing into a fixed-size array by char
+/// position) so its own total column width lands on exactly `width` — every
+/// column gets a real character, preserving `paint_bar`'s "marker can land
+/// anywhere in the full width" behaviour instead of falling into its
+/// padding-for-missing-chars fallback.
 fn paint_model_quota_bar(
     canvas: &mut Canvas,
     y: usize,
@@ -147,29 +203,48 @@ fn paint_model_quota_bar(
     });
 
     let pct_str = format!("{:.0}%", usage_pct);
-    let mut row: Vec<char> = vec![' '; width];
+    let pct_len = pct_str.chars().count(); // ASCII digits + '%': char count == display width.
 
-    let name_max = width.saturating_sub(pct_str.chars().count() + 3);
-    let name: String = model_name.chars().take(name_max).collect();
-    for (i, ch) in name.chars().enumerate() {
-        row[1 + i] = ch;
+    // Name budget in columns, not chars — truncate model_name by cumulative
+    // display width so it never overruns the bar regardless of how many
+    // width-2 glyphs it carries.
+    let name_budget = width.saturating_sub(pct_len + 3);
+    let mut name = String::new();
+    let mut name_width = 0usize;
+    for ch in model_name.chars() {
+        let w = char_cols(ch);
+        if name_width + w > name_budget {
+            break;
+        }
+        name.push(ch);
+        name_width += w;
     }
 
-    let pct_len = pct_str.chars().count();
     let right_start = width.saturating_sub(pct_len + 1);
     let collides = marker.is_some_and(|m| m >= right_start && m < right_start + pct_len);
     let pct_start = if collides {
-        (name.chars().count() + 2).min(right_start)
+        (name_width + 2).min(right_start)
     } else {
         right_start
     };
-    for (i, ch) in pct_str.chars().enumerate() {
-        if pct_start + i < width {
-            row[pct_start + i] = ch;
-        }
+
+    let mut text = String::new();
+    let mut col = 0usize;
+    text.push(' ');
+    col += 1;
+    text.push_str(&name);
+    col += name_width;
+    while col < pct_start {
+        text.push(' ');
+        col += 1;
+    }
+    text.push_str(&pct_str);
+    col += pct_len;
+    while col < width {
+        text.push(' ');
+        col += 1;
     }
 
-    let text: String = row.into_iter().collect();
     paint_bar(
         canvas,
         y,
@@ -184,17 +259,34 @@ fn paint_model_quota_bar(
     );
 }
 
-/// Ported from the legacy `render_model_line`. `is_fast`/`is_thinking`
-/// aren't part of `ScanlineValues` (main.rs hardcodes both false today — see
-/// Task 11 report), so this paints name + agent + session name only.
+/// Ported from the legacy `render_model_line`: `model_name` already carries
+/// the fast/thinking glyphs (⚡/💭, appended by the caller) since that name
+/// part is shared with the quota bar. The effort tag (` ·<level>`, dim) is
+/// new (spec §9, no legacy behaviour) and paints right after the glyphs,
+/// before agent/session — the quota bar never gets it, its name field is
+/// already tight.
 fn paint_model_line(
     canvas: &mut Canvas,
     y: usize,
     model_name: &str,
     agent_name: Option<&str>,
     session_name: Option<&str>,
+    effort: Option<&str>,
 ) {
     let mut x = canvas.put_str(0, y, model_name, CellStyle::default());
+
+    if let Some(level) = effort.filter(|l| *l != "medium") {
+        let tag = format!(" ·{level}");
+        x += canvas.put_str(
+            x,
+            y,
+            &tag,
+            CellStyle {
+                dim: true,
+                ..Default::default()
+            },
+        );
+    }
 
     if let Some(agent) = agent_name.filter(|a| !a.is_empty()) {
         // char-based, not byte-slicing: the ported original's `&agent[..7]`

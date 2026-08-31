@@ -67,7 +67,14 @@ bar_dark_fg = "#1a1a14"
 bar_label_fg = "#ffffff"
 ```
 
-`[colors]` doubles as the starting point for the eleven `--green`/`--bar-empty`/... custom properties available in `style.css` — see below.
+`[colors]` doubles as the starting point for the eleven `--green`/`--bar-empty`/... custom properties available in `style.css` — see below. Two more custom properties are injected the same way but aren't configurable from `[colors]`: `--session-color` and `--session-color-dim` (half-brightness), the resolved session border color — the built-in `style.css` uses them for `border-color` on the root and (commented out) on widgets. `[color] session`, below, controls how that color is resolved.
+
+```toml
+[color]
+session = "follow"   # or "hash"
+```
+
+`[color] session` picks how the session border color (`--session-color`/`--session-color-dim`, above) is chosen: `"follow"` (the default) uses the name from Claude Code's `/color` slash command when it's a known name (`red`, `green`, `yellow`, `blue`, `purple`, `cyan`, `orange`, `pink`), falling back to a hash of the session id otherwise; `"hash"` always uses the hash, ignoring `/color`. This is read-only — scanline reads the `/color` record left in the session transcript and never writes one or drives Claude Code's own colour state; it has no way to change what `/color` shows in the input box, only what its own border renders.
 
 `debug = true` (or `claude-scanline --verbose` for a one-off run) turns on debug logging. Output is intentionally loud: a line per widget plus render timing, on **every** render — sent to both stderr (which Claude Code captures) and `$XDG_CACHE_HOME/claude-scanline/debug.log`. Leave it off unless you're actively diagnosing something.
 
@@ -119,5 +126,32 @@ The old `config.toml`'s `[display] column_borders = true` option no longer exist
 widget { border: 1; border-color: var(--session-color-dim) }
 */
 ```
+
+## Value reference
+
+Every fact a render gathers before painting (`collect::collect`'s `ScanlineValues`), by `scanline.<path>`. The six built-in widgets consume most of these directly; a handful have no default widget and exist as raw facts — reserved for plugin widgets and templating (plan 2), not rendered by anything today:
+
+| Path | Meaning |
+|---|---|
+| `scanline.context.used_pct` / `.remaining_pct` / `.size` | Context window usage and size. |
+| `scanline.context.exceeds_200k` | The fixed 200k-token ceiling has been crossed, independent of the model's actual context window size — the context bar shows a `⚠` warning and forces red when true. |
+| `scanline.model.id` / `.display_name` / `.short` | Model identity; `short` is the display form the context widget uses. |
+| `scanline.model.quota` | Per-model weekly quota (`pct`, `resets_at`), when the model has one. |
+| `scanline.model.fast` | Fast/turbo mode is on — renders as a `⚡` glyph on the model line. |
+| `scanline.model.thinking` | Extended thinking is on — renders as a `💭` glyph on the model line. |
+| `scanline.model.effort` | Reasoning effort level (e.g. `"high"`) — renders as a dim `·<level>` suffix, suppressed for `"medium"`. |
+| `scanline.session.id` / `.name` / `.agent` | Session identity. |
+| `scanline.session.color` | The resolved session border color (also injected as `--session-color`/`--session-color-dim`, above). |
+| `scanline.session.color_name` | The `/color` name when known (e.g. `"purple"`), regardless of whether it was actually used — see `[color] session` above. |
+| `scanline.session.color_source` | Where `color` came from: `"color"` (a known `/color` name, `follow` mode) or `"hash"` (the session-id hash). |
+| `scanline.rate.five_hour` / `.seven_day` | 5-hour/7-day rate-limit windows (`used_pct`, `resets_at`). |
+| `scanline.rate.overage` / `.overage_amount` | Whether the 5-hour window is spent, and the balance/spend amount shown instead. |
+| `scanline.git.*` | Branch, ahead/behind, dirty/modified/added/deleted/untracked counts, diff line counts, worktree name. |
+| `scanline.workspace.*` | Project root, display path, subdir, lines changed, active tool, running-agent count. |
+| `scanline.api_status.components` / `.incidents` | Anthropic statuspage component states and hourly incidents. |
+| `scanline.vim_mode` | Vim mode indicator, when known. |
+| `scanline.messages` | Pending notification messages. |
+| `scanline.pr.number` / `.url` / `.review_state` / `.kind` | The current branch's pull/merge request, when known (`kind` is GitLab-only, `"mr"`; absent for GitHub). No default widget. |
+| `scanline.remote_session_id` | Remote session id, when Claude Code reports one. No default widget. |
 
 Run `claude-scanline eject`, uncomment that block in the ejected `style.css`, and every widget gets a bordered frame in the session's dimmed accent color.

@@ -7,16 +7,16 @@ use std::path::Path;
 
 use crate::bridge;
 use crate::cache::{self, read_or_refresh};
-use crate::color::session_color;
-use crate::config::AppConfig;
+use crate::color::{Rgb, named_session_color, session_color};
+use crate::config::{AppConfig, SessionColorMode};
 use crate::git;
 use crate::sources::cache_path;
 use crate::stdin::StdinData;
 use crate::timeutil::parse_iso_to_unix_secs;
 use crate::transcript;
 use crate::values::{
-    ApiStatusValues, ContextValues, GitValues, ModelValues, OverageValues, QuotaValues, RateValues,
-    ScanlineValues, SessionValues, WindowValues, WorkspaceValues,
+    ApiStatusValues, ContextValues, GitValues, ModelValues, OverageValues, PrValues, QuotaValues,
+    RateValues, ScanlineValues, SessionColorSource, SessionValues, WindowValues, WorkspaceValues,
 };
 
 pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
@@ -76,7 +76,8 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
             .and_then(|e| e.data.as_u64())
             .unwrap_or(0);
 
-        let (info, new_off) = transcript::read_transcript(path, start_offset);
+        let (info, new_off) =
+            transcript::read_transcript(path, start_offset, Some(data.session_id.as_str()));
 
         // Save new offset back to cache
         if let Some(cache_p) = cache_path(&offset_cache_key) {
@@ -93,6 +94,50 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
         (transcript::TranscriptInfo::default(), 0)
     };
     let _ = new_offset; // used indirectly via cache write above
+
+    // ── Session color (/color) ────────────────────────────────────────────────
+    // Persisted separately from transcript-pos: a colour seen in an earlier
+    // delta must be remembered across renders. Seeding here (a full rescan
+    // when no colour entry exists at all) is independent of activity seeding
+    // below — it must never reset agent-pos or replay old subagent touches.
+    let color_cache_key = format!("session-color-{}.json", data.session_id);
+    let color_entry = cache_path(&color_cache_key).and_then(|p| cache::read_cache(&p));
+    let seed_color = color_entry.is_none();
+    let mut color_name: Option<String> = color_entry
+        .as_ref()
+        .and_then(|e| e.data.as_str())
+        .map(str::to_string);
+
+    if seed_color {
+        if let Some(path_str) = data.transcript_path.as_deref() {
+            let (seed_info, _) =
+                transcript::read_transcript(Path::new(path_str), 0, Some(data.session_id.as_str()));
+            color_name = seed_info.agent_color;
+        }
+        if let Some(cache_p) = cache_path(&color_cache_key) {
+            let entry = cache::CacheEntry {
+                fetched_at: cache::now_secs(),
+                ttl_secs: 86400,
+                data: match &color_name {
+                    Some(name) => serde_json::Value::String(name.clone()),
+                    None => serde_json::Value::Null,
+                },
+            };
+            let _ = cache::write_cache_atomic(&cache_p, &entry);
+        }
+    }
+
+    if let Some(delta_color) = transcript_info.agent_color {
+        if let Some(cache_p) = cache_path(&color_cache_key) {
+            let entry = cache::CacheEntry {
+                fetched_at: cache::now_secs(),
+                ttl_secs: 86400,
+                data: serde_json::Value::String(delta_color.clone()),
+            };
+            let _ = cache::write_cache_atomic(&cache_p, &entry);
+        }
+        color_name = Some(delta_color);
+    }
 
     // ── Git info / activity locus ─────────────────────────────────────────────
     let cwd = data
@@ -131,7 +176,11 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
     let mut candidates: Vec<String> = if seeding {
         data.transcript_path
             .as_deref()
-            .map(|p| transcript::read_transcript(Path::new(p), 0).0.touched_files)
+            .map(|p| {
+                transcript::read_transcript(Path::new(p), 0, None)
+                    .0
+                    .touched_files
+            })
             .unwrap_or_default()
     } else {
         transcript_info.touched_files.clone()
@@ -206,6 +255,27 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
     // ── Model name ────────────────────────────────────────────────────────────
     let model_name = format_model_name(&data.model.id, &data.model.display_name, ctx_size);
 
+    // ── New stdin inputs (fast/thinking/effort, exceeds_200k, pr, remote) ──────
+    let fast = data.fast_mode.unwrap_or(false);
+    let thinking = data
+        .thinking
+        .as_ref()
+        .and_then(|t| t.enabled)
+        .unwrap_or(false);
+    let effort = data
+        .effort
+        .as_ref()
+        .and_then(|e| e.level.as_deref())
+        .map(str::to_lowercase);
+    let exceeds_200k = data.exceeds_200k_tokens.unwrap_or(false);
+    let pr = data.pr.as_ref().map(|p| PrValues {
+        number: p.number,
+        url: p.url.clone(),
+        review_state: p.review_state.clone(),
+        kind: p.kind.clone(),
+    });
+    let remote_session_id = data.remote.as_ref().and_then(|r| r.session_id.clone());
+
     // ── Cached data sources ───────────────────────────────────────────────────
     let status_data = cache_path("status.json")
         .and_then(|p| read_or_refresh(&p, "status"))
@@ -255,7 +325,11 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
     let now_secs = cache::now_secs();
 
     // ── Session border color ──────────────────────────────────────────────────
-    let border_color = session_color(&data.session_id);
+    let (border_color, color_source) = resolve_session_color(
+        config.color.session,
+        color_name.as_deref(),
+        &data.session_id,
+    );
 
     // ── Worktree name resolution ───────────────────────────────────────────────
     // Worktree name: stdin (Claude-managed worktrees) first, else filesystem
@@ -345,18 +419,24 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
             used_pct,
             remaining_pct,
             size: ctx_size,
+            exceeds_200k,
         },
         model: ModelValues {
             id: data.model.id.clone(),
             display_name: data.model.display_name.clone(),
             short: model_name,
             quota,
+            fast,
+            thinking,
+            effort,
         },
         session: SessionValues {
             id: data.session_id.clone(),
             name: transcript_info.session_name.clone(),
             agent: data.agent.as_ref().map(|a| a.name.clone()),
             color: border_color,
+            color_name,
+            color_source,
         },
         rate: RateValues {
             five_hour: data.rate_limits.as_ref().map(|_| WindowValues {
@@ -404,6 +484,8 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
         },
         vim_mode: data.vim.as_ref().map(|v| v.mode.clone()),
         messages: Vec::new(),
+        pr,
+        remote_session_id,
     }
 }
 
@@ -413,6 +495,30 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
 // rather than in `widgets/`. Most stay `pub` so `tests/collect_test.rs` can
 // exercise them directly; `extract_components` has no external caller or
 // test and stays private.
+
+/// Resolves the rendered session color and where it came from. `Follow`
+/// mode maps a known `/color` name to its fixed palette entry
+/// (`color::named_session_color`) and reports `SessionColorSource::Color`;
+/// `Hash` mode ignores `color_name` entirely, and `Follow` mode falls back
+/// the same way when `color_name` is absent or unrecognized — both land on
+/// today's `session_color` hash with `SessionColorSource::Hash`.
+///
+/// `pub` (not `pub(crate)`) to match this module's other pure helpers
+/// (`format_model_name`, `shorten_path`, ...), which are `pub` solely so
+/// `tests/session_color_test.rs` can exercise them directly as integration
+/// tests — `pub(crate)` items aren't visible outside the crate.
+pub fn resolve_session_color(
+    mode: SessionColorMode,
+    color_name: Option<&str>,
+    session_id: &str,
+) -> (Rgb, SessionColorSource) {
+    if mode == SessionColorMode::Follow
+        && let Some(rgb) = color_name.and_then(named_session_color)
+    {
+        return (rgb, SessionColorSource::Color);
+    }
+    (session_color(session_id), SessionColorSource::Hash)
+}
 
 /// A per-model quota meter from the OAuth usage endpoint.
 #[derive(Debug, PartialEq)]

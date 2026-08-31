@@ -107,6 +107,46 @@ fn collect_serialises_to_nested_json() {
 }
 
 #[test]
+fn collect_maps_new_stdin_fields() {
+    let json_str = r#"{
+        "model": {"id": "claude-opus-4-6", "display_name": "Opus"},
+        "session_id": "collect-test-new-inputs",
+        "version": "2.1.80",
+        "fast_mode": true,
+        "thinking": {"enabled": true},
+        "effort": {"level": "HIGH"},
+        "exceeds_200k_tokens": true,
+        "pr": {
+            "number": 42,
+            "url": "https://github.com/example/repo/pull/42",
+            "review_state": "approved",
+            "kind": null
+        },
+        "remote": {"session_id": "remote-abc"}
+    }"#;
+    let data: StdinData = serde_json::from_str(json_str).unwrap();
+    let config = AppConfig::default();
+    let values = with_collect_env(json!({"limits": []}), || collect(&data, &config));
+
+    assert!(values.model.fast);
+    assert!(values.model.thinking);
+    // "HIGH" arrives lowercased.
+    assert_eq!(values.model.effort.as_deref(), Some("high"));
+    assert!(values.context.exceeds_200k);
+
+    let pr = values.pr.expect("pr should be Some");
+    assert_eq!(pr.number, Some(42));
+    assert_eq!(
+        pr.url.as_deref(),
+        Some("https://github.com/example/repo/pull/42")
+    );
+    assert_eq!(pr.review_state.as_deref(), Some("approved"));
+    assert_eq!(pr.kind, None);
+
+    assert_eq!(values.remote_session_id.as_deref(), Some("remote-abc"));
+}
+
+#[test]
 fn collect_quota_from_oauth_usage_cache() {
     let json_str = r#"{
         "model": {"id": "claude-fable-5", "display_name": "Fable 5"},
@@ -139,6 +179,7 @@ fn values_round_trip_serde() {
             used_pct: 12.5,
             remaining_pct: 87.5,
             size: 200_000,
+            exceeds_200k: false,
         },
         model: ModelValues {
             id: "claude-opus-4-6".to_string(),
@@ -148,12 +189,17 @@ fn values_round_trip_serde() {
                 pct: 11.0,
                 resets_at: Some(1_712_000_000),
             }),
+            fast: false,
+            thinking: false,
+            effort: None,
         },
         session: SessionValues {
             id: "sess-1".to_string(),
             name: Some("my session".to_string()),
             agent: None,
             color: Rgb(0x33, 0xaa, 0xff),
+            color_name: None,
+            color_source: SessionColorSource::Hash,
         },
         rate: RateValues {
             five_hour: Some(WindowValues {
@@ -169,6 +215,8 @@ fn values_round_trip_serde() {
         api_status: ApiStatusValues::default(),
         vim_mode: None,
         messages: vec![],
+        pr: None,
+        remote_session_id: None,
     };
 
     let json = serde_json::to_string(&values).unwrap();
@@ -295,4 +343,114 @@ fn shorten_path_deep() {
 fn shorten_path_no_home() {
     let result = shorten_path("/var/lib/some/deep/path", "/Users/alice");
     assert_eq!(result, "/\u{2026}/deep/path");
+}
+
+// ─── /color persistence (Plan 3, Task 2) ────────────────────────────────────
+
+fn stdin_with_transcript(session_id: &str, transcript_path: &Path) -> StdinData {
+    let json = format!(
+        r#"{{
+            "model": {{"id": "claude-opus-4-6", "display_name": "Opus"}},
+            "session_id": "{session_id}",
+            "version": "2.1.80",
+            "transcript_path": {}
+        }}"#,
+        serde_json::to_string(transcript_path.to_str().unwrap()).unwrap()
+    );
+    serde_json::from_str(&json).unwrap()
+}
+
+#[test]
+fn collect_persists_color_across_renders() {
+    let session_id = "collect-color-persist";
+    with_collect_env(json!({"limits": []}), || {
+        let tmp = TempDir::new().unwrap();
+        let transcript_path = tmp.path().join("transcript.jsonl");
+        std::fs::write(
+            &transcript_path,
+            format!(
+                "{}\n",
+                json!({"type": "agent-color", "agentColor": "purple", "sessionId": session_id})
+            ),
+        )
+        .unwrap();
+
+        let data = stdin_with_transcript(session_id, &transcript_path);
+        let config = AppConfig::default();
+
+        let cache_home = std::env::var("XDG_CACHE_HOME").unwrap();
+        let color_path = Path::new(&cache_home)
+            .join("claude-scanline")
+            .join(format!("session-color-{session_id}.json"));
+
+        let _ = collect(&data, &config);
+        let entry: CacheEntry =
+            serde_json::from_str(&std::fs::read_to_string(&color_path).unwrap()).unwrap();
+        assert_eq!(entry.data, json!("purple"));
+
+        // Second render: transcript unchanged, delta is empty. The colour
+        // must still be reported from the persisted cache entry.
+        let _ = collect(&data, &config);
+        let entry2: CacheEntry =
+            serde_json::from_str(&std::fs::read_to_string(&color_path).unwrap()).unwrap();
+        assert_eq!(entry2.data, json!("purple"));
+    });
+}
+
+#[test]
+fn collect_seeds_color_without_touching_activity() {
+    let session_id = "collect-color-seed";
+    with_collect_env(json!({"limits": []}), || {
+        let tmp = TempDir::new().unwrap();
+        let transcript_path = tmp.path().join("transcript.jsonl");
+
+        // The /color record sits before the cached transcript-pos offset, so
+        // the normal incremental delta scan can't see it — only the
+        // independent seed-color rescan (from offset 0) can.
+        let color_line =
+            json!({"type": "agent-color", "agentColor": "orange", "sessionId": session_id})
+                .to_string();
+        let after_line = json!({"type": "custom-title", "title": "hi"}).to_string();
+        std::fs::write(&transcript_path, format!("{color_line}\n{after_line}\n")).unwrap();
+        let offset_past_color = (color_line.len() + 1) as u64;
+
+        let cache_home = std::env::var("XDG_CACHE_HOME").unwrap();
+        let cache_dir = Path::new(&cache_home).join("claude-scanline");
+
+        seed_cache(
+            Path::new(&cache_home),
+            &format!("transcript-pos-{session_id}.json"),
+            json!(offset_past_color),
+        );
+        // Activity entry + agent-pos already present, so activity seeding
+        // (the unrelated `seeding` flag in `collect`) must stay off.
+        seed_cache(
+            Path::new(&cache_home),
+            &format!("activity-{session_id}.json"),
+            serde_json::Value::Null,
+        );
+        seed_cache(
+            Path::new(&cache_home),
+            &format!("agent-pos-{session_id}.json"),
+            json!({}),
+        );
+
+        let agent_pos_path = cache_dir.join(format!("agent-pos-{session_id}.json"));
+        let before_bytes = std::fs::read(&agent_pos_path).unwrap();
+
+        let data = stdin_with_transcript(session_id, &transcript_path);
+        let config = AppConfig::default();
+        let _ = collect(&data, &config);
+
+        let color_path = cache_dir.join(format!("session-color-{session_id}.json"));
+        let entry: CacheEntry =
+            serde_json::from_str(&std::fs::read_to_string(&color_path).unwrap()).unwrap();
+        assert_eq!(entry.data, json!("orange"));
+
+        let after_bytes = std::fs::read(&agent_pos_path).unwrap();
+        assert_eq!(
+            before_bytes, after_bytes,
+            "agent-pos file must be untouched by color seeding"
+        );
+    });
 }

@@ -88,6 +88,7 @@ fn main() {
     if std::io::stdin().read_to_string(&mut input).is_err() {
         return;
     }
+    claude_scanline::debug::dump_stdin(&input);
     let data: stdin::StdinData = match serde_json::from_str(&input) {
         Ok(d) => d,
         Err(_) => return,

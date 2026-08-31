@@ -73,3 +73,92 @@ fn parse_stdin_missing_optional_fields() {
     assert!(data.worktree.is_none());
     assert!(data.transcript_path.is_none());
 }
+
+#[test]
+fn parses_new_fields_when_present() {
+    let json = r#"{
+        "model": {"id": "claude-opus-4-6", "display_name": "Opus"},
+        "session_id": "abc123",
+        "version": "2.1.80",
+        "fast_mode": true,
+        "effort": {"level": "high"},
+        "thinking": {"enabled": true},
+        "exceeds_200k_tokens": true,
+        "pr": {
+            "number": 42,
+            "url": "https://github.com/example/repo/pull/42",
+            "review_state": "approved",
+            "kind": null
+        },
+        "remote": {"session_id": "remote-abc"}
+    }"#;
+    let data: StdinData = serde_json::from_str(json).unwrap();
+    assert_eq!(data.fast_mode, Some(true));
+    assert_eq!(data.effort.as_ref().unwrap().level.as_deref(), Some("high"));
+    assert_eq!(data.thinking.as_ref().unwrap().enabled, Some(true));
+    assert_eq!(data.exceeds_200k_tokens, Some(true));
+    let pr = data.pr.as_ref().unwrap();
+    assert_eq!(pr.number, Some(42));
+    assert_eq!(
+        pr.url.as_deref(),
+        Some("https://github.com/example/repo/pull/42")
+    );
+    assert_eq!(pr.review_state.as_deref(), Some("approved"));
+    assert_eq!(pr.kind, None);
+    assert_eq!(
+        data.remote.as_ref().unwrap().session_id.as_deref(),
+        Some("remote-abc")
+    );
+}
+
+#[test]
+fn new_fields_absent_is_ok() {
+    let json = r#"{
+        "model": {"id": "claude-opus-4-6", "display_name": "Opus"},
+        "session_id": "abc123",
+        "version": "2.1.80"
+    }"#;
+    let data: StdinData = serde_json::from_str(json).unwrap();
+    assert!(data.fast_mode.is_none());
+    assert!(data.effort.is_none());
+    assert!(data.thinking.is_none());
+    assert!(data.exceeds_200k_tokens.is_none());
+    assert!(data.pr.is_none());
+    assert!(data.remote.is_none());
+}
+
+#[test]
+fn wrong_shape_new_fields_parse_as_none() {
+    let cases = [
+        r#"{"fast_mode": "yes"}"#,
+        r#"{"effort": "high"}"#,
+        r#"{"thinking": true}"#,
+        r#"{"exceeds_200k_tokens": 1}"#,
+        r#"{"pr": "none"}"#,
+        r#"{"remote": []}"#,
+    ];
+    for extra in cases {
+        // Each case is a standalone `{"field": ...}` object; strip its outer
+        // braces so it can be spliced in as extra fields alongside the base
+        // payload below.
+        let extra_body = &extra[1..extra.len() - 1];
+        let json = format!(
+            r#"{{
+                "model": {{"id": "claude-opus-4-6", "display_name": "Opus"}},
+                "session_id": "abc123",
+                "version": "2.1.80",
+                {extra_body}
+            }}"#
+        );
+        let data: StdinData = serde_json::from_str(&json)
+            .unwrap_or_else(|e| panic!("expected parse to succeed for {extra}: {e}"));
+        assert_eq!(data.model.id, "claude-opus-4-6");
+        assert_eq!(data.session_id, "abc123");
+        assert!(data.fast_mode.is_none());
+        assert!(data.effort.is_none());
+        assert!(data.thinking.is_none());
+        assert!(data.exceeds_200k_tokens.is_none());
+        assert!(data.pr.is_none());
+        assert!(data.remote.is_none());
+    }
+}

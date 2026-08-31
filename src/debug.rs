@@ -63,6 +63,41 @@ pub fn log(msg: &str) {
     let _ = writeln!(f, "{ts} {msg}");
 }
 
+/// Append the raw stdin payload to `<cache dir>/stdin-dump.jsonl` when the
+/// env var `CLAUDE_STATUSLINE_DUMP_STDIN` is set (non-empty). Called right
+/// after stdin is read, before it is parsed, so an unparseable payload is
+/// still captured. This is a debug affordance — any failure (no cache dir,
+/// can't create it, can't write) is silently ignored and must never break a
+/// render.
+pub fn dump_stdin(raw: &str) {
+    // Deliberately non-empty-required rather than `CLAUDE_STATUSLINE_DEBUG`'s
+    // `.is_ok()` idiom above: an empty value (e.g. `CLAUDE_STATUSLINE_DUMP_STDIN=`
+    // left over in an exported shell env) should not silently turn dumping on.
+    if std::env::var("CLAUDE_STATUSLINE_DUMP_STDIN")
+        .unwrap_or_default()
+        .is_empty()
+    {
+        return;
+    }
+    let Some(dir) = crate::cache::cache_dir() else {
+        return;
+    };
+    // Unlike log_path()/log(), this can be the very first thing that ever
+    // touches the cache dir (e.g. the payload fails to parse before any
+    // cache read/write runs), so it can't assume the directory exists.
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let Ok(mut f) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("stdin-dump.jsonl"))
+    else {
+        return;
+    };
+    let _ = writeln!(f, "{raw}");
+}
+
 /// Convenience macro for formatted debug logging.
 #[macro_export]
 macro_rules! debug_log {

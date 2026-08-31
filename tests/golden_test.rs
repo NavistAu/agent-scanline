@@ -18,24 +18,37 @@ use claude_scanline::widgets::native;
 const WIDTHS: [usize; 8] = [60, 80, 100, 120, 135, 160, 200, 250];
 
 fn fixture_values() -> ScanlineValues {
-    let raw =
-        std::fs::read_to_string(fixture_path()).expect("read tests/golden/fixture_values.json");
+    load_fixture(fixture_path())
+}
 
-    // Serde round-trip guard (Task 10 carry-forward): the value structs lack
-    // `deny_unknown_fields`, so a misspelled key in the fixture would
-    // silently deserialize to a default instead of erroring. Re-serializing
-    // the parsed struct and diffing against the raw `serde_json::Value`
-    // catches that.
-    let parsed: ScanlineValues = serde_json::from_str(&raw).expect("parse fixture_values.json");
-    let raw_value: serde_json::Value = serde_json::from_str(&raw).expect("parse fixture as Value");
+/// Plan 3 Task 5's second fixture: `session.color_name`/`color`/`color_source`
+/// exercise the `/color` record end to end, plus `model.fast`/`thinking`/
+/// `effort` and `context.exceeds_200k` — every new input from plan 3 at once.
+fn fixture_values_color() -> ScanlineValues {
+    load_fixture(fixture_color_path())
+}
+
+/// Shared by both fixtures: parse, then apply the same serde round-trip guard
+/// (Task 10 carry-forward) — the value structs lack `deny_unknown_fields`, so
+/// a misspelled key in the fixture would silently deserialize to a default
+/// instead of erroring. Re-serializing the parsed struct and diffing against
+/// the raw `serde_json::Value` catches that.
+fn load_fixture(path: std::path::PathBuf) -> ScanlineValues {
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+
+    let parsed: ScanlineValues = serde_json::from_str(&raw).unwrap_or_else(|e| {
+        panic!("parse {path:?}: {e}");
+    });
+    let raw_value: serde_json::Value =
+        serde_json::from_str(&raw).unwrap_or_else(|e| panic!("parse {path:?} as Value: {e}"));
     let roundtrip_value: serde_json::Value =
         serde_json::to_value(&parsed).expect("serialize ScanlineValues");
     assert_eq!(
         roundtrip_value, raw_value,
-        "fixture_values.json doesn't round-trip through ScanlineValues — check for misspelled \
-         or stale keys (the value structs have no deny_unknown_fields, so a typo silently drops \
-         a field to its Default instead of erroring), or a field was added to ScanlineValues \
-         without updating the fixture"
+        "{path:?} doesn't round-trip through ScanlineValues — check for misspelled or stale \
+         keys (the value structs have no deny_unknown_fields, so a typo silently drops a field \
+         to its Default instead of erroring), or a field was added to ScanlineValues without \
+         updating the fixture"
     );
 
     parsed
@@ -45,12 +58,20 @@ fn fixture_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture_values.json")
 }
 
+fn fixture_color_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture_values_color.json")
+}
+
 fn legacy_path(width: usize) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/legacy/w{width}.ans"))
 }
 
 fn new_path(width: usize) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/new/w{width}.ans"))
+}
+
+fn new_color_path(width: usize) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/new/color-w{width}.ans"))
 }
 
 fn default_defaults(session_color: Rgb) -> Vec<(String, String)> {
@@ -228,6 +249,149 @@ fn self_snapshot_across_eight_widths() {
             );
         }
     }
+}
+
+/// `$COLUMNS` widths snapshotted for the color fixture — a subset of `WIDTHS`
+/// (Task 5 only asks for 120 and 200, not the full sweep).
+const COLOR_WIDTHS: [usize; 2] = [120, 200];
+
+#[test]
+fn self_snapshot_color_fixture() {
+    let values = fixture_values_color();
+    let update = update_golden_requested();
+
+    for width in COLOR_WIDTHS {
+        let root_width = statusline_width(width);
+        let rows = render_rows(&values, root_width);
+        let joined = rows.join("\n") + "\n";
+        let path = new_color_path(width);
+
+        if update {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &joined).unwrap();
+            continue;
+        }
+
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+            panic!(
+                "read {path:?}: {e} — run `UPDATE_GOLDEN=1 cargo test --test golden_test \
+                 self_snapshot_color_fixture` to generate it, then review with `git diff \
+                 tests/golden/new/` before committing"
+            )
+        });
+        if joined != expected {
+            let row = first_differing_line(&joined, &expected);
+            panic!(
+                "width {width}: rendered output no longer matches tests/golden/new/color-w{width}.ans \
+                 (first differing row: {row:?}) — run `UPDATE_GOLDEN=1 cargo test --test \
+                 golden_test self_snapshot_color_fixture` to accept, then review the change with \
+                 `git diff tests/golden/new/` before committing"
+            );
+        }
+    }
+}
+
+/// Cell-level assertions the plan calls out by name (Task 5): the border's
+/// session color reflects the resolved `named_session_color("orange")`, and
+/// row 1 carries both the fast (⚡) and thinking (💭) glyphs — independent of
+/// whether `UPDATE_GOLDEN` is set, since these hold for freshly rendered rows
+/// too, not just the frozen snapshot. "orange" (not "purple") is deliberate:
+/// the fixture's session id happens to hash to the same RGB as the "purple"
+/// `/color` name, so a "purple" assertion here couldn't distinguish the
+/// resolved-by-name path from a broken one that silently fell back to the
+/// hash — "orange" doesn't collide, so this is load-bearing.
+#[test]
+fn color_fixture_cell_assertions() {
+    let values = fixture_values_color();
+    let root_width = statusline_width(200);
+    let rows = render_rows(&values, root_width);
+    let cells = parse_rows(&rows);
+
+    let expected_border_fg =
+        claude_scanline::color::named_session_color("orange").expect("\"orange\" is a named color");
+    let border_cell = &cells[0][0];
+    assert_eq!(
+        border_cell.ch, '▐',
+        "row 0 col 0 should be the left border glyph"
+    );
+    assert_eq!(
+        border_cell.style.fg,
+        Some(expected_border_fg),
+        "border fg should be the resolved session color for \"orange\""
+    );
+
+    let row1_text: String = cells[1].iter().map(|c| c.ch).collect();
+    assert!(
+        row1_text.contains('⚡'),
+        "row 1 should contain the fast-mode glyph: {row1_text:?}"
+    );
+    assert!(
+        row1_text.contains('💭'),
+        "row 1 should contain the thinking glyph: {row1_text:?}"
+    );
+}
+
+/// Coordinator close-out follow-up 1: pins the `#[serde(default)]` guarantee
+/// plan 3 relies on. Deserializes a pre-plan-3-shaped `ScanlineValues` JSON
+/// body — one that predates `model.fast`/`.thinking`/`.effort`,
+/// `context.exceeds_200k`, `session.color_name`/`.color_source`, and the
+/// top-level `pr`/`remote_session_id` — and asserts every one of those eight
+/// fields falls back to its default. Without this, deleting any of the
+/// `#[serde(default)]` attributes Task 4 added would leave the rest of the
+/// suite green (every other fixture sets them explicitly) until a real,
+/// older Claude Code payload broke in the field.
+#[test]
+fn missing_plan3_fields_deserialize_to_defaults() {
+    let pre_plan3 = r##"{
+        "now": 1700000000,
+        "context": { "used_pct": 42.0, "remaining_pct": 58.0, "size": 200000 },
+        "model": { "id": "claude-fable-5", "display_name": "Fable", "short": "Fable5-200K", "quota": null },
+        "session": { "id": "golden-session-0001", "name": null, "agent": null, "color": "#cc66ff" },
+        "rate": { "five_hour": null, "seven_day": null, "overage": false, "overage_amount": null },
+        "git": {
+            "branch": "main", "ahead": 0, "behind": 0, "dirty": false,
+            "modified": 0, "added": 0, "deleted": 0, "untracked": 0,
+            "lines_added": 0, "lines_removed": 0, "files_changed": 0, "worktree": null
+        },
+        "workspace": {
+            "project_root": "/tmp/x", "path": "/tmp/x", "subdir": "", "in_worktree": false,
+            "lines_added": 0, "lines_removed": 0, "active_tool": null, "running_agents": 0
+        },
+        "api_status": { "components": [], "incidents": [] },
+        "vim_mode": null,
+        "messages": []
+    }"##;
+
+    let values: ScanlineValues =
+        serde_json::from_str(pre_plan3).expect("pre-plan-3 body should still deserialize");
+
+    assert!(!values.model.fast, "model.fast should default to false");
+    assert!(
+        !values.model.thinking,
+        "model.thinking should default to false"
+    );
+    assert_eq!(
+        values.model.effort, None,
+        "model.effort should default to None"
+    );
+    assert!(
+        !values.context.exceeds_200k,
+        "context.exceeds_200k should default to false"
+    );
+    assert_eq!(
+        values.session.color_name, None,
+        "session.color_name should default to None"
+    );
+    assert_eq!(
+        values.session.color_source,
+        claude_scanline::values::SessionColorSource::Hash,
+        "session.color_source should default to Hash"
+    );
+    assert!(values.pr.is_none(), "pr should default to None");
+    assert_eq!(
+        values.remote_session_id, None,
+        "remote_session_id should default to None"
+    );
 }
 
 #[test]

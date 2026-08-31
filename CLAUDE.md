@@ -22,7 +22,7 @@ Single Rust binary (`claude-scanline`) with a companion library crate (`claude_s
 
 ### Execution modes
 
-1. **Statusline mode** (default, no args): reads Claude Code's JSON status blob from stdin, renders an ANSI statusline (2 rows with the default layout, but the layout is configurable) to stdout. This path is **synchronous only** — no network calls. `--verbose` turns on debug logging for this one run without touching `config.toml`.
+1. **Statusline mode** (default, no args): reads Claude Code's JSON status blob from stdin, renders an ANSI statusline (2 rows with the default layout, but the layout is configurable) to stdout. This path is **synchronous only** — no network calls. `--verbose` turns on debug logging for this one run without touching `config.toml`. `CLAUDE_STATUSLINE_DUMP_STDIN` (any non-empty value) appends the raw stdin payload to `<cache dir>/stdin-dump.jsonl`, captured before parsing so an unparseable payload is still recorded — a debug affordance for seeing what Claude Code actually sent, independent of `debug`/`--verbose`.
 2. **Refresh mode** (`claude-scanline refresh <source>`): fetches one external data source and writes it to the XDG cache. Spawned as a detached background subprocess by the statusline path when cached data is stale.
 3. **Eject** (`claude-scanline eject [--force]`): writes the built-in default `layout.html`/`style.css` to the XDG config dir as a starting point for customization; skips a file that already exists unless `--force` is given.
 
@@ -82,6 +82,16 @@ Two extra signal paths keep this accurate in practice:
   Each render scans their deltas (per-file offsets in
   `agent-pos-<session>.json`, mtime-ordered) and their touches take
   precedence over main-loop ones in the reverse walk.
+
+Session colour (the `/color` record) is cached separately, in
+`session-color-<session>.json` beside `activity-<session>.json`, and seeds
+the same way — a missing cache entry triggers one full rescan of the
+transcript from offset 0 to pick up a `/color` set before this binary ever
+ran, with a null-data marker written when nothing resolves so the scan
+never repeats. It's a distinct rule from activity seeding above: the two
+caches are independent (one entry existing never implies the other does),
+so a session with a colour but no activity locus (or vice versa) seeds only
+the missing half.
 
 ### The layout engine (`render.rs`, `markup.rs`, `style/`, `layout.rs`, `grid.rs`, `paint.rs`)
 
