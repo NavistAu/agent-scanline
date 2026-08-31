@@ -175,4 +175,9 @@ fn values_round_trip_serde() {
     assert_eq!(round_tripped.context.used_pct, values.context.used_pct);
     assert_eq!(round_tripped.session.color, values.session.color);
     assert_eq!(round_tripped.model.quota.unwrap().pct, 11.0);
+
+    // The documented Rgb serde contract is "#rrggbb" — bare hex without the
+    // leading `#` must be rejected, not silently accepted.
+    let bare_hex = r#""33aaff""#;
+    assert!(serde_json::from_str::<claude_scanline::color::Rgb>(bare_hex).is_err());
 }

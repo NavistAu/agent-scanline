@@ -64,6 +64,8 @@ fn main() {
     // C5: status sparkline + dots (Droppable 24)
     // C3: git diff + branch (rendered before layout so the column can size to
     // content — a worktree name would be useless truncated to a fixed 18).
+    // Temporary: main.rs still renders through the old column functions until
+    // Task 13; this rebuilds their input shape from ScanlineValues.
     let git_info = git::GitInfo {
         branch: values.git.branch.clone(),
         ahead: values.git.ahead,
@@ -215,6 +217,8 @@ fn main() {
     let seven_day_remaining_secs = seven_day_resets_at.saturating_sub(values.now);
 
     let (c2_top, c2_bot) = if values.rate.overage {
+        // Temporary: main.rs still renders through the old column functions
+        // until Task 13; this rebuilds their input shape from ScanlineValues.
         let overage_amount = match &values.rate.overage_amount {
             Some(ov) if ov.kind == "balance" => OverageAmount::Balance(ov.value),
             Some(ov) if ov.kind == "spent" => OverageAmount::Spent(ov.value),

@@ -12,8 +12,10 @@ impl Rgb {
         format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
     }
 
+    /// Parses `#rrggbb` — the leading `#` is required, matching `to_hex`'s
+    /// output exactly (the serde contract is "#rrggbb", not bare hex).
     fn from_hex(s: &str) -> Option<Rgb> {
-        let s = s.trim_start_matches('#');
+        let s = s.strip_prefix('#')?;
         if s.len() != 6 {
             return None;
         }

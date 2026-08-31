@@ -82,8 +82,11 @@ pub struct GitValues {
     pub added: u32,
     pub deleted: u32,
     pub untracked: u32,
+    /// Total lines added in unstaged diff (from comb, 0 on subprocess fallback).
     pub lines_added: u64,
+    /// Total lines removed in unstaged diff (from comb, 0 on subprocess fallback).
     pub lines_removed: u64,
+    /// Total changed file count: staged + unstaged (from comb, 0 on subprocess fallback).
     pub files_changed: u32,
     pub worktree: Option<String>,
 }

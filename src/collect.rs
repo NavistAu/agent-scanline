@@ -253,7 +253,7 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
         .unwrap_or_else(|| empty_incidents.as_array().unwrap())
         .clone();
 
-    // ── Time remaining calculations ───────────────────────────────────────────
+    // ── Current time ─────────────────────────────────────────────────────────
     let now_secs = cache::now_secs();
 
     // ── Session border color ──────────────────────────────────────────────────
