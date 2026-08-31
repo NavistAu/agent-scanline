@@ -14,6 +14,7 @@ pub mod render;
 pub mod sources;
 pub mod stdin;
 pub mod style;
+pub mod timeutil;
 pub mod transcript;
 pub mod values;
 pub mod widgets;

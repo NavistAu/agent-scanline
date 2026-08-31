@@ -1,7 +1,6 @@
 use claude_scanline::cache::{CacheEntry, now_secs, write_cache_atomic};
 use claude_scanline::collect::{
-    ModelMeter, autocompact_adjusted_usage, collect, find_model_meter, format_model_name,
-    shorten_path,
+    autocompact_adjusted_usage, collect, find_model_meter, format_model_name, shorten_path,
 };
 use claude_scanline::config::AppConfig;
 use claude_scanline::stdin::StdinData;
@@ -273,16 +272,6 @@ fn find_model_meter_null_data() {
         find_model_meter(&serde_json::Value::Null, "claude-fable-5", "Fable 5"),
         None
     );
-}
-
-#[test]
-fn model_meter_type_is_public() {
-    // ModelMeter fields are part of collect's public API, used by main.rs.
-    let m = ModelMeter {
-        pct: 1.0,
-        resets_at_secs: None,
-    };
-    assert_eq!(m.pct, 1.0);
 }
 
 // ── shorten_path ─────────────────────────────────────────────────────────────

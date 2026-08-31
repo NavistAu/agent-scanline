@@ -1,3 +1,10 @@
+//! Debug logging is intentionally loud on stderr — Claude Code captures a
+//! statusline command's stderr, so that's the delivery mechanism, not a
+//! side channel (spec §7). Use `--verbose` for a one-off run when you want
+//! to see what a render decided without touching `config.toml`; leave
+//! `debug = false` (the default) otherwise, since every enabled render logs
+//! a line per widget plus timing, every time.
+
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::OnceLock;
@@ -13,7 +20,18 @@ static LOG_PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
 /// §7) and the file sink; there is no file-only mode.
 pub fn init(config_debug: bool, verbose: bool) {
     let enabled = std::env::var("CLAUDE_STATUSLINE_DEBUG").is_ok() || config_debug || verbose;
-    let _ = DEBUG_ENABLED.set(enabled);
+    // The `.set()` call itself must always run — `debug_assert!` alone would
+    // compile the whole expression out (side effect included) in release
+    // builds. Only the "did it actually take" check is debug-only: a `false`
+    // here means some `debug_log!` fired before `init()` (via
+    // `is_enabled()`'s `get_or_init`) and pinned this to the env-var-only
+    // default, silently making this `set` a no-op — loud in dev builds so
+    // that ordering bug doesn't hide quietly in production.
+    let was_unset = DEBUG_ENABLED.set(enabled).is_ok();
+    debug_assert!(
+        was_unset,
+        "debug::init called after DEBUG_ENABLED was already read — an earlier debug_log! ran before init"
+    );
 }
 
 /// Check whether debug logging is active.

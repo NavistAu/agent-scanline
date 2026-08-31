@@ -12,12 +12,12 @@ use crate::config::AppConfig;
 use crate::git;
 use crate::sources::cache_path;
 use crate::stdin::StdinData;
+use crate::timeutil::parse_iso_to_unix_secs;
 use crate::transcript;
 use crate::values::{
     ApiStatusValues, ContextValues, GitValues, ModelValues, OverageValues, QuotaValues, RateValues,
     ScanlineValues, SessionValues, WindowValues, WorkspaceValues,
 };
-use crate::widgets::util::parse_iso_to_unix_secs;
 
 pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
     // ── Context window data ───────────────────────────────────────────────────
@@ -410,8 +410,9 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
 // ─── Pure collect-phase helpers ─────────────────────────────────────────────
 // Moved from the legacy context/status/workspace columns (deleted in Task 13) —
 // these are only ever called from `collect()` above, so they live here
-// rather than in `widgets/`. Kept `pub` (matching their former visibility)
-// so `tests/collect_test.rs` can still exercise them directly.
+// rather than in `widgets/`. Most stay `pub` so `tests/collect_test.rs` can
+// exercise them directly; `extract_components` has no external caller or
+// test and stays private.
 
 /// A per-model quota meter from the OAuth usage endpoint.
 #[derive(Debug, PartialEq)]
@@ -457,7 +458,8 @@ pub fn find_model_meter(
     None
 }
 
-/// Autocompact-adjusted context usage percentage.
+/// Autocompact-adjusted context usage percentage. No production caller —
+/// kept from the legacy context column.
 pub fn autocompact_adjusted_usage(remaining_pct: f64) -> f64 {
     let raw_used = 100.0 - remaining_pct;
     let scale = ((raw_used - 5.0) / (50.0 - 5.0)).clamp(0.0, 1.0);
@@ -504,7 +506,7 @@ fn extract_version(model_id: &str) -> String {
 }
 
 /// Extract known component statuses from a status page JSON payload.
-pub fn extract_components(data: &serde_json::Value) -> Vec<(String, String)> {
+fn extract_components(data: &serde_json::Value) -> Vec<(String, String)> {
     const KNOWN: &[(&str, &str)] = &[
         ("rwppv331jlwc", "claude.ai"),
         ("k8w3r06qmzrp", "API"),

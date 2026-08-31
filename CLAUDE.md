@@ -87,10 +87,10 @@ Two extra signal paths keep this accurate in practice:
 `text`, `widgets-auto`) and `style.css` (`style::parse::parse_stylesheet`),
 cascade them into a `StyledTree` (`style::cascade::compute` — selectors,
 `var()` custom properties, `@container` queries against known container
-widths), solve the flexbox layout with `taffy` (`layout::solve`, this
-module's only remaining pre-widget-platform code besides
-`terminal_width`/`statusline_width`), then paint every node into a
-`CellGrid` (`paint::paint`) which flattens to ANSI row strings
+widths), solve the flexbox layout with `taffy` (`layout::solve` — new code
+added by the layout engine; `terminal_width`/`statusline_width` are the only
+pre-widget-platform holdovers left in `layout.rs`), then paint every node
+into a `CellGrid` (`paint::paint`) which flattens to ANSI row strings
 (`CellGrid::to_ansi_rows`). A `@container` condition against a
 flex-derived container width that isn't known before the first solve
 triggers one extra cascade+solve pass (tier 2) — capped at two passes total,
@@ -118,8 +118,11 @@ registry, which clones the slice of `ScanlineValues` it needs:
 - `scanline.vim_mode` — vim mode indicator, `OVERAGE` when rate-limited
 - `scanline.messages` — up to two notification lines
 
-`widgets/bar.rs` holds the shared bar-painting primitive; `widgets/util.rs`
-holds small pure helpers used by more than one widget (or by `collect.rs`).
+`widgets/bar.rs` holds the shared bar-painting primitive; `timeutil.rs`
+(top-level, not under `widgets/`) holds `parse_iso_to_unix_secs`, the one
+pure time helper shared between a widget (`api_status`) and `collect.rs` —
+kept out of `widgets/` so `collect.rs` never needs to import from the
+widget layer.
 
 ### Config surface
 

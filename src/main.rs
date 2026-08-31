@@ -7,13 +7,46 @@ use claude_scanline::{
     stdin, widgets,
 };
 
+const USAGE: &str = "\
+Usage: claude-scanline [--verbose]
+       claude-scanline refresh <source>
+       claude-scanline eject [--force]
+       claude-scanline --help
+
+With no arguments, reads a Claude Code statusline JSON blob from stdin and
+renders an ANSI statusline to stdout. --verbose enables debug logging to
+stderr for a one-off run, without touching config.toml's debug setting.
+";
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let verbose = args.iter().skip(1).any(|a| a == "--verbose");
+
+    // Usage guard: anything on args[1] that isn't a recognized subcommand or
+    // `--verbose` would otherwise fall through to statusline mode and block
+    // on stdin forever — an apparent hang for `--help`/`--version`/a typo'd
+    // subcommand. Validate before doing any real work.
+    match args.get(1).map(String::as_str) {
+        Some("--help") | Some("-h") | Some("help") => {
+            print!("{USAGE}");
+            return;
+        }
+        Some("refresh") | Some("eject") | Some("--verbose") | None => {}
+        Some(_) => {
+            eprint!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
+
+    // Config and debug are resolved once, ahead of every dispatch — refresh
+    // is where a failing background fetch trace matters most, so it gets
+    // debug behaviour exactly like statusline and eject do.
+    let config = config::load_config();
+    claude_scanline::debug::init(config.debug, verbose);
 
     // Dispatch to refresh subcommand
     if args.get(1).map(String::as_str) == Some("refresh") {
         let source = args.get(2).map(String::as_str).unwrap_or("");
-        let config = config::load_config();
         claude_scanline::sources::run_refresh(source, &config);
         return;
     }
@@ -50,8 +83,6 @@ fn main() {
         return;
     }
 
-    let verbose = args.iter().skip(1).any(|a| a == "--verbose");
-
     // Read stdin JSON
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() {
@@ -61,9 +92,6 @@ fn main() {
         Ok(d) => d,
         Err(_) => return,
     };
-
-    let config = config::load_config();
-    claude_scanline::debug::init(config.debug, verbose);
 
     let values = collect::collect(&data, &config);
 

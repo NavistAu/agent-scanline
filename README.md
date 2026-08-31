@@ -33,6 +33,8 @@ Install the plugin via the marketplace, then point Claude Code's statusline at t
 
 Building from source instead: `cargo build --release`, then point `statusLine.command` at `target/release/claude-scanline`.
 
+Unix-targeted (macOS/Linux). It builds and mostly runs elsewhere, but a couple of `terminal_width()`'s fallback probes (`/dev/tty`, borrowed-fd `stderr`) are `#[cfg(unix)]`-gated and silently skipped on other platforms, falling back further down the detection order (`$COLUMNS`, then the `terminal_size` crate, then a hardcoded 80).
+
 ## `config.toml`
 
 Optional, at `$XDG_CONFIG_HOME/claude-scanline/config.toml` (usually `~/.config/claude-scanline/config.toml`). Every field has a default — the file (and every section in it) can be partial or absent entirely:
@@ -67,6 +69,8 @@ bar_label_fg = "#ffffff"
 
 `[colors]` doubles as the starting point for the eleven `--green`/`--bar-empty`/... custom properties available in `style.css` — see below.
 
+`debug = true` (or `claude-scanline --verbose` for a one-off run) turns on debug logging. Output is intentionally loud: a line per widget plus render timing, on **every** render — sent to both stderr (which Claude Code captures) and `$XDG_CACHE_HOME/claude-scanline/debug.log`. Leave it off unless you're actively diagnosing something.
+
 ## Customising the layout
 
 The statusline is two files, both optional:
@@ -90,6 +94,8 @@ writes the built-in defaults to `$XDG_CONFIG_HOME/claude-scanline/{layout.html,s
 | `<widgets-auto>` | Reserved for future plugin-contributed widgets; currently parses but renders as an empty container. |
 
 `style.css` is a small CSS dialect: standard selectors (`#id`, `.class`, type, descendant/child combinators), flexbox properties (`flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `gap`, ...), box properties (`width`, `min-width`, `max-width`, `padding`, `margin`, `border`), colors (named, `#rrggbb`, `var(--custom-property)`), and `@container` queries.
+
+All lengths are unitless terminal cells — `28`, not `28px`. `ch` is accepted as an explicit alias for the same thing (`28ch` == `28`); `px`, `em`, `rem`, `fr`, and `vw` are rejected with an error naming the unit, since none of them mean anything in a character grid. This is the most likely first mistake when hand-editing `style.css`.
 
 ### Container queries
 

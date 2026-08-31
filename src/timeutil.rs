@@ -1,6 +1,6 @@
-//! Small pure helpers shared by more than one widget (or by `collect.rs`,
-//! which reaches them via `crate::widgets::util`) — kept out of any single
-//! widget module so neither copy goes stale.
+//! Small pure time helpers shared across the crate — top-level (not under
+//! `widgets/`) so `collect.rs` doesn't need to reach into the widget layer
+//! for a helper that has nothing to do with painting.
 
 /// Parses an RFC 3339 / ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS...`) to
 /// Unix epoch seconds. Ignores any fractional seconds or offset suffix.

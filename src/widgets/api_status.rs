@@ -6,7 +6,7 @@
 use crate::color::Rgb;
 use crate::config::ColorConfig;
 use crate::grid::{Canvas, CellStyle};
-use crate::widgets::util::parse_iso_to_unix_secs;
+use crate::timeutil::parse_iso_to_unix_secs;
 use crate::widgets::{Avail, PaintCtx, Size2, Widget};
 
 pub struct ApiStatusWidget {
