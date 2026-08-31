@@ -1,12 +1,13 @@
 use std::io::Read;
 
 use claude_scanline::{
+    bind::NativeBinder,
     collect,
     comb::{self, Source},
     config, debug_log,
     layout::{statusline_width, terminal_width},
     render::{RenderInput, SourceFile, render},
-    stdin, widgets,
+    stdin,
 };
 
 const USAGE: &str = "\
@@ -118,18 +119,18 @@ fn main() {
     let mut defaults = config.custom_defaults();
     defaults.extend(config::session_color_defaults(values.session.color));
 
-    let registry = |src: &str| widgets::native(src, &values);
-    let render_input = RenderInput {
+    let mut binder = NativeBinder { values: &values };
+    let mut render_input = RenderInput {
         layout_src: sources.layout.as_ref(),
         style_src: sources.style.as_ref(),
         defaults: &defaults,
         width,
-        registry: &registry,
+        binder: &mut binder,
     };
 
     // Claude Code counts each `println!` as a separate status row, so every
     // row is printed on its own — never joined with an embedded `\n`.
-    match render(&render_input) {
+    match render(&mut render_input) {
         Ok(out) => {
             for row in out.rows {
                 println!("{row}");

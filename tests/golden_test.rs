@@ -5,13 +5,13 @@
 use std::path::Path;
 
 use claude_scanline::ansi::parse_rows;
+use claude_scanline::bind::NativeBinder;
 use claude_scanline::color::{Rgb, visible_width};
 use claude_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
 use claude_scanline::grid::Cell;
 use claude_scanline::layout::statusline_width;
 use claude_scanline::render::{RenderInput, render};
 use claude_scanline::values::ScanlineValues;
-use claude_scanline::widgets::native;
 
 /// `$COLUMNS` values Task 0's `capture.sh` swept — the root width the engine
 /// sees is `statusline_width(N)` (`N - 4`).
@@ -82,15 +82,17 @@ fn default_defaults(session_color: Rgb) -> Vec<(String, String)> {
 
 fn render_rows(values: &ScanlineValues, width: usize) -> Vec<String> {
     let defaults = default_defaults(values.session.color);
-    let registry = |src: &str| native(src, values);
-    let input = RenderInput {
+    let mut binder = NativeBinder { values };
+    let mut input = RenderInput {
         layout_src: DEFAULT_LAYOUT,
         style_src: DEFAULT_STYLE,
         defaults: &defaults,
         width,
-        registry: &registry,
+        binder: &mut binder,
     };
-    render(&input).expect("default layout+style render").rows
+    render(&mut input)
+        .expect("default layout+style render")
+        .rows
 }
 
 /// Reads a captured `.ans` file into its row strings (one per line, no

@@ -18,6 +18,8 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::bind::{Binder, MissRecord, Origin, WidgetKind, WidgetMeta, bind};
+use crate::comb::Fetch;
 use crate::grid::CellGrid;
 use crate::layout::{LayoutError, Solved, solve};
 use crate::markup::{MarkupError, NodeKind, parse_layout};
@@ -116,9 +118,7 @@ impl LoadError {
 
 // ─── render ─────────────────────────────────────────────────────────────
 
-/// A widget lookup by `src`: `None` for an unrecognized `src` is not an
-/// error in this plan — the `<widget>` node simply renders empty (plan 2
-/// defines miss semantics per widget kind).
+/// Everything one `render` pass needs.
 pub struct RenderInput<'a> {
     pub layout_src: &'a str,
     pub style_src: &'a str,
@@ -128,7 +128,9 @@ pub struct RenderInput<'a> {
     /// The root's width in cells, forced onto `<statusline>`'s taffy node —
     /// see [`solve`].
     pub width: usize,
-    pub registry: &'a dyn Fn(&str) -> Option<Box<dyn Widget>>,
+    /// Resolves every `<widget>` source, renders `<text>` templates, and
+    /// expands `<widgets-auto/>` — see [`crate::bind::bind`].
+    pub binder: &'a mut dyn Binder,
 }
 
 #[derive(Debug)]
@@ -139,12 +141,19 @@ pub struct RenderOutput {
 }
 
 /// Runs the full pipeline once. See the module doc for the two-solve
-/// container-query protocol.
-pub fn render(input: &RenderInput) -> Result<RenderOutput, LoadError> {
+/// container-query protocol. `input.binder` runs (via [`bind`]) after
+/// `parse_layout` and before the first cascade: every widget source,
+/// `<text>` template and `<widgets-auto/>` slot is resolved before the
+/// cascade ever sees the tree, since the cascade needs to know which
+/// widgets collapsed (spec §3 "Collapses").
+pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
     let t_parse = Instant::now();
-    let root = parse_layout(input.layout_src)?;
+    let mut root = parse_layout(input.layout_src)?;
     let sheet = parse_stylesheet(input.style_src)?;
+    let bound = bind(&mut root, input.binder)?;
     let parse_us = t_parse.elapsed().as_micros();
+
+    let (mut widget_boxes, metas, misses) = bound.into_parts();
 
     let mut widths: ContainerWidths = HashMap::new();
     widths.insert(0, input.width);
@@ -153,13 +162,18 @@ pub fn render(input: &RenderInput) -> Result<RenderOutput, LoadError> {
     let cascade1 = compute(&root, &sheet, input.defaults, &widths)?;
     let mut cascade_us = t_cascade.elapsed().as_micros();
 
-    let widget_map1 = build_widget_map(&cascade1.tree, input.registry);
+    // Built once, from `cascade1`'s tree, and reused for the tier-2 solve
+    // below (if any): node indices are stable across the two cascades (see
+    // the comment further down), and each widget box can only be moved out
+    // of `widget_boxes` once — plan 1 Task 9's per-pass "rebuild" no longer
+    // applies now that the boxes themselves are `bind`'s to hand out.
+    let widget_map = build_widget_map(&cascade1.tree, &mut widget_boxes);
 
     let t_solve = Instant::now();
-    let solved1 = solve(&cascade1.tree, &widget_map1, input.width)?;
+    let solved1 = solve(&cascade1.tree, &widget_map, input.width)?;
     let mut solve_us = t_solve.elapsed().as_micros();
 
-    let (tree, solved, widget_map, tier2_used) = if cascade1.needs_tier2 {
+    let (tree, solved, tier2_used) = if cascade1.needs_tier2 {
         // Node indices are stable across the two cascades: `cascade::build_node`
         // walks `root`'s markup tree pre-order and pushes every node it visits
         // — display:none included, nothing skipped — so both calls to
@@ -194,20 +208,13 @@ pub fn render(input: &RenderInput) -> Result<RenderOutput, LoadError> {
             )));
         }
 
-        // Rebuilt rather than reused: `kind`/`src` come straight off the
-        // markup node, so today's registry-lookup rebuild produces a map
-        // identical to `widget_map1`. It stays a rebuild (matching the task's
-        // literal instruction) because plan 2's `Bound::into_parts` may bind
-        // per-tree instead of per-src, at which point reuse would be wrong.
-        let widget_map2 = build_widget_map(&cascade2.tree, input.registry);
-
         let t_solve2 = Instant::now();
-        let solved2 = solve(&cascade2.tree, &widget_map2, input.width)?;
+        let solved2 = solve(&cascade2.tree, &widget_map, input.width)?;
         solve_us += t_solve2.elapsed().as_micros();
 
-        (cascade2.tree, solved2, widget_map2, true)
+        (cascade2.tree, solved2, true)
     } else {
-        (cascade1.tree, solved1, widget_map1, false)
+        (cascade1.tree, solved1, false)
     };
 
     let t_paint = Instant::now();
@@ -224,7 +231,7 @@ pub fn render(input: &RenderInput) -> Result<RenderOutput, LoadError> {
 
     let rows = grid.to_ansi_rows();
 
-    log_debug_lines(&tree, &solved, &widget_map, &stats);
+    log_debug_lines(&tree, &solved, &stats, &metas, &misses);
     crate::debug_log!(
         "render: parse={parse_us}µs cascade={cascade_us}µs solve={solve_us}µs paint={paint_us}µs tier2={tier2_used}"
     );
@@ -236,31 +243,73 @@ pub fn render(input: &RenderInput) -> Result<RenderOutput, LoadError> {
     })
 }
 
-/// Looks up a [`Widget`] instance for every `<widget>` node in `tree` via
-/// `registry`, keyed by node index. A node whose `src` the registry doesn't
-/// recognize gets no entry.
-fn build_widget_map(
-    tree: &StyledTree,
-    registry: &dyn Fn(&str) -> Option<Box<dyn Widget>>,
-) -> WidgetMap {
+/// Builds the [`WidgetMap`] (keyed by styled-tree node index) by walking
+/// `tree`'s [`crate::style::cascade::StyledNode::slot`]s and moving each
+/// widget box out of `boxes` (slot-indexed) exactly once.
+fn build_widget_map(tree: &StyledTree, boxes: &mut [Option<Box<dyn Widget>>]) -> WidgetMap {
     let mut map: WidgetMap = HashMap::new();
     for (idx, node) in tree.nodes.iter().enumerate() {
-        if node.node.kind != NodeKind::Widget {
-            continue;
-        }
-        let src = node.node.src.as_deref().unwrap_or("");
-        if let Some(widget) = registry(src) {
+        if let Some(slot) = node.slot
+            && let Some(widget) = boxes[slot].take()
+        {
             map.insert(idx, widget);
         }
     }
     map
 }
 
-/// One `debug_log!` line per `<widget>` node, per spec §7's shape. Native
-/// widgets in this plan always resolve from in-memory values, so `source` is
-/// `fallback` when the registry recognized the `src` and `missing`
-/// otherwise, and `error` is always `none` — natives cannot fail.
-fn log_debug_lines(tree: &StyledTree, solved: &Solved, widget_map: &WidgetMap, stats: &PaintStats) {
+/// `source=` per spec §7: `fallback` for a native (`Origin::Fallback`,
+/// regardless of `fetch` — that's where the value came from, comb or not);
+/// otherwise `{plugin,comb}-{hit,stale,miss}` from `origin`/`fetch`, or
+/// `unavailable` when the source itself couldn't be reached.
+fn source_field(origin: Origin, fetch: &Fetch) -> &'static str {
+    match origin {
+        Origin::Fallback => "fallback",
+        Origin::Plugin => match fetch {
+            Fetch::Hit { stale: false, .. } => "plugin-hit",
+            Fetch::Hit { stale: true, .. } => "plugin-stale",
+            Fetch::Miss => "plugin-miss",
+            Fetch::Unavailable => "unavailable",
+        },
+        Origin::Comb => match fetch {
+            Fetch::Hit { stale: false, .. } => "comb-hit",
+            Fetch::Hit { stale: true, .. } => "comb-stale",
+            Fetch::Miss => "comb-miss",
+            Fetch::Unavailable => "unavailable",
+        },
+    }
+}
+
+/// `comb_probe=` per spec §6: the debug-only native probe result, distinct
+/// from `source=` (which stays `fallback` regardless).
+fn probe_field(fetch: &Fetch) -> &'static str {
+    match fetch {
+        Fetch::Hit { stale: false, .. } => "hit",
+        Fetch::Hit { stale: true, .. } => "stale",
+        Fetch::Miss => "miss",
+        Fetch::Unavailable => "unavailable",
+    }
+}
+
+/// One `debug_log!` line per `<widget>` node, per spec §7's shape: source
+/// resolved (and from where), measure result, rect assigned, cells painted,
+/// and error status. A widget with a slot reads its `kind`/`origin`/`fetch`
+/// from `metas` (indexed by slot); a collapsed widget reads its
+/// `origin`/`fetch` from `misses` (indexed by node index) instead — a
+/// broken `<text>` template never reaches this line, since `bind` aborts
+/// the render with a positioned `MarkupError` before `render` gets here.
+fn log_debug_lines(
+    tree: &StyledTree,
+    solved: &Solved,
+    stats: &PaintStats,
+    metas: &[WidgetMeta],
+    misses: &[MissRecord],
+) {
+    let miss_by_node: HashMap<usize, (Origin, &Fetch)> = misses
+        .iter()
+        .map(|(idx, _src, origin, fetch)| (*idx, (*origin, fetch)))
+        .collect();
+
     for (idx, node) in tree.nodes.iter().enumerate() {
         if node.node.kind != NodeKind::Widget {
             continue;
@@ -277,16 +326,30 @@ fn log_debug_lines(tree: &StyledTree, solved: &Solved, widget_map: &WidgetMap, s
             .map(str::to_string)
             .unwrap_or_else(|| idx.to_string());
         let src = node.node.src.as_deref().unwrap_or("");
-        let source = if widget_map.contains_key(&idx) {
-            "fallback"
-        } else {
-            "missing"
+
+        let mut probe = String::new();
+        let (source, error) = match node.slot {
+            Some(slot) => {
+                let meta = &metas[slot];
+                if meta.kind == WidgetKind::Native && crate::debug::is_enabled() {
+                    probe = format!(" comb_probe={}", probe_field(&meta.fetch));
+                }
+                (source_field(meta.origin, &meta.fetch), "none")
+            }
+            None => {
+                let (origin, fetch) = miss_by_node
+                    .get(&idx)
+                    .copied()
+                    .expect("a collapsed widget node must have a recorded miss");
+                (source_field(origin, fetch), "miss")
+            }
         };
+
         let measured = solved.measured.get(&idx).copied().unwrap_or_default();
         let rect = solved.rects[idx];
         let cells = stats.cells.get(&idx).copied().unwrap_or(0);
         crate::debug_log!(
-            "widget #{id} src={src} source={source} measure=({},{}) rect=({},{},{},{}) cells={cells} error=none",
+            "widget #{id} src={src} source={source} measure=({},{}) rect=({},{},{},{}) cells={cells} error={error}{probe}",
             measured.w,
             measured.h,
             rect.x,

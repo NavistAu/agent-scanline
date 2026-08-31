@@ -1,4 +1,5 @@
 pub mod ansi;
+pub mod bind;
 pub mod bridge;
 pub mod cache;
 pub mod collect;

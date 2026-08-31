@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
+use claude_scanline::bind::{Binder, NativeBinder, Origin, Resolution, ResolvedWidget, WidgetKind};
 use claude_scanline::color::{Rgb, visible_width};
+use claude_scanline::comb::Fetch;
 use claude_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
 use claude_scanline::grid::{Canvas, CellGrid, CellStyle};
 use claude_scanline::layout::solve;
@@ -14,6 +16,39 @@ use claude_scanline::style::parse::parse_stylesheet;
 use claude_scanline::style::value::Display;
 use claude_scanline::values::{GitValues, ScanlineValues, WorkspaceValues};
 use claude_scanline::widgets::{Avail, PaintCtx, Size2, Widget, WidgetMap, native};
+
+/// Wraps a plain `src -> Option<Box<dyn Widget>>` lookup (plan 1's test
+/// registries) as a [`Binder`]: every hit is a native/fallback resolution,
+/// every miss is a comb miss against an unavailable source — the same
+/// shape [`NativeBinder`] answers with, just backed by an arbitrary
+/// closure instead of `widgets::native` + `ScanlineValues`.
+struct FnBinder<F: FnMut(&str) -> Option<Box<dyn Widget>>>(F);
+
+impl<F: FnMut(&str) -> Option<Box<dyn Widget>>> Binder for FnBinder<F> {
+    fn resolve(&mut self, src: &str) -> Resolution {
+        match (self.0)(src) {
+            Some(widget) => Resolution::Found(ResolvedWidget {
+                kind: WidgetKind::Native,
+                origin: Origin::Fallback,
+                fetch: Fetch::Unavailable,
+                min_width: None,
+                widget,
+            }),
+            None => Resolution::Miss {
+                origin: Origin::Comb,
+                fetch: Fetch::Unavailable,
+            },
+        }
+    }
+
+    fn auto_sources(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    fn render_text(&mut self, template: &str) -> Result<String, String> {
+        Ok(template.to_string())
+    }
+}
 
 /// True if any cell of `grid` holds `ch` — an assertion against the paint
 /// output itself, not the assembled ANSI row strings.
@@ -107,15 +142,15 @@ fn no_widgets(_src: &str) -> Option<Box<dyn Widget>> {
 
 #[test]
 fn spec_example_renders_two_rows_at_160() {
-    let registry: &dyn Fn(&str) -> Option<Box<dyn Widget>> = &spec_registry;
-    let input = RenderInput {
+    let mut binder = FnBinder(spec_registry);
+    let mut input = RenderInput {
         layout_src: SPEC_LAYOUT,
         style_src: SPEC_STYLE,
         defaults: &[],
         width: 160,
-        registry,
+        binder: &mut binder,
     };
-    let out = render(&input).unwrap();
+    let out = render(&mut input).unwrap();
     // <row style="height: 2"> is the statusline's only child; the
     // statusline's own height is auto, so it sizes to the row's 2 rows.
     assert_eq!(out.rows.len(), 2);
@@ -127,15 +162,15 @@ fn spec_example_renders_two_rows_at_160() {
 
 #[test]
 fn root_width_breakpoint_hides_status_at_100() {
-    let registry: &dyn Fn(&str) -> Option<Box<dyn Widget>> = &spec_registry;
-    let input = RenderInput {
+    let mut binder = FnBinder(spec_registry);
+    let mut input = RenderInput {
         layout_src: SPEC_LAYOUT,
         style_src: SPEC_STYLE,
         defaults: &[],
         width: 100,
-        registry,
+        binder: &mut binder,
     };
-    let out = render(&input).unwrap();
+    let out = render(&mut input).unwrap();
     // Tier 1 only: the condition is against the root width, known before
     // the first solve ever runs.
     assert!(!out.tier2_used);
@@ -157,27 +192,28 @@ fn tier2_container_query_on_flex_derived_box() {
 </statusline>
 "#;
     let style = "@container (max-width: 40) { #inner { display: none } }";
-    let registry: &dyn Fn(&str) -> Option<Box<dyn Widget>> = &no_widgets;
 
     // Root width 70 -> box width 35 -> (max-width: 40) matches -> hidden.
-    let hidden = render(&RenderInput {
+    let mut binder = FnBinder(no_widgets);
+    let hidden = render(&mut RenderInput {
         layout_src: layout,
         style_src: style,
         defaults: &[],
         width: 70,
-        registry,
+        binder: &mut binder,
     })
     .unwrap();
     assert!(hidden.tier2_used);
     assert!(!hidden.rows.iter().any(|r| r.contains("hello")));
 
     // Root width 90 -> box width 45 -> (max-width: 40) doesn't match -> visible.
-    let visible = render(&RenderInput {
+    let mut binder = FnBinder(no_widgets);
+    let visible = render(&mut RenderInput {
         layout_src: layout,
         style_src: style,
         defaults: &[],
         width: 90,
-        registry,
+        binder: &mut binder,
     })
     .unwrap();
     assert!(visible.tier2_used);
@@ -186,15 +222,15 @@ fn tier2_container_query_on_flex_derived_box() {
 
 #[test]
 fn markup_error_is_reported_with_file_prefix() {
-    let registry: &dyn Fn(&str) -> Option<Box<dyn Widget>> = &no_widgets;
-    let input = RenderInput {
+    let mut binder = FnBinder(no_widgets);
+    let mut input = RenderInput {
         layout_src: "<statusline><bogus/></statusline>",
         style_src: "",
         defaults: &[],
         width: 80,
-        registry,
+        binder: &mut binder,
     };
-    let err = render(&input).unwrap_err();
+    let err = render(&mut input).unwrap_err();
     assert!(matches!(err, LoadError::Markup(_)));
     let msg = err.to_string();
     assert!(
@@ -206,15 +242,15 @@ fn markup_error_is_reported_with_file_prefix() {
 
 #[test]
 fn style_error_is_reported_with_file_prefix() {
-    let registry: &dyn Fn(&str) -> Option<Box<dyn Widget>> = &no_widgets;
-    let input = RenderInput {
+    let mut binder = FnBinder(no_widgets);
+    let mut input = RenderInput {
         layout_src: "<statusline></statusline>",
         style_src: "@media (min-width: 10) { .a { color: red; } }",
         defaults: &[],
         width: 80,
-        registry,
+        binder: &mut binder,
     };
-    let err = render(&input).unwrap_err();
+    let err = render(&mut input).unwrap_err();
     assert!(matches!(err, LoadError::Style(_)));
     let msg = err.to_string();
     assert!(
@@ -226,15 +262,15 @@ fn style_error_is_reported_with_file_prefix() {
 
 #[test]
 fn inline_style_error_is_reported_against_layout_html() {
-    let registry: &dyn Fn(&str) -> Option<Box<dyn Widget>> = &no_widgets;
-    let input = RenderInput {
+    let mut binder = FnBinder(no_widgets);
+    let mut input = RenderInput {
         layout_src: r#"<statusline><box style="not-a-real-property: 1"></box></statusline>"#,
         style_src: "",
         defaults: &[],
         width: 80,
-        registry,
+        binder: &mut binder,
     };
-    let err = render(&input).unwrap_err();
+    let err = render(&mut input).unwrap_err();
     assert!(matches!(err, LoadError::Style(_)));
     let msg = err.to_string();
     assert!(
@@ -245,15 +281,15 @@ fn inline_style_error_is_reported_against_layout_html() {
 
 #[test]
 fn unknown_widget_src_renders_empty_box() {
-    let registry: &dyn Fn(&str) -> Option<Box<dyn Widget>> = &no_widgets;
-    let input = RenderInput {
+    let mut binder = FnBinder(no_widgets);
+    let mut input = RenderInput {
         layout_src: r#"<statusline><widget src="nope.unknown"/></statusline>"#,
         style_src: "",
         defaults: &[],
         width: 80,
-        registry,
+        binder: &mut binder,
     };
-    let out = render(&input).unwrap();
+    let out = render(&mut input).unwrap();
     assert!(!out.rows.is_empty());
     for row in &out.rows {
         assert_eq!(visible_width(row), 80);
@@ -283,17 +319,16 @@ fn overflowing_layout_rows_still_exactly_root_width() {
             _ => None,
         }
     }
-    let registry: &dyn Fn(&str) -> Option<Box<dyn Widget>> = &wide_widgets;
-
     for &width in &[40usize, 80, 200] {
-        let input = RenderInput {
+        let mut binder = FnBinder(wide_widgets);
+        let mut input = RenderInput {
             layout_src: layout,
             style_src: "",
             defaults: &[],
             width,
-            registry,
+            binder: &mut binder,
         };
-        let out = render(&input).unwrap();
+        let out = render(&mut input).unwrap();
         for row in &out.rows {
             assert_eq!(visible_width(row), width, "width {width}: row {row:?}");
             assert!(
@@ -327,15 +362,15 @@ fn tier2_guard_rejects_container_type_set_inside_container_block() {
 @container (min-width: 0) { #inner { container-type: inline-size; } }
 @container (max-width: 1000) { #t { display: none } }
 ";
-    let registry: &dyn Fn(&str) -> Option<Box<dyn Widget>> = &no_widgets;
-    let input = RenderInput {
+    let mut binder = FnBinder(no_widgets);
+    let mut input = RenderInput {
         layout_src: layout,
         style_src: style,
         defaults: &[],
         width: 100,
-        registry,
+        binder: &mut binder,
     };
-    let err = render(&input).unwrap_err();
+    let err = render(&mut input).unwrap_err();
     assert!(matches!(err, LoadError::Layout(_)), "got {err}");
     let msg = err.to_string();
     assert!(msg.starts_with("layout: "), "got {msg:?}");
@@ -389,15 +424,15 @@ fn default_layout_and_style_parse_and_cascade_without_error() {
     let defaults = default_defaults(values.session.color);
 
     for &width in &[60usize, 250] {
-        let registry = |src: &str| native(src, &values);
-        let input = RenderInput {
+        let mut binder = NativeBinder { values: &values };
+        let mut input = RenderInput {
             layout_src: DEFAULT_LAYOUT,
             style_src: DEFAULT_STYLE,
             defaults: &defaults,
             width,
-            registry: &registry,
+            binder: &mut binder,
         };
-        let out = render(&input).unwrap();
+        let out = render(&mut input).unwrap();
         assert!(
             !out.tier2_used,
             "the default stylesheet never queries a non-root container"
@@ -424,15 +459,15 @@ fn every_row_is_exactly_root_width() {
     let defaults = default_defaults(values.session.color);
 
     for width in 40..=300usize {
-        let registry = |src: &str| native(src, &values);
-        let input = RenderInput {
+        let mut binder = NativeBinder { values: &values };
+        let mut input = RenderInput {
             layout_src: DEFAULT_LAYOUT,
             style_src: DEFAULT_STYLE,
             defaults: &defaults,
             width,
-            registry: &registry,
+            binder: &mut binder,
         };
-        let out = render(&input).unwrap();
+        let out = render(&mut input).unwrap();
         for row in &out.rows {
             assert_eq!(visible_width(row), width, "width {width}: row {row:?}");
         }
