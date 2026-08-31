@@ -22,7 +22,7 @@ Single Rust binary (`claude-scanline`) with a companion library crate (`claude_s
 
 ### Execution modes
 
-1. **Statusline mode** (default, no args): reads Claude Code's JSON status blob from stdin, renders an ANSI statusline (2 rows with the default layout, but the layout is configurable) to stdout. This path is **synchronous only** — no network calls. `--verbose` turns on debug logging for this one run without touching `config.toml`. `CLAUDE_STATUSLINE_DUMP_STDIN` (any non-empty value) appends the raw stdin payload to `<cache dir>/stdin-dump.jsonl`, captured before parsing so an unparseable payload is still recorded — a debug affordance for seeing what Claude Code actually sent, independent of `debug`/`--verbose`.
+1. **Statusline mode** (default, no args): reads Claude Code's JSON status blob from stdin, renders an ANSI statusline (2 rows with the default layout, but the layout is configurable) to stdout. This path is **synchronous only** — no network calls, aside from a local beachcomber socket round trip (bounded worst-case latency, paid only on a cold connect — no daemon listening, or one mid-restart; see `comb.rs`'s module doc). `--verbose` turns on debug logging for this one run without touching `config.toml`. `CLAUDE_STATUSLINE_DUMP_STDIN` (any non-empty value) appends the raw stdin payload to `<cache dir>/stdin-dump.jsonl`, captured before parsing so an unparseable payload is still recorded — a debug affordance for seeing what Claude Code actually sent, independent of `debug`/`--verbose`.
 2. **Refresh mode** (`claude-scanline refresh <source>`): fetches one external data source and writes it to the XDG cache. Spawned as a detached background subprocess by the statusline path when cached data is stale.
 3. **Eject** (`claude-scanline eject [--force]`): writes the built-in default `layout.html`/`style.css` to the XDG config dir as a starting point for customization; skips a file that already exists unless `--force` is given.
 
@@ -42,9 +42,14 @@ Claude Code JSON (stdin)
     → collect.rs     (gathers every fact a render needs into ScanlineValues:
                        git.rs, transcript.rs, cache.rs, bridge.rs, and the
                        stdin data itself, all in one pass)
-    → render.rs      (the pipeline: markup + stylesheet parse, cascade,
-                       taffy solve, paint — see below)
+    → render.rs      (the pipeline: markup + stylesheet parse, bind,
+                       cascade, taffy solve, paint — see below)
       → markup.rs        (layout.html → Node tree, six whitelisted tags)
+      → bind.rs          (resolves every <widget>, renders every <text>
+                           template, expands every <widgets-auto/> — must
+                           run before the cascade, which needs to know
+                           which widgets collapsed; load-bearing order, not
+                           incidental)
       → style/*          (style.css + inline style="" → cascade → StyledTree)
       → layout.rs::solve  (StyledTree → taffy flexbox solve → absolute Rects)
       → widgets/*        (native widget registry: measure + paint per src)
@@ -149,7 +154,13 @@ environment state, instead of hardcoded columns:
   implementation (`auto_start: true`, 50ms per-op timeout — connecting
   itself can take up to ~1.75s of retry backoff plus daemon-spawn wait, paid
   only when no daemon is listening or one is mid-restart; see the module
-  doc). `MapSource` is an in-memory stand-in for tests. `CachedSource`
+  doc). **Deviation from spec §3's "one socket per render"**: `git.rs`'s
+  `try_comb` opens its own one-shot `libbeachcomber::Client` connection
+  during `collect::collect`, before this render's `CombSource` connects for
+  the put/widget-resolution phase — two separate socket round trips per
+  render, not one. `git.rs`'s comb integration predates plan 2 and was out
+  of surgical scope for it; accepted as a pre-existing deviation. `MapSource`
+  is an in-memory stand-in for tests. `CachedSource`
   memoises each key's `get` result for the life of one render (`main.rs`
   wraps the render's `CombSource` in one, per the Task 6 decision that main
   owns the wrapping, not `bind.rs`).
@@ -252,7 +263,7 @@ Background-refreshed via `cache.rs` read-or-refresh pattern. Each source writes 
 
 ### Key design constraints
 
-- The render path (stdin → stdout) must never block on network I/O. All external data comes from the cache, and stale-while-revalidate is the pattern.
+- The render path (stdin → stdout) must never block on network I/O — a local beachcomber socket round trip is the one deliberate exception (bounded worst-case latency, paid only on a cold connect; see `comb.rs`'s module doc). Every other external data source comes from the cache, and stale-while-revalidate is the pattern.
 - ANSI color output uses raw truecolor escapes (`\x1b[38;2;r;g;bm`). `color::visible_width()` is the width API — correct cell-width calculation in the presence of escape sequences and wide characters. `color::strip_ansi()` is a separate helper (mainly for tests) that strips escapes down to the plain text; it doesn't itself measure width.
 - Config is TOML loaded from `$XDG_CONFIG_HOME/claude-scanline/config.toml`.
 - Cache files live in `$XDG_CACHE_HOME/claude-scanline/`.

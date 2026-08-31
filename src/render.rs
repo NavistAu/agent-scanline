@@ -318,8 +318,11 @@ fn log_debug_lines(
 
     let miss_by_node: HashMap<usize, (Origin, Fetch)> = misses
         .iter()
-        // `_src` goes unused here — `MissRecord` keeps it for Task 9/10's
-        // plugin-discovery debug lines, which do need the source string.
+        // `_src` goes unused here — this per-widget debug line already has
+        // the `src` off the markup node itself (`node.node.src`, below).
+        // `MissRecord` still carries its own copy because `bind_test.rs`
+        // asserts on it directly, and a future debug line elsewhere might
+        // want it without re-deriving it from the tree.
         .map(|(idx, _src, origin, fetch)| (*idx, (*origin, fetch.clone())))
         .collect();
 

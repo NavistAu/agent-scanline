@@ -6,6 +6,15 @@
 //! extraction) builds `<widgets-auto/>`'s candidate list via
 //! [`build_auto_sources`] — a pure, testable function `main.rs` calls
 //! rather than inlining the loop itself.
+//!
+//! **Requires beachcomber ≥ 0.9.1.** A 0.9.0 daemon's `validate_providers`
+//! misclassifies this legacy-flat shape's `fields` table and
+//! `[X.invalidation]` sub-table as unrecognised Phase-4 per-source blocks
+//! (its `is_external_backend` check triggers on the bare top-level `command`
+//! key alone) and refuses to start — for *every* provider on the machine,
+//! not just this generated file's — until `10-scanline.toml` is removed.
+//! Fixed upstream in beachcomber 0.9.1; verified live against both versions
+//! (plan 2 Task 9's manual end-to-end).
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
@@ -423,6 +432,14 @@ pub fn resync_if_needed(
             false
         }
     };
+    if wrote {
+        debug_log!(
+            "materialise: wrote {} — requires beachcomber >= 0.9.1 (a 0.9.0 daemon rejects this \
+             file at startup and refuses to start for everything on the machine until it's \
+             removed)",
+            generated.display()
+        );
+    }
 
     // A name no longer in `generated_ttls` (its source was uninstalled, its
     // drop-in vanished, or a user-defined block now shadows it) must also

@@ -155,7 +155,18 @@ beachcomber's own `config.toml`, referenced from `layout.html` yourself.
 
 Both are invoked as `comb eval '{{ scanline.stdin }}' | <your-executable>` —
 Claude Code's own statusline JSON on stdin, exactly as scanline itself
-received it.
+received it. That said, the invocation happens on beachcomber's own poll
+schedule, not synchronously with a render — so `scanline.stdin` there is
+whatever the *previous* render last `put`, and a plugin widget effectively
+renders one frame behind live input (spec §12's accepted lag).
+
+scanline writes the generated `[providers.<name>]` stanzas to
+`~/.config/beachcomber/conf.d/10-scanline.toml` (in the user's own
+beachcomber config dir). **This requires beachcomber ≥ 0.9.1** — a 0.9.0
+daemon rejects that file at startup and refuses to start for *everything*
+on the machine, not just plugin widgets, until the file is removed. If
+that happens, deleting `10-scanline.toml` is the recovery step; the next
+render regenerates it once a current-enough `comb` is installed.
 
 **Simple** — a `statusline` executable prints one line of text (an ANSI
 fragment is fine) to stdout:
