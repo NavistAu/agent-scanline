@@ -292,10 +292,14 @@ fn self_snapshot_color_fixture() {
 }
 
 /// Cell-level assertions the plan calls out by name (Task 5): the border's
-/// session color reflects the resolved `named_session_color("purple")`, and
+/// session color reflects the resolved `named_session_color("orange")`, and
 /// row 1 carries both the fast (⚡) and thinking (💭) glyphs — independent of
 /// whether `UPDATE_GOLDEN` is set, since these hold for freshly rendered rows
-/// too, not just the frozen snapshot.
+/// too, not just the frozen snapshot. "orange" (not "purple") is deliberate:
+/// the fixture's session id happens to hash to the same RGB as the "purple"
+/// `/color` name, so a "purple" assertion here couldn't distinguish the
+/// resolved-by-name path from a broken one that silently fell back to the
+/// hash — "orange" doesn't collide, so this is load-bearing.
 #[test]
 fn color_fixture_cell_assertions() {
     let values = fixture_values_color();
@@ -304,7 +308,7 @@ fn color_fixture_cell_assertions() {
     let cells = parse_rows(&rows);
 
     let expected_border_fg =
-        claude_scanline::color::named_session_color("purple").expect("\"purple\" is a named color");
+        claude_scanline::color::named_session_color("orange").expect("\"orange\" is a named color");
     let border_cell = &cells[0][0];
     assert_eq!(
         border_cell.ch, '▐',
@@ -313,7 +317,7 @@ fn color_fixture_cell_assertions() {
     assert_eq!(
         border_cell.style.fg,
         Some(expected_border_fg),
-        "border fg should be the resolved session color for \"purple\""
+        "border fg should be the resolved session color for \"orange\""
     );
 
     let row1_text: String = cells[1].iter().map(|c| c.ch).collect();
@@ -324,6 +328,69 @@ fn color_fixture_cell_assertions() {
     assert!(
         row1_text.contains('💭'),
         "row 1 should contain the thinking glyph: {row1_text:?}"
+    );
+}
+
+/// Coordinator close-out follow-up 1: pins the `#[serde(default)]` guarantee
+/// plan 3 relies on. Deserializes a pre-plan-3-shaped `ScanlineValues` JSON
+/// body — one that predates `model.fast`/`.thinking`/`.effort`,
+/// `context.exceeds_200k`, `session.color_name`/`.color_source`, and the
+/// top-level `pr`/`remote_session_id` — and asserts every one of those eight
+/// fields falls back to its default. Without this, deleting any of the
+/// `#[serde(default)]` attributes Task 4 added would leave the rest of the
+/// suite green (every other fixture sets them explicitly) until a real,
+/// older Claude Code payload broke in the field.
+#[test]
+fn missing_plan3_fields_deserialize_to_defaults() {
+    let pre_plan3 = r##"{
+        "now": 1700000000,
+        "context": { "used_pct": 42.0, "remaining_pct": 58.0, "size": 200000 },
+        "model": { "id": "claude-fable-5", "display_name": "Fable", "short": "Fable5-200K", "quota": null },
+        "session": { "id": "golden-session-0001", "name": null, "agent": null, "color": "#cc66ff" },
+        "rate": { "five_hour": null, "seven_day": null, "overage": false, "overage_amount": null },
+        "git": {
+            "branch": "main", "ahead": 0, "behind": 0, "dirty": false,
+            "modified": 0, "added": 0, "deleted": 0, "untracked": 0,
+            "lines_added": 0, "lines_removed": 0, "files_changed": 0, "worktree": null
+        },
+        "workspace": {
+            "project_root": "/tmp/x", "path": "/tmp/x", "subdir": "", "in_worktree": false,
+            "lines_added": 0, "lines_removed": 0, "active_tool": null, "running_agents": 0
+        },
+        "api_status": { "components": [], "incidents": [] },
+        "vim_mode": null,
+        "messages": []
+    }"##;
+
+    let values: ScanlineValues =
+        serde_json::from_str(pre_plan3).expect("pre-plan-3 body should still deserialize");
+
+    assert!(!values.model.fast, "model.fast should default to false");
+    assert!(
+        !values.model.thinking,
+        "model.thinking should default to false"
+    );
+    assert_eq!(
+        values.model.effort, None,
+        "model.effort should default to None"
+    );
+    assert!(
+        !values.context.exceeds_200k,
+        "context.exceeds_200k should default to false"
+    );
+    assert_eq!(
+        values.session.color_name, None,
+        "session.color_name should default to None"
+    );
+    assert_eq!(
+        values.session.color_source,
+        claude_scanline::values::SessionColorSource::Hash,
+        "session.color_source should default to Hash"
+    );
+    assert!(values.pr.is_none(), "pr should default to None");
+    assert_eq!(
+        values.remote_session_id, None,
+        "remote_session_id should default to None"
     );
 }
 
