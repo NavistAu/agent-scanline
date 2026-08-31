@@ -28,6 +28,8 @@ fn unknown_name_is_none() {
     assert_eq!(named_session_color(""), None);
     // A palette-hash-only name (never a valid `/color` name) is still `None`.
     assert_eq!(named_session_color("lime"), None);
+    // Matching is case-sensitive — an accepted behaviour, pinned explicitly.
+    assert_eq!(named_session_color("Purple"), None);
 }
 
 // ── resolve_session_color ────────────────────────────────────────────────────

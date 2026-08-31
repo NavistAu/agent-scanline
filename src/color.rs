@@ -46,6 +46,10 @@ impl<'de> serde::Deserialize<'de> for Rgb {
 }
 
 /// A palette of 16 visually distinct colors for session identification.
+/// The first eight entries (red..orange, "hot pink") are load-bearing for
+/// `named_session_color` below, which hardcodes their values independently —
+/// keep the two in sync if either changes; nothing currently enforces this
+/// from this side.
 const SESSION_PALETTE: [Rgb; 16] = [
     Rgb(0xff, 0x44, 0x44), // red
     Rgb(0x00, 0xcc, 0x66), // green
