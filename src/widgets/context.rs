@@ -3,6 +3,8 @@
 //! model line (`render_model_line`) — ported cell-for-cell from the legacy
 //! `context` column.
 
+use unicode_width::UnicodeWidthChar;
+
 use crate::config::ColorConfig;
 use crate::grid::{Canvas, CellStyle};
 use crate::values::{ContextValues, ModelValues, SessionValues};
@@ -76,6 +78,10 @@ impl Widget for ContextWidget {
 /// legacy behaviour) swaps the label for a `⚠ NN% ` warning and forces the
 /// fill to `palette.red` regardless of `used_pct` — the bar's threshold
 /// colouring no longer means anything once the fixed 200k ceiling is passed.
+/// Every char in `pct_str` (digits, `%`, spaces, and `⚠` U+26A0) is
+/// unicode-width 1 — verified with `UnicodeWidthChar::width`, unlike the
+/// fast/thinking glyphs used in row 1 — so this function's char-index ==
+/// column assumption holds and needs no display-width accounting.
 fn paint_context_bar(
     canvas: &mut Canvas,
     y: usize,
@@ -136,12 +142,32 @@ fn paint_context_bar(
     }
 }
 
+/// Display width of one character, floored at 1 (matches `paint_bar`'s own
+/// column-advance rule: a zero/None-width char still consumes a column here
+/// since it's about to be placed literally, not skipped).
+fn char_cols(ch: char) -> usize {
+    UnicodeWidthChar::width(ch).unwrap_or(1).max(1)
+}
+
 /// Ported from the legacy `render_model_quota_bar`: model name (left)
 /// and usage percentage (right) inside a bar that fills left-to-right, with
 /// a pace marker at the expected-usage position for the 7-day window. The
 /// percentage moves next to the name when it would collide with the marker.
 /// Without a reset time, the bar falls back to threshold coloring and no
 /// marker.
+///
+/// `model_name` may carry the width-2 fast/thinking glyphs (⚡/💭) — the
+/// legacy layout assumed 1 char == 1 column throughout (a fixed-size
+/// `Vec<char>` row indexed by name's raw char position), which overflows
+/// the bar's actual column budget whenever a wide glyph is present, pushing
+/// later content (the `%` label) past `width` where `paint_bar` silently
+/// drops it. So the row is built by DISPLAY WIDTH, not char count: `name` is
+/// truncated by cumulative column width, and the text is assembled by
+/// appending explicit runs (never indexing into a fixed-size array by char
+/// position) so its own total column width lands on exactly `width` — every
+/// column gets a real character, preserving `paint_bar`'s "marker can land
+/// anywhere in the full width" behaviour instead of falling into its
+/// padding-for-missing-chars fallback.
 fn paint_model_quota_bar(
     canvas: &mut Canvas,
     y: usize,
@@ -177,29 +203,48 @@ fn paint_model_quota_bar(
     });
 
     let pct_str = format!("{:.0}%", usage_pct);
-    let mut row: Vec<char> = vec![' '; width];
+    let pct_len = pct_str.chars().count(); // ASCII digits + '%': char count == display width.
 
-    let name_max = width.saturating_sub(pct_str.chars().count() + 3);
-    let name: String = model_name.chars().take(name_max).collect();
-    for (i, ch) in name.chars().enumerate() {
-        row[1 + i] = ch;
+    // Name budget in columns, not chars — truncate model_name by cumulative
+    // display width so it never overruns the bar regardless of how many
+    // width-2 glyphs it carries.
+    let name_budget = width.saturating_sub(pct_len + 3);
+    let mut name = String::new();
+    let mut name_width = 0usize;
+    for ch in model_name.chars() {
+        let w = char_cols(ch);
+        if name_width + w > name_budget {
+            break;
+        }
+        name.push(ch);
+        name_width += w;
     }
 
-    let pct_len = pct_str.chars().count();
     let right_start = width.saturating_sub(pct_len + 1);
     let collides = marker.is_some_and(|m| m >= right_start && m < right_start + pct_len);
     let pct_start = if collides {
-        (name.chars().count() + 2).min(right_start)
+        (name_width + 2).min(right_start)
     } else {
         right_start
     };
-    for (i, ch) in pct_str.chars().enumerate() {
-        if pct_start + i < width {
-            row[pct_start + i] = ch;
-        }
+
+    let mut text = String::new();
+    let mut col = 0usize;
+    text.push(' ');
+    col += 1;
+    text.push_str(&name);
+    col += name_width;
+    while col < pct_start {
+        text.push(' ');
+        col += 1;
+    }
+    text.push_str(&pct_str);
+    col += pct_len;
+    while col < width {
+        text.push(' ');
+        col += 1;
     }
 
-    let text: String = row.into_iter().collect();
     paint_bar(
         canvas,
         y,

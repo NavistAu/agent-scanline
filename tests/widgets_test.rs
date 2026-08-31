@@ -346,7 +346,7 @@ fn quota_bar_keeps_fast_and_thinking_glyphs() {
             fast: true,
             thinking: true,
             quota: Some(QuotaValues {
-                pct: 42.0,
+                pct: 50.0,
                 resets_at: None,
             }),
             ..Default::default()
@@ -359,6 +359,58 @@ fn quota_bar_keeps_fast_and_thinking_glyphs() {
     let row1 = row_text(&grid, 1);
     assert!(row1.contains('⚡'), "got {row1:?}");
     assert!(row1.contains('💭'), "got {row1:?}");
+    // The full percentage text (including the trailing '%') must survive —
+    // the two width-2 glyphs eat 2 extra columns beyond their char count,
+    // and a char-count-budgeted row used to push this past the canvas edge
+    // where paint_bar silently dropped it.
+    assert!(
+        row1.contains("50%"),
+        "pct text dropped or mangled: {row1:?}"
+    );
+
+    // used=50% of width 28 -> exactly 14 columns carry the fill background,
+    // straddling the glyphs (name+space fills columns 0-11, ⚡ spans
+    // 12-13 — all still "filled" — and the boundary falls before 💭).
+    let fill_color = palette.threshold(50.0);
+    let filled_cols = (0..28)
+        .filter(|&x| grid.get(x, 1).unwrap().style.bg == Some(fill_color))
+        .count();
+    assert_eq!(
+        filled_cols, 14,
+        "expected exactly 14 filled columns, row: {row1:?}"
+    );
+}
+
+#[test]
+fn quota_bar_marker_after_wide_glyph_lands_at_correct_column() {
+    let palette = ColorConfig::default();
+    let widget = ContextWidget {
+        context: ContextValues::default(),
+        model: ModelValues {
+            short: "Fable5-200K".to_string(),
+            fast: true,
+            quota: Some(QuotaValues {
+                pct: 42.0,
+                // 50% of the 7-day window elapsed -> marker column
+                // round(0.5 * 28) = 14, right after the glyph.
+                resets_at: Some(302_400),
+            }),
+            ..Default::default()
+        },
+        session: SessionValues::default(),
+        now: 0,
+    };
+    let grid = paint_into(&widget, 28, 2, &palette);
+    let row1 = row_text(&grid, 1);
+    assert!(row1.contains('⚡'), "got {row1:?}");
+    // "Fable5-200K" (11 cols) + leading space (col 0) = cols 0-11; ⚡ spans
+    // cols 12-13 (width-2) — the marker must land at column 14, not
+    // wherever a char-index-based bug would misplace it.
+    assert_eq!(
+        grid.get(14, 1).unwrap().ch,
+        '▏',
+        "marker should land at column 14: {row1:?}"
+    );
 }
 
 #[test]

@@ -32,27 +32,34 @@ pub struct BarSpec<'a> {
 /// bar_label_fg, bold`; the marker cell shows `▏` (styled by whichever of the
 /// two rules above applies to its position).
 ///
-/// `filled`/`marker` are cell (column) counts, and every caller's `text` was
-/// narrow-only until the context widget's quota bar started sharing its name
-/// field with the fast/thinking glyphs (⚡/💭, both width-2) — so the column
-/// cursor (`col`) is tracked separately from the character index (`idx`) and
-/// advances by each character's display width, not a flat 1 per character.
-/// `canvas.put` itself already writes a width-2 char's continuation cell.
+/// `filled`/`marker` are cell (column) counts — so the column cursor (`col`)
+/// both decides fill/marker status *and* is what every character is placed
+/// at; the character index (`idx`) only walks `spec.text`. Every caller's
+/// `text` was narrow-only until the context widget's quota bar started
+/// sharing its name field with the fast/thinking glyphs (⚡/💭, both
+/// width-2), so `col` advances by each character's display width, not a
+/// flat 1 per character — comparing `filled`/`marker` against `idx` instead
+/// would silently drift the fill boundary and marker position once any
+/// earlier character was wide. `canvas.put` itself already writes a
+/// width-2 char's continuation cell.
 pub fn paint_bar(canvas: &mut Canvas, y: usize, spec: &BarSpec, palette: &ColorConfig) {
     let chars: Vec<char> = spec.text.chars().collect();
-    let text_len = chars.len();
-    let filled = spec.filled.min(text_len);
     let width = canvas.width();
+    // Column-axis clamp, not char-count: `text` may now render narrower in
+    // char count than `width` in columns (a wide glyph costs one char slot
+    // but two columns), so clamping against `chars.len()` would silently
+    // shrink a legitimately larger `filled`/fill-from-right computation.
+    let filled = spec.filled.min(width);
 
     let mut col = 0usize;
     let mut idx = 0usize;
     while col < width {
         let is_filled = if spec.fill_from_right {
-            idx >= text_len - filled
+            col >= width - filled
         } else {
-            idx < filled
+            col < filled
         };
-        let is_marker = spec.marker == Some(idx);
+        let is_marker = spec.marker == Some(col);
 
         let (display_ch, style) = match chars.get(idx) {
             Some(&ch) => {
