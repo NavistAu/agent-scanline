@@ -1,6 +1,7 @@
 use claude_scanline::color::Rgb;
 use claude_scanline::config::{
-    self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE, EjectStatus, load_config_from_str,
+    self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE, EjectStatus, SessionColorMode,
+    load_config_from_str,
 };
 use tempfile::TempDir;
 
@@ -109,6 +110,29 @@ fn session_color_defaults_halves_each_channel() {
             ("--session-color-dim".to_string(), "#402010".to_string()),
         ]
     );
+}
+
+// ─── [color] session mode (Plan 3, Task 3) ──────────────────────────────────
+
+#[test]
+fn config_color_section_defaults_to_follow() {
+    // No [color] table at all.
+    let config = load_config_from_str("").unwrap();
+    assert_eq!(config.color.session, SessionColorMode::Follow);
+
+    // An empty [color] table.
+    let config = load_config_from_str("[color]\n").unwrap();
+    assert_eq!(config.color.session, SessionColorMode::Follow);
+
+    // Explicit session = "follow".
+    let config = load_config_from_str("[color]\nsession = \"follow\"\n").unwrap();
+    assert_eq!(config.color.session, SessionColorMode::Follow);
+}
+
+#[test]
+fn config_color_session_hash_parses() {
+    let config = load_config_from_str("[color]\nsession = \"hash\"\n").unwrap();
+    assert_eq!(config.color.session, SessionColorMode::Hash);
 }
 
 /// Points `XDG_CONFIG_HOME` at a fresh temp dir for the duration of `f`, so

@@ -154,6 +154,8 @@ fn values_round_trip_serde() {
             name: Some("my session".to_string()),
             agent: None,
             color: Rgb(0x33, 0xaa, 0xff),
+            color_name: None,
+            color_source: SessionColorSource::Hash,
         },
         rate: RateValues {
             five_hour: Some(WindowValues {

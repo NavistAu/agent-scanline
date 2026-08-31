@@ -47,6 +47,25 @@ pub struct SessionValues {
     pub name: Option<String>,
     pub agent: Option<String>,
     pub color: Rgb,
+    /// The `/color` name when known, regardless of whether `color_source`
+    /// actually used it (e.g. `Hash` mode still records a known name here).
+    #[serde(default)]
+    pub color_name: Option<String>,
+    /// Where `color` came from: the `/color` record (`Follow` mode, known
+    /// name) or the session-id hash (everything else).
+    #[serde(default)]
+    pub color_source: SessionColorSource,
+}
+
+/// Where [`SessionValues::color`] was resolved from — an owned, serde-able
+/// mirror of `config::SessionColorMode`'s outcome so fixture JSON (plan 1
+/// Task 14) round-trips.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionColorSource {
+    Color,
+    #[default]
+    Hash,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]

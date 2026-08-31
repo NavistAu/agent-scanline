@@ -73,6 +73,35 @@ pub fn session_color(session_id: &str) -> Rgb {
     SESSION_PALETTE[idx]
 }
 
+/// Maps a `/color` name to its fixed RGB value. These eight names happen to
+/// share their values with eight of the sixteen `SESSION_PALETTE` hash
+/// entries (by coincidence of the palette's original design, not by
+/// reference from here) — anything outside the eight is `None`, including
+/// names that only exist as a palette hash target (e.g. "lime", "mint").
+pub fn named_session_color(name: &str) -> Option<Rgb> {
+    match name {
+        "red" => Some(Rgb(0xff, 0x44, 0x44)),
+        "green" => Some(Rgb(0x00, 0xcc, 0x66)),
+        "yellow" => Some(Rgb(0xff, 0xcc, 0x00)),
+        "blue" => Some(Rgb(0x33, 0xaa, 0xff)),
+        "purple" => Some(Rgb(0xcc, 0x66, 0xff)),
+        "cyan" => Some(Rgb(0x00, 0xcc, 0xcc)),
+        "orange" => Some(Rgb(0xff, 0x99, 0x00)),
+        "pink" => Some(Rgb(0xff, 0x33, 0x66)),
+        _ => None,
+    }
+}
+
+/// Halves each channel — the dim variant used for the bordered look
+/// (formerly computed inline in `main.rs`, then in
+/// `config::session_color_defaults`). Named `dim_rgb` rather than `dim` to
+/// avoid clashing with `color::dim() -> &'static str` if that ANSI SGR-2
+/// helper still existed; it doesn't (removed in plan 1's close-out), but the
+/// name stays for clarity.
+pub fn dim_rgb(c: Rgb) -> Rgb {
+    Rgb(c.0 / 2, c.1 / 2, c.2 / 2)
+}
+
 /// Returns an ANSI truecolor foreground escape sequence for the given RGB value.
 pub fn fg_rgb(c: Rgb) -> String {
     format!("\x1b[38;2;{};{};{}m", c.0, c.1, c.2)

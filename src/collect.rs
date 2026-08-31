@@ -7,8 +7,8 @@ use std::path::Path;
 
 use crate::bridge;
 use crate::cache::{self, read_or_refresh};
-use crate::color::session_color;
-use crate::config::AppConfig;
+use crate::color::{Rgb, named_session_color, session_color};
+use crate::config::{AppConfig, SessionColorMode};
 use crate::git;
 use crate::sources::cache_path;
 use crate::stdin::StdinData;
@@ -16,7 +16,7 @@ use crate::timeutil::parse_iso_to_unix_secs;
 use crate::transcript;
 use crate::values::{
     ApiStatusValues, ContextValues, GitValues, ModelValues, OverageValues, QuotaValues, RateValues,
-    ScanlineValues, SessionValues, WindowValues, WorkspaceValues,
+    ScanlineValues, SessionColorSource, SessionValues, WindowValues, WorkspaceValues,
 };
 
 pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
@@ -127,18 +127,17 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
         }
     }
 
-    if let Some(delta_color) = transcript_info.agent_color.clone() {
-        color_name = Some(delta_color.clone());
+    if let Some(delta_color) = transcript_info.agent_color {
         if let Some(cache_p) = cache_path(&color_cache_key) {
             let entry = cache::CacheEntry {
                 fetched_at: cache::now_secs(),
                 ttl_secs: 86400,
-                data: serde_json::Value::String(delta_color),
+                data: serde_json::Value::String(delta_color.clone()),
             };
             let _ = cache::write_cache_atomic(&cache_p, &entry);
         }
+        color_name = Some(delta_color);
     }
-    let _ = color_name; // wired into ScanlineValues by plan 3 task 3
 
     // ── Git info / activity locus ─────────────────────────────────────────────
     let cwd = data
@@ -305,7 +304,11 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
     let now_secs = cache::now_secs();
 
     // ── Session border color ──────────────────────────────────────────────────
-    let border_color = session_color(&data.session_id);
+    let (border_color, color_source) = resolve_session_color(
+        config.color.session,
+        color_name.as_deref(),
+        &data.session_id,
+    );
 
     // ── Worktree name resolution ───────────────────────────────────────────────
     // Worktree name: stdin (Claude-managed worktrees) first, else filesystem
@@ -407,6 +410,8 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
             name: transcript_info.session_name.clone(),
             agent: data.agent.as_ref().map(|a| a.name.clone()),
             color: border_color,
+            color_name,
+            color_source,
         },
         rate: RateValues {
             five_hour: data.rate_limits.as_ref().map(|_| WindowValues {
@@ -463,6 +468,30 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
 // rather than in `widgets/`. Most stay `pub` so `tests/collect_test.rs` can
 // exercise them directly; `extract_components` has no external caller or
 // test and stays private.
+
+/// Resolves the rendered session color and where it came from. `Follow`
+/// mode maps a known `/color` name to its fixed palette entry
+/// (`color::named_session_color`) and reports `SessionColorSource::Color`;
+/// `Hash` mode ignores `color_name` entirely, and `Follow` mode falls back
+/// the same way when `color_name` is absent or unrecognized — both land on
+/// today's `session_color` hash with `SessionColorSource::Hash`.
+///
+/// `pub` (not `pub(crate)`) to match this module's other pure helpers
+/// (`format_model_name`, `shorten_path`, ...), which are `pub` solely so
+/// `tests/session_color_test.rs` can exercise them directly as integration
+/// tests — `pub(crate)` items aren't visible outside the crate.
+pub fn resolve_session_color(
+    mode: SessionColorMode,
+    color_name: Option<&str>,
+    session_id: &str,
+) -> (Rgb, SessionColorSource) {
+    if mode == SessionColorMode::Follow
+        && let Some(rgb) = color_name.and_then(named_session_color)
+    {
+        return (rgb, SessionColorSource::Color);
+    }
+    (session_color(session_id), SessionColorSource::Hash)
+}
 
 /// A per-model quota meter from the OAuth usage endpoint.
 #[derive(Debug, PartialEq)]

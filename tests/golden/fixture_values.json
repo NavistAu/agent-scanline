@@ -15,7 +15,9 @@
     "id": "golden-session-0001",
     "name": null,
     "agent": null,
-    "color": "#cc66ff"
+    "color": "#cc66ff",
+    "color_name": null,
+    "color_source": "hash"
   },
   "rate": {
     "five_hour": null,
