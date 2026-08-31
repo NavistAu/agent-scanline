@@ -84,6 +84,11 @@ Writes `wN.ans` for `N` in `60 80 100 120 135 160 200 250` (`$COLUMNS`; the
 root width the engine sees is `statusline_width(N) = N - 4`: `56 76 96 116
 131 156 196 246`).
 
+Re-running `capture.sh` overwrites the tracked `wN.ans` files in place —
+review the result with `git diff` afterwards (a clean diff confirms the
+capture is still deterministic; any change here is the signal to
+investigate, not to commit blindly).
+
 ## Verified at capture time
 
 - Every `wN.ans` has exactly 2 lines.

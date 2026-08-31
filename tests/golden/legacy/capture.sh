@@ -24,6 +24,7 @@ mkdir -p "$REPO"
 git -C "$REPO" init -q -b feat/golden-fixture-with-a-long-name
 git -C "$REPO" config user.email "golden@example.com"
 git -C "$REPO" config user.name "Golden Fixture"
+git -C "$REPO" config commit.gpgsign false
 echo "committed" > "$REPO/committed.txt"
 git -C "$REPO" add committed.txt
 git -C "$REPO" commit -q -m "initial commit"
@@ -37,7 +38,7 @@ sed "s|@FIXTURE_REPO@|$REPO|" "$SCRIPT_DIR/stdin.json" > "$STDIN_JSON"
 # libbeachcomber instead of trying to auto-start a daemon and wait, so git
 # info always comes from the `git status` subprocess fallback (lines_added /
 # lines_removed / files_changed are 0 there).
-LONG_SOCK="/tmp/$(printf 'x%.0s' $(seq 1 120))/sock"
+LONG_SOCK="/tmp/$(printf 'x%.0s' {1..120})/sock"
 
 for N in 60 80 100 120 135 160 200 250; do
   # A fresh XDG_CACHE_HOME copy per width: the binary spawns detached
