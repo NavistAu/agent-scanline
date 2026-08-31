@@ -570,6 +570,12 @@ fn comb_pipeline_self_snapshot_across_eight_widths() {
 /// over `source` without going through `render()`'s convenience wrapper —
 /// gives access to the styled tree and solved rects, needed to check exact
 /// widget widths (`Rect::w`), not just the flattened ANSI rows.
+///
+/// KEEP IN SYNC with `render::render` (src/render.rs): this mirrors its
+/// parse → bind → cascade → widget-map → solve → paint sequence step for
+/// step (minus tier 2, guarded by the `!needs_tier2` assert below). A
+/// pipeline change there must be reflected here or these tests silently
+/// diverge from the real path.
 struct CombPipeline {
     tree: StyledTree,
     solved: layout::Solved,
