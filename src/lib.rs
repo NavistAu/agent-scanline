@@ -9,6 +9,7 @@ pub mod git;
 pub mod grid;
 pub mod layout;
 pub mod markup;
+pub mod paint;
 pub mod sources;
 pub mod stdin;
 pub mod style;
