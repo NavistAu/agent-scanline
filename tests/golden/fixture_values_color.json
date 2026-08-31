@@ -1,0 +1,77 @@
+{
+  "now": 1700000000,
+  "context": {
+    "used_pct": 42.0,
+    "remaining_pct": 58.0,
+    "size": 200000,
+    "exceeds_200k": true
+  },
+  "model": {
+    "id": "claude-fable-5",
+    "display_name": "Fable",
+    "short": "Fable5-200K",
+    "quota": null,
+    "fast": true,
+    "thinking": true,
+    "effort": "high"
+  },
+  "session": {
+    "id": "golden-session-0001",
+    "name": null,
+    "agent": null,
+    "color": "#cc66ff",
+    "color_name": "purple",
+    "color_source": "color"
+  },
+  "rate": {
+    "five_hour": null,
+    "seven_day": null,
+    "overage": false,
+    "overage_amount": null
+  },
+  "git": {
+    "branch": "feat/golden-fixture-with-a-long-name",
+    "ahead": 0,
+    "behind": 0,
+    "dirty": true,
+    "modified": 1,
+    "added": 0,
+    "deleted": 0,
+    "untracked": 0,
+    "lines_added": 0,
+    "lines_removed": 0,
+    "files_changed": 0,
+    "worktree": null
+  },
+  "workspace": {
+    "project_root": "/tmp/golden/fixture-repo",
+    "path": "/…/golden/fixture-repo",
+    "subdir": "",
+    "in_worktree": false,
+    "lines_added": 12,
+    "lines_removed": 3,
+    "active_tool": null,
+    "running_agents": 0
+  },
+  "api_status": {
+    "components": [
+      [
+        "claude.ai",
+        "operational"
+      ],
+      [
+        "API",
+        "operational"
+      ],
+      [
+        "CC",
+        "operational"
+      ]
+    ],
+    "incidents": []
+  },
+  "vim_mode": null,
+  "messages": [],
+  "pr": null,
+  "remote_session_id": null
+}
