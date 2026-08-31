@@ -1,9 +1,22 @@
 // Task 9: the load -> cascade -> solve -> paint pipeline (src/render.rs).
 
 use claude_scanline::color::visible_width;
-use claude_scanline::grid::{Canvas, CellStyle};
+use claude_scanline::grid::{Canvas, CellGrid, CellStyle};
 use claude_scanline::render::{LoadError, RenderInput, render};
 use claude_scanline::widgets::{Avail, PaintCtx, Size2, Widget};
+
+/// True if any cell of `grid` holds `ch` — an assertion against the paint
+/// output itself, not the assembled ANSI row strings.
+fn grid_contains_char(grid: &CellGrid, ch: char) -> bool {
+    (0..grid.height()).any(|y| (0..grid.width()).any(|x| grid.get(x, y).unwrap().ch == ch))
+}
+
+/// True if every cell of `grid` is a plain space — used to prove a paint
+/// that had nothing to draw left the grid untouched, not merely that the
+/// emitted rows happen to look blank.
+fn grid_all_spaces(grid: &CellGrid) -> bool {
+    (0..grid.height()).all(|y| (0..grid.width()).all(|x| grid.get(x, y).unwrap().ch == ' '))
+}
 
 /// A widget with a fixed measured size that paints `ch` across its whole
 /// canvas — gives each test widget a unique, greppable marker in the
@@ -82,15 +95,6 @@ fn no_widgets(_src: &str) -> Option<Box<dyn Widget>> {
     None
 }
 
-/// `RenderOutput` doesn't (and shouldn't need to) implement `Debug`, so
-/// `Result::unwrap_err` isn't available — this does the same job.
-fn expect_err(input: &claude_scanline::render::RenderInput) -> LoadError {
-    match render(input) {
-        Ok(_) => panic!("expected render() to fail"),
-        Err(e) => e,
-    }
-}
-
 #[test]
 fn spec_example_renders_two_rows_at_160() {
     let registry: &dyn Fn(&str) -> Option<Box<dyn Widget>> = &spec_registry;
@@ -126,11 +130,11 @@ fn root_width_breakpoint_hides_status_at_100() {
     // the first solve ever runs.
     assert!(!out.tier2_used);
     // @container (max-width: 100) matches a root width of exactly 100, so
-    // #status (marker 'S') never gets painted.
-    assert!(!out.rows.iter().any(|r| r.contains('S')));
+    // #status (marker 'S') never gets painted into the grid.
+    assert!(!grid_contains_char(&out.grid, 'S'));
     // The other two widgets are unaffected.
-    assert!(out.rows.iter().any(|r| r.contains('C')));
-    assert!(out.rows.iter().any(|r| r.contains('R')));
+    assert!(grid_contains_char(&out.grid, 'C'));
+    assert!(grid_contains_char(&out.grid, 'R'));
 }
 
 #[test]
@@ -180,7 +184,7 @@ fn markup_error_is_reported_with_file_prefix() {
         width: 80,
         registry,
     };
-    let err = expect_err(&input);
+    let err = render(&input).unwrap_err();
     assert!(matches!(err, LoadError::Markup(_)));
     let msg = err.to_string();
     assert!(
@@ -200,7 +204,7 @@ fn style_error_is_reported_with_file_prefix() {
         width: 80,
         registry,
     };
-    let err = expect_err(&input);
+    let err = render(&input).unwrap_err();
     assert!(matches!(err, LoadError::Style(_)));
     let msg = err.to_string();
     assert!(
@@ -220,7 +224,7 @@ fn inline_style_error_is_reported_against_layout_html() {
         width: 80,
         registry,
     };
-    let err = expect_err(&input);
+    let err = render(&input).unwrap_err();
     assert!(matches!(err, LoadError::Style(_)));
     let msg = err.to_string();
     assert!(
@@ -244,6 +248,9 @@ fn unknown_widget_src_renders_empty_box() {
     for row in &out.rows {
         assert_eq!(visible_width(row), 80);
     }
+    // Nothing was ever painted for the unresolved widget: the whole grid
+    // stays blank, not merely blank-looking in the assembled rows.
+    assert!(grid_all_spaces(&out.grid));
 }
 
 #[test]
@@ -285,4 +292,45 @@ fn overflowing_layout_rows_still_exactly_root_width() {
             );
         }
     }
+}
+
+#[test]
+fn tier2_guard_rejects_container_type_set_inside_container_block() {
+    // `#outer` is a container from an unconditional `style=`, so it's known
+    // after the first solve and lands in tier 2's harvested `widths`. But
+    // `#inner` only *becomes* a container via a rule wrapped in its own
+    // `@container` block (targeting `#outer`) — so `#inner` doesn't exist as
+    // a container until the second cascade runs, and `#t`'s own query (whose
+    // nearest container is `#inner`) needs a width tier 2 never collected.
+    // A third solve would fix it, but the pipeline caps at two: this must be
+    // a load error, not a panic or a silent third pass.
+    let layout = r#"
+<statusline>
+  <box id="outer" style="container-type: inline-size; width: 50%">
+    <box id="inner" style="width: 50%">
+      <text id="t">hi</text>
+    </box>
+  </box>
+</statusline>
+"#;
+    let style = "\
+@container (min-width: 0) { #inner { container-type: inline-size; } }
+@container (max-width: 1000) { #t { display: none } }
+";
+    let registry: &dyn Fn(&str) -> Option<Box<dyn Widget>> = &no_widgets;
+    let input = RenderInput {
+        layout_src: layout,
+        style_src: style,
+        defaults: &[],
+        width: 100,
+        registry,
+    };
+    let err = render(&input).unwrap_err();
+    assert!(matches!(err, LoadError::Layout(_)), "got {err}");
+    let msg = err.to_string();
+    assert!(msg.starts_with("layout: "), "got {msg:?}");
+    assert!(
+        msg.contains("container-type") && msg.contains("@container"),
+        "expected the message to name the cause, got {msg:?}"
+    );
 }

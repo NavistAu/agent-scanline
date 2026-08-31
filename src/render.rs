@@ -6,11 +6,14 @@
 //! exactly once more when the first cascade reports
 //! [`CascadeOutput::needs_tier2`] (a `@container` query against a box whose
 //! width is itself flex-derived, unknowable before any solve runs). Two
-//! solves, hard cap, never a loop: the second cascade is required to report
-//! `needs_tier2 == false`, since every container width it could have needed
-//! is now in `widths` — a second `true` is a bug in the cascade's own lint
-//! (`cascade.rs`'s load-time cycle lint is what makes this cap sound), not a
-//! condition this pipeline retries.
+//! solves, hard cap, never a loop: the second cascade is expected to report
+//! `needs_tier2 == false`, since every container width the *first* cascade's
+//! `@container` conditions could have needed is now in `widths`. A second
+//! `true` is reachable from user config, not just a bug — a rule that sets
+//! `container-type: inline-size` itself from inside a `@container` block
+//! (rather than unconditionally) can introduce a *new* container the first
+//! pass never saw, whose width is still unknown on the second pass. That
+//! case is a load error, not a third solve.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -101,6 +104,7 @@ pub struct RenderInput<'a> {
     pub registry: &'a dyn Fn(&str) -> Option<Box<dyn Widget>>,
 }
 
+#[derive(Debug)]
 pub struct RenderOutput {
     pub rows: Vec<String>,
     pub grid: CellGrid,
@@ -129,22 +133,45 @@ pub fn render(input: &RenderInput) -> Result<RenderOutput, LoadError> {
     let mut solve_us = t_solve.elapsed().as_micros();
 
     let (tree, solved, widget_map, tier2_used) = if cascade1.needs_tier2 {
+        // Node indices are stable across the two cascades: `cascade::build_node`
+        // walks `root`'s markup tree pre-order and pushes every node it visits
+        // — display:none included, nothing skipped — so both calls to
+        // `compute(&root, ...)` below produce a `StyledTree` with the exact
+        // same index for the exact same markup node. That's what lets
+        // `solved1.rects[idx]` (measured against cascade1's tree) key
+        // `widths` for cascade2's tree without translation.
+        //
+        // Index 0 (the root) is excluded: its query width is `input.width`
+        // by definition (spec §7 evaluates root queries against
+        // `statusline_width`), already seeded above — overwriting it with
+        // `solved1.rects[0].w` would substitute a stylesheet-clamped root
+        // width (see the grid-sizing note below) for the real one.
         for (idx, node) in cascade1.tree.nodes.iter().enumerate() {
-            if node.container_type == ContainerType::InlineSize {
+            if idx != 0 && node.container_type == ContainerType::InlineSize {
                 widths.insert(idx, solved1.rects[idx].w);
             }
         }
 
         let t_cascade2 = Instant::now();
         let cascade2 = compute(&root, &sheet, input.defaults, &widths)?;
+        // Second pass folds into the same buckets as the first — there's no
+        // separate "tier2 time" reported; `tier2=true` in the totals line
+        // below is the marker that these buckets cover two passes, not one.
         cascade_us += t_cascade2.elapsed().as_micros();
         if cascade2.needs_tier2 {
             return Err(LoadError::Layout(LayoutError(
-                "cascade still needs tier 2 after every container width was resolved — bug"
+                "a @container condition still resolves to a container of unknown width after \
+                 two passes — a rule that sets container-type from inside a @container block \
+                 can cause this"
                     .to_string(),
             )));
         }
 
+        // Rebuilt rather than reused: `kind`/`src` come straight off the
+        // markup node, so today's registry-lookup rebuild produces a map
+        // identical to `widget_map1`. It stays a rebuild (matching the task's
+        // literal instruction) because plan 2's `Bound::into_parts` may bind
+        // per-tree instead of per-src, at which point reuse would be wrong.
         let widget_map2 = build_widget_map(&cascade2.tree, input.registry);
 
         let t_solve2 = Instant::now();
@@ -211,6 +238,17 @@ fn log_debug_lines(tree: &StyledTree, solved: &Solved, widget_map: &WidgetMap, s
         if node.node.kind != NodeKind::Widget {
             continue;
         }
+        // The markup `id` when the author gave one — plan 2's own
+        // acceptance criterion greps a debug line for `widget #chronoclaude`,
+        // and `markup::parse_layout` enforces `id` uniqueness, so it's a
+        // stable, meaningful handle. Falls back to the node index for an
+        // unidentified `<widget>`.
+        let id = node
+            .node
+            .id
+            .as_deref()
+            .map(str::to_string)
+            .unwrap_or_else(|| idx.to_string());
         let src = node.node.src.as_deref().unwrap_or("");
         let source = if widget_map.contains_key(&idx) {
             "fallback"
@@ -221,7 +259,7 @@ fn log_debug_lines(tree: &StyledTree, solved: &Solved, widget_map: &WidgetMap, s
         let rect = solved.rects[idx];
         let cells = stats.cells.get(&idx).copied().unwrap_or(0);
         crate::debug_log!(
-            "widget #{idx} src={src} source={source} measure=({},{}) rect=({},{},{},{}) cells={cells} error=none",
+            "widget #{id} src={src} source={source} measure=({},{}) rect=({},{},{},{}) cells={cells} error=none",
             measured.w,
             measured.h,
             rect.x,

@@ -96,6 +96,7 @@ pub struct Cell {
 // ─── CellGrid ──────────────────────────────────────────────────────────────
 
 /// A row-major grid of cells, initialized to spaces with default style.
+#[derive(Debug)]
 pub struct CellGrid {
     w: usize,
     h: usize,
