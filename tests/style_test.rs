@@ -7,6 +7,14 @@ use claude_scanline::style::value::{
     Shorthand, Value, classify_property, expand_shorthand, parse_color, parse_length, parse_value,
 };
 
+use claude_scanline::markup::{Node, NodeKind};
+use claude_scanline::style::container::{Cond, ContainerCondition, parse_container_prelude};
+use claude_scanline::style::parse::{
+    DeclTarget, StyleError, StyleSource, parse_declaration_list, parse_stylesheet,
+};
+use claude_scanline::style::select::{Selector, parse_selector_list};
+use cssparser::{Parser, ParserInput};
+
 // ─── Task 4: values ─────────────────────────────────────────────────────────
 
 #[test]
@@ -318,4 +326,257 @@ fn border_shorthand_two_values_reports_expected_one() {
 fn length_unit_error_names_unit_for_decimal_values() {
     let err = parse_length("3.5px").unwrap_err();
     assert!(err.contains("px"), "error {err:?} should name px");
+}
+
+// ─── Task 5: stylesheet ─────────────────────────────────────────────────────
+
+fn node(kind: NodeKind, id: Option<&str>, classes: &[&str]) -> Node {
+    Node {
+        kind,
+        id: id.map(str::to_string),
+        classes: classes.iter().map(|s| s.to_string()).collect(),
+        src: None,
+        inline_style: None,
+        text: None,
+        children: Vec::new(),
+        line: 1,
+        col: 1,
+    }
+}
+
+fn selectors_of(src: &str) -> Result<Vec<Selector>, StyleError> {
+    let mut input = ParserInput::new(src);
+    let mut parser = Parser::new(&mut input);
+    parse_selector_list(&mut parser)
+}
+
+fn one_selector(src: &str) -> Selector {
+    let mut list = selectors_of(src).unwrap();
+    assert_eq!(list.len(), 1, "expected exactly one selector in {src:?}");
+    list.remove(0)
+}
+
+fn container_of(src: &str) -> Result<ContainerCondition, StyleError> {
+    let mut input = ParserInput::new(src);
+    let mut parser = Parser::new(&mut input);
+    parse_container_prelude(&mut parser)
+}
+
+#[test]
+fn selector_specificity_table() {
+    // id + class on the first compound, a lone tag selector on the second:
+    // 100 + 10 + 1 = 111 (the classic CSS specificity mnemonic's "id,
+    // class, type" counts — this dialect's tags are full words, not single
+    // letters, so a real tag from the six-tag vocabulary stands in for it).
+    let sel = one_selector("#a.b box");
+    assert_eq!(sel.specificity(), 111);
+
+    let root = one_selector(":root");
+    assert_eq!(root.specificity(), 10);
+}
+
+#[test]
+fn selector_matches_descendant_and_child() {
+    let root = node(NodeKind::Statusline, None, &[]);
+    let row = node(NodeKind::Row, None, &[]);
+    let box_node = node(NodeKind::Box, Some("workspace"), &[]);
+    let path = [&root, &row, &box_node];
+
+    assert!(one_selector("statusline box").matches(&path));
+    assert!(one_selector("row box").matches(&path));
+    assert!(one_selector("row > box").matches(&path));
+    assert!(one_selector("#workspace").matches(&path));
+    // `box` is a grandchild of `statusline`, not a direct child — the
+    // child combinator must not skip the intervening `row`.
+    assert!(!one_selector("statusline > box").matches(&path));
+}
+
+#[test]
+fn selector_child_does_not_match_grandchild() {
+    let root = node(NodeKind::Statusline, None, &[]);
+    let row = node(NodeKind::Row, None, &[]);
+    let box_node = node(NodeKind::Box, None, &[]);
+    let text_node = node(NodeKind::Text, None, &[]);
+
+    let direct = [&root, &row, &text_node];
+    let grandchild = [&root, &row, &box_node, &text_node];
+
+    let sel = one_selector("row > text");
+    assert!(sel.matches(&direct));
+    assert!(!sel.matches(&grandchild));
+
+    // the descendant combinator still reaches through the extra `box`.
+    assert!(one_selector("row text").matches(&grandchild));
+}
+
+#[test]
+fn selector_rejects_pseudo_star_attr() {
+    assert!(selectors_of(":hover").is_err());
+    assert!(selectors_of("*").is_err());
+    assert!(selectors_of("[href]").is_err());
+    assert!(selectors_of("box + text").is_err());
+    assert!(selectors_of("box ~ text").is_err());
+}
+
+#[test]
+fn selector_list_splits_rules_same_order() {
+    let sheet = parse_stylesheet(".a, .b { color: red; }").unwrap();
+    assert_eq!(sheet.rules.len(), 2);
+    assert_eq!(sheet.rules[0].order, sheet.rules[1].order);
+    assert_eq!(sheet.rules[0].declarations, sheet.rules[1].declarations);
+    assert_ne!(sheet.rules[0].selector, sheet.rules[1].selector);
+}
+
+#[test]
+fn declaration_raw_and_position() {
+    let src = "\
+.a {
+    color: red;
+    background-color:   blue  ;
+}
+";
+    let sheet = parse_stylesheet(src).unwrap();
+    let rule = &sheet.rules[0];
+    assert_eq!(rule.line, 1);
+    assert_eq!(rule.col, 1);
+
+    assert_eq!(rule.declarations[0].raw, "red");
+    assert_eq!(rule.declarations[0].line, 2);
+    assert_eq!(rule.declarations[0].col, 5);
+
+    assert_eq!(rule.declarations[1].raw, "blue");
+    assert_eq!(rule.declarations[1].line, 3);
+}
+
+#[test]
+fn shorthand_kept_whole_with_var() {
+    let sheet = parse_stylesheet(".a { padding: var(--pad); }").unwrap();
+    let decl = &sheet.rules[0].declarations[0];
+    assert_eq!(decl.property, DeclTarget::Shorthand(Shorthand::Padding));
+    assert_eq!(decl.raw, "var(--pad)");
+}
+
+#[test]
+fn shorthand_without_var_validated_at_parse() {
+    let err = parse_stylesheet(".a { padding: banana; }").unwrap_err();
+    assert_eq!(err.source, StyleSource::Stylesheet);
+    assert!(!err.message.is_empty());
+}
+
+#[test]
+fn important_is_error_with_position() {
+    let src = ".a {\n  color: red !important;\n}\n";
+    let err = parse_stylesheet(src).unwrap_err();
+    assert!(err.message.contains("important"));
+    assert_eq!(err.line, 2);
+    assert_eq!(err.col, 14);
+}
+
+#[test]
+fn unknown_and_rejected_property_errors() {
+    let err = parse_stylesheet(".a { frobnicate: 1; }").unwrap_err();
+    assert!(err.message.contains("unknown property"));
+
+    let err = parse_stylesheet(".a { font-size: 12; }").unwrap_err();
+    assert!(err.message.contains("font"));
+}
+
+#[test]
+fn container_condition_and_or_not_precedence() {
+    let and_cond = container_of("(min-width: 10) and (max-width: 20)").unwrap();
+    assert_eq!(
+        and_cond.cond,
+        Cond::And(vec![Cond::MinWidth(10), Cond::MaxWidth(20)])
+    );
+    assert!(and_cond.cond.eval(15));
+    assert!(!and_cond.cond.eval(25));
+
+    let or_cond = container_of("(min-width: 10) or (max-width: 5)").unwrap();
+    assert_eq!(
+        or_cond.cond,
+        Cond::Or(vec![Cond::MinWidth(10), Cond::MaxWidth(5)])
+    );
+    assert!(or_cond.cond.eval(3));
+    assert!(or_cond.cond.eval(50));
+    assert!(!or_cond.cond.eval(7));
+
+    let not_cond = container_of("not (min-width: 10)").unwrap();
+    assert_eq!(not_cond.cond, Cond::Not(Box::new(Cond::MinWidth(10))));
+    assert!(not_cond.cond.eval(5));
+    assert!(!not_cond.cond.eval(15));
+}
+
+#[test]
+fn container_mixed_and_or_without_parens_is_error() {
+    let err = container_of("(min-width: 10) and (max-width: 20) or (min-width: 5)").unwrap_err();
+    assert!(err.message.contains("and") && err.message.contains("or"));
+
+    // parenthesised mixing disambiguates and is fine.
+    assert!(container_of("((min-width: 10) and (max-width: 20)) or (min-width: 5)").is_ok());
+}
+
+#[test]
+fn container_named() {
+    let cc = container_of("sidebar (min-width: 30)").unwrap();
+    assert_eq!(cc.name.as_deref(), Some("sidebar"));
+    assert_eq!(cc.cond, Cond::MinWidth(30));
+
+    let unnamed = container_of("(min-width: 30)").unwrap();
+    assert_eq!(unnamed.name, None);
+}
+
+#[test]
+fn nested_container_is_error() {
+    let src = "\
+@container (min-width: 10) {
+  @container (max-width: 5) {
+    .a { color: red; }
+  }
+}
+";
+    let err = parse_stylesheet(src).unwrap_err();
+    assert!(err.message.contains("@container"));
+}
+
+#[test]
+fn unsupported_at_rule_is_error() {
+    let err = parse_stylesheet("@media (min-width: 10) { .a { color: red; } }").unwrap_err();
+    assert!(err.message.contains("@media"));
+}
+
+#[test]
+fn spec_example_stylesheet_parses() {
+    // §4's example stylesheet, verbatim.
+    let src = "\
+:root      { --session-color: #7aa2f7; --green: #9ece6a; }
+#workspace { flex-grow: 1; min-width: 20 }
+.branch    { color: cyan }
+.plugin    { flex-shrink: 1; min-width: 6 }
+
+@container (max-width: 100) { #status { display: none } }
+@container (max-width: 80)  { .plugin { display: none } }
+";
+    let sheet = parse_stylesheet(src).unwrap();
+    assert_eq!(sheet.rules.len(), 6);
+
+    let containered: Vec<_> = sheet
+        .rules
+        .iter()
+        .filter_map(|r| r.container.as_ref())
+        .collect();
+    assert_eq!(containered.len(), 2);
+    assert_eq!(containered[0].cond, Cond::MaxWidth(100));
+    assert_eq!(containered[1].cond, Cond::MaxWidth(80));
+}
+
+#[test]
+fn inline_declaration_list_uses_element_position() {
+    let decls = parse_declaration_list("color: red", 7, 3).unwrap();
+    assert_eq!(decls[0].line, 7);
+    assert_eq!(decls[0].col, 3);
+
+    let err = parse_declaration_list("padding: banana", 7, 3).unwrap_err();
+    assert_eq!(err.source, StyleSource::Inline);
+    assert_eq!(err.line, 7);
+    assert_eq!(err.col, 3);
 }
