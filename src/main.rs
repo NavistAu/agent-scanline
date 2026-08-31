@@ -3,7 +3,7 @@ use std::io::Read;
 use claude_scanline::{
     collect, config,
     layout::{statusline_width, terminal_width},
-    render::{RenderInput, render},
+    render::{RenderInput, SourceFile, render},
     stdin, widgets,
 };
 
@@ -122,7 +122,20 @@ fn main() {
         }
         // A broken config must be visible (spec §7), not silently swallowed —
         // still exit 0 so Claude Code doesn't treat the statusline command
-        // itself as failed.
-        Err(e) => println!("claude-scanline: {e}"),
+        // itself as failed. Name the file as "yours" only when the error
+        // actually names a file the user edited — a `SourceFile::Layout`/
+        // `Style` error against the built-in default (or a file-agnostic
+        // `LoadError::Layout` solve error) gets the plain message.
+        Err(e) => {
+            let named_user_file = match e.source_file() {
+                Some(SourceFile::Layout) if sources.layout_from_file => Some("layout.html"),
+                Some(SourceFile::Style) if sources.style_from_file => Some("style.css"),
+                _ => None,
+            };
+            match named_user_file {
+                Some(file) => println!("claude-scanline (your {file}): {e}"),
+                None => println!("claude-scanline: {e}"),
+            }
+        }
     }
 }

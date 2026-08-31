@@ -12,7 +12,7 @@ Run `mise install` if a required tool version is missing.
 - `cargo build` — debug build
 - `cargo build --release` — optimized binary (LTO, strip, size-optimized)
 - `cargo test` — run all tests
-- `cargo test <test_name>` — run a single test (e.g. `cargo test test_compute_layout_basic`)
+- `cargo test <test_name>` — run a single test (e.g. `cargo test statusline_width_reserves_claude_code_inset`)
 
 Tests live in `tests/` as integration tests against the `claude_scanline` library crate.
 
@@ -20,10 +20,13 @@ Tests live in `tests/` as integration tests against the `claude_scanline` librar
 
 Single Rust binary (`claude-scanline`) with a companion library crate (`claude_scanline`).
 
-### Two execution modes
+### Execution modes
 
-1. **Statusline mode** (default): reads Claude Code's JSON status blob from stdin, renders an ANSI statusline (2 rows with the default layout, but the layout is configurable) to stdout. This path is **synchronous only** — no network calls.
+1. **Statusline mode** (default, no args): reads Claude Code's JSON status blob from stdin, renders an ANSI statusline (2 rows with the default layout, but the layout is configurable) to stdout. This path is **synchronous only** — no network calls. `--verbose` turns on debug logging for this one run without touching `config.toml`.
 2. **Refresh mode** (`claude-scanline refresh <source>`): fetches one external data source and writes it to the XDG cache. Spawned as a detached background subprocess by the statusline path when cached data is stale.
+3. **Eject** (`claude-scanline eject [--force]`): writes the built-in default `layout.html`/`style.css` to the XDG config dir as a starting point for customization; skips a file that already exists unless `--force` is given.
+
+`main.rs`'s usage guard runs before any of the above: `--help`/`-h`/`help` prints usage and exits 0; any other unrecognized flag or subcommand prints usage to stderr and exits 2 — otherwise a typo'd invocation would fall through to statusline mode and block forever reading stdin.
 
 ### Data flow
 
@@ -128,10 +131,11 @@ widget layer.
 
 Three optional files under `$XDG_CONFIG_HOME/claude-scanline/`:
 `config.toml` (colors, currency, credits, auth — `config::AppConfig`),
-`layout.html`, and `style.css`. The latter two default to the built-in
-`src/defaults/{layout,style}.html/css` when absent; `claude-scanline eject`
-writes the built-in defaults to disk as a starting point for customization
-(`--force` to overwrite existing files). `[colors]` in `config.toml` seeds
+`layout.html`, and `style.css`. The latter two default independently to the
+built-in `src/defaults/layout.html` and `src/defaults/style.css` when
+absent; `claude-scanline eject` writes both built-in defaults to disk as a
+starting point for customization (`--force` to overwrite existing files).
+`[colors]` in `config.toml` seeds
 the eleven palette custom properties (`--green`, `--bar-empty`, ...) as
 cascade defaults on the root; the session border color is injected the same
 way as `--session-color`/`--session-color-dim`.
@@ -149,6 +153,6 @@ Background-refreshed via `cache.rs` read-or-refresh pattern. Each source writes 
 ### Key design constraints
 
 - The render path (stdin → stdout) must never block on network I/O. All external data comes from the cache, and stale-while-revalidate is the pattern.
-- ANSI color output uses raw truecolor escapes (`\x1b[38;2;r;g;bm`). The `color.rs` module provides `strip_ansi()` and `visible_width()` for correct width calculations in the presence of escape sequences.
+- ANSI color output uses raw truecolor escapes (`\x1b[38;2;r;g;bm`). `color::visible_width()` is the width API — correct cell-width calculation in the presence of escape sequences and wide characters. `color::strip_ansi()` is a separate helper (mainly for tests) that strips escapes down to the plain text; it doesn't itself measure width.
 - Config is TOML loaded from `$XDG_CONFIG_HOME/claude-scanline/config.toml`.
 - Cache files live in `$XDG_CACHE_HOME/claude-scanline/`.

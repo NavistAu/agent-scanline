@@ -358,46 +358,67 @@ pub fn style_path() -> Option<PathBuf> {
 
 /// The two source strings `render::render` runs, per the load rule: both
 /// user files present → both; neither → both built-in defaults; exactly one
-/// present → that one plus the other's built-in default. `from_files` is
-/// true when at least one of the two came from a user file on disk —
-/// Task 13's render-error path reads it to say "your style.css" instead of
-/// "the built-in default" when attributing a load error to a source.
+/// present → that one plus the other's built-in default. `layout_from_file`/
+/// `style_from_file` track each source's own origin — `main.rs`'s
+/// render-error path reads whichever one the error actually names to say
+/// "your style.css" instead of "the built-in default" when attributing a
+/// load error to a source.
 pub struct LayoutSources {
     pub layout: Cow<'static, str>,
     pub style: Cow<'static, str>,
-    pub from_files: bool,
+    pub layout_from_file: bool,
+    pub style_from_file: bool,
 }
 
-/// Reads `path` for [`load_layout_sources`], logging a debug line when the
-/// file exists but couldn't be read (permissions, encoding, ...) — that case
-/// silently falls back to the built-in default otherwise, same as a file
-/// that was never there at all.
-fn read_source_file(path: &Path, name: &str) -> Option<String> {
+/// A [`read_source_file`] result carrying enough context for the caller to
+/// tell a user apart from the built-in default and to surface an unreadable
+/// file: `Ok(None)` means no file exists (silently use the built-in
+/// default); `Err` means one exists but couldn't be read (also falls back
+/// to the built-in default, but the caller must say so — spec §7).
+type ReadSourceResult = Result<Option<String>, std::io::Error>;
+
+/// Reads `path` for [`load_layout_sources`]. A file that exists but can't be
+/// read (permissions, encoding, ...) is distinguished from one that was
+/// never there at all, so the caller can fall back to the built-in default
+/// in both cases while only reporting the former.
+fn read_source_file(path: &Path) -> ReadSourceResult {
     match std::fs::read_to_string(path) {
-        Ok(s) => Some(s),
-        Err(e) if path.exists() => {
-            crate::debug_log!(
-                "config: {name} exists at {} but could not be read: {e}",
-                path.display()
-            );
-            None
-        }
-        Err(_) => None,
+        Ok(s) => Ok(Some(s)),
+        Err(_) if !path.exists() => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
 pub fn load_layout_sources() -> LayoutSources {
-    let layout_file = layout_path().and_then(|p| read_source_file(&p, "layout.html"));
-    let style_file = style_path().and_then(|p| read_source_file(&p, "style.css"));
-    let from_files = layout_file.is_some() || style_file.is_some();
+    let layout_result = layout_path().map(|p| read_source_file(&p));
+    let style_result = style_path().map(|p| read_source_file(&p));
+
+    let layout_file = match layout_result {
+        Some(Ok(contents)) => contents,
+        Some(Err(e)) => {
+            eprintln!("claude-scanline: using built-in default (couldn't read layout.html: {e})");
+            None
+        }
+        None => None,
+    };
+    let style_file = match style_result {
+        Some(Ok(contents)) => contents,
+        Some(Err(e)) => {
+            eprintln!("claude-scanline: using built-in default (couldn't read style.css: {e})");
+            None
+        }
+        None => None,
+    };
+
     LayoutSources {
+        layout_from_file: layout_file.is_some(),
+        style_from_file: style_file.is_some(),
         layout: layout_file
             .map(Cow::Owned)
             .unwrap_or(Cow::Borrowed(DEFAULT_LAYOUT)),
         style: style_file
             .map(Cow::Owned)
             .unwrap_or(Cow::Borrowed(DEFAULT_STYLE)),
-        from_files,
     }
 }
 

@@ -87,6 +87,33 @@ impl From<LayoutError> for LoadError {
     }
 }
 
+/// Which of the two user-editable config files a [`LoadError`] names, per
+/// [`LoadError::source_file`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceFile {
+    Layout,
+    Style,
+}
+
+impl LoadError {
+    /// The file this error's message names (matching its `Display` prefix),
+    /// so a caller that knows whether that file came from a user's disk or
+    /// the built-in default can say so — `main.rs` uses this to tell "your
+    /// style.css" apart from "the built-in style.css" in the printed error.
+    /// `None` for [`LoadError::Layout`]: a solve-time error isn't
+    /// attributable to one file over the other.
+    pub fn source_file(&self) -> Option<SourceFile> {
+        match self {
+            LoadError::Markup(_) => Some(SourceFile::Layout),
+            LoadError::Style(e) => Some(match e.source {
+                StyleSource::Stylesheet => SourceFile::Style,
+                StyleSource::Inline => SourceFile::Layout,
+            }),
+            LoadError::Layout(_) => None,
+        }
+    }
+}
+
 // ─── render ─────────────────────────────────────────────────────────────
 
 /// A widget lookup by `src`: `None` for an unrecognized `src` is not an

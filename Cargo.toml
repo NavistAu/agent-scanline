@@ -18,8 +18,6 @@ libc = "0.2"
 taffy = { version = "0.14", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 roxmltree = "0.21"
 cssparser = "0.37"
-
-
 libbeachcomber = "0.9"
 
 [dev-dependencies]

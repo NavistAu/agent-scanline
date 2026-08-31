@@ -78,26 +78,6 @@ pub fn fg_rgb(c: Rgb) -> String {
     format!("\x1b[38;2;{};{};{}m", c.0, c.1, c.2)
 }
 
-/// Returns an ANSI truecolor background escape sequence for the given RGB value.
-pub fn bg_rgb(c: Rgb) -> String {
-    format!("\x1b[48;2;{};{};{}m", c.0, c.1, c.2)
-}
-
-/// Returns an ANSI 256-color foreground escape sequence.
-pub fn fg_256(code: u8) -> String {
-    format!("\x1b[38;5;{code}m")
-}
-
-/// Returns the ANSI bold escape sequence.
-pub fn bold() -> &'static str {
-    "\x1b[1m"
-}
-
-/// Returns the ANSI dim escape sequence.
-pub fn dim() -> &'static str {
-    "\x1b[2m"
-}
-
 /// Returns the ANSI reset escape sequence.
 pub fn reset() -> &'static str {
     "\x1b[0m"

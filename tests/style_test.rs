@@ -531,7 +531,11 @@ fn shorthand_without_var_validated_at_parse() {
     let err = parse_stylesheet(".a { padding: banana; }").unwrap_err();
     assert_eq!(err.source, StyleSource::Stylesheet);
     // Names the bad value, not just any non-empty message.
-    assert!(err.message.contains("banana"), "message was {:?}", err.message);
+    assert!(
+        err.message.contains("banana"),
+        "message was {:?}",
+        err.message
+    );
 }
 
 #[test]
@@ -550,7 +554,11 @@ fn comment_mentioning_var_does_not_skip_validation() {
     // `raw.contains("var(")` gate think the value contains a real var()
     // reference and skip validation — "notacolor" is invalid regardless.
     let err = parse_stylesheet(".a { color: notacolor /* var( */; }").unwrap_err();
-    assert!(err.message.contains("notacolor"), "message was {:?}", err.message);
+    assert!(
+        err.message.contains("notacolor"),
+        "message was {:?}",
+        err.message
+    );
 }
 
 #[test]
@@ -608,10 +616,18 @@ fn container_mixed_and_or_without_parens_is_error() {
 #[test]
 fn container_height_and_cq_unit_errors() {
     let err = container_of("(min-height: 10)").unwrap_err();
-    assert!(err.message.contains("height"), "message was {:?}", err.message);
+    assert!(
+        err.message.contains("height"),
+        "message was {:?}",
+        err.message
+    );
 
     let err = container_of("(height: 10)").unwrap_err();
-    assert!(err.message.contains("height"), "message was {:?}", err.message);
+    assert!(
+        err.message.contains("height"),
+        "message was {:?}",
+        err.message
+    );
 
     let err = container_of("(min-width: 30cqw)").unwrap_err();
     assert!(err.message.contains("cqw"), "message was {:?}", err.message);

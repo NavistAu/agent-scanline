@@ -133,7 +133,8 @@ fn load_layout_sources_falls_back_per_file() {
         let sources = config::load_layout_sources();
         assert_eq!(sources.layout, DEFAULT_LAYOUT);
         assert_eq!(sources.style, DEFAULT_STYLE);
-        assert!(!sources.from_files);
+        assert!(!sources.layout_from_file);
+        assert!(!sources.style_from_file);
 
         // Only layout.html present -> layout from disk, style still default.
         std::fs::create_dir_all(scanline_dir).unwrap();
@@ -145,14 +146,41 @@ fn load_layout_sources_falls_back_per_file() {
         let sources = config::load_layout_sources();
         assert_eq!(sources.layout, "<statusline></statusline>");
         assert_eq!(sources.style, DEFAULT_STYLE);
-        assert!(sources.from_files);
+        assert!(sources.layout_from_file);
+        assert!(!sources.style_from_file);
 
         // Both present -> both from disk.
         std::fs::write(scanline_dir.join("style.css"), "#custom { width: 1 }").unwrap();
         let sources = config::load_layout_sources();
         assert_eq!(sources.layout, "<statusline></statusline>");
         assert_eq!(sources.style, "#custom { width: 1 }");
-        assert!(sources.from_files);
+        assert!(sources.layout_from_file);
+        assert!(sources.style_from_file);
+    });
+}
+
+#[test]
+#[cfg(unix)]
+fn load_layout_sources_unreadable_file_falls_back_and_warns_on_stderr() {
+    // Regression: an existing-but-unreadable style.css used to fall back to
+    // the built-in default silently (only a debug-gated log line) — spec §7
+    // requires this be visible unconditionally, via an `eprintln!` in
+    // `load_layout_sources` itself (see its source). This test only pins
+    // the fallback value; it can't capture `eprintln!`'s stderr output
+    // in-process.
+    use std::os::unix::fs::PermissionsExt;
+
+    with_config_home(|scanline_dir| {
+        std::fs::create_dir_all(scanline_dir).unwrap();
+        let style_path = scanline_dir.join("style.css");
+        std::fs::write(&style_path, "").unwrap();
+        std::fs::set_permissions(&style_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let sources = config::load_layout_sources();
+        assert_eq!(sources.style, DEFAULT_STYLE);
+        assert!(!sources.style_from_file);
+
+        std::fs::set_permissions(&style_path, std::fs::Permissions::from_mode(0o644)).unwrap();
     });
 }
 
