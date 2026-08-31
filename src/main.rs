@@ -37,17 +37,28 @@ fn main() {
         let force = args.iter().skip(2).any(|a| a == "--force");
         match config::eject(force) {
             Ok(outcome) => {
-                for (path, status) in [outcome.layout, outcome.style] {
-                    match status {
-                        config::EjectStatus::Wrote => println!("wrote {}", path.display()),
-                        config::EjectStatus::Skipped => println!(
+                let mut failed = false;
+                for (path, result) in [outcome.layout, outcome.style] {
+                    match result {
+                        Ok(config::EjectStatus::Wrote) => println!("wrote {}", path.display()),
+                        Ok(config::EjectStatus::Skipped) => println!(
                             "skipped {} (already exists; use --force to overwrite)",
                             path.display()
                         ),
+                        Err(e) => {
+                            eprintln!("claude-scanline: {e}");
+                            failed = true;
+                        }
                     }
                 }
+                if failed {
+                    std::process::exit(1);
+                }
             }
-            Err(e) => println!("claude-scanline: eject failed: {e}"),
+            Err(e) => {
+                eprintln!("claude-scanline: eject failed: {e}");
+                std::process::exit(1);
+            }
         }
         return;
     }

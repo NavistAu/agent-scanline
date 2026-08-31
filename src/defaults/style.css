@@ -1,21 +1,25 @@
 /*
- * Built-in default stylesheet (plan Task 12). Reproduces legacy main.rs's
- * hardcoded five-column layout exactly: context bar, rate bars, git status,
- * workspace path, and API status, in that order.
+ * The default statusline: context bar, rate bars, git status, workspace
+ * path, and API status, in that order.
  *
- * Breakpoint tuning. The git widget (#git) is content-sized, clamped to
- * 18..=36 cells wide (legacy clamped identically). A stylesheet cannot
- * query a sibling's measured width from inside a @container condition, so
- * the breakpoints below are fixed against G = 36, the legacy maximum a
- * branch name could ever push #git to. At G = 36 this stylesheet's output
- * matches legacy byte-for-byte (the golden fixture branch name is exactly
- * 36 cells). At any narrower G the row never overflows — the freed space
- * simply goes to #workspace's flex-grow — but #status may step down (to 7
- * cells, then to none) up to (36 - G) cells of width earlier than legacy
- * would have. That is the safe direction: tuning to a narrower G would let
- * a long branch name push #status past the root edge. A user who wants
- * legacy's tighter thresholds for their own branch-name lengths can `eject`
- * and edit the numbers below.
+ * A note on the three @container rules below. Let G be the git column's
+ * rendered width in cells (it sizes to its content — branch name plus a
+ * couple of icon cells — clamped between #git's min-width and max-width
+ * below). A @container condition can only see the width of the container
+ * it's attached to (here, the whole statusline), never a sibling widget's
+ * own width, so the three breakpoint numbers are picked for the worst case,
+ * G = 36 (#git's max-width) — the widest the git column can ever get. That
+ * keeps the row from ever overflowing at any workable terminal width: when
+ * G is smaller than 36, the freed-up space goes to #workspace, and #status
+ * simply steps down (24 -> 7 -> gone) a little earlier than it strictly
+ * needed to. Below roughly 90 cells of root width, #context and #rate alone
+ * (56 cells, fixed) plus #workspace's floor leave no room to fit anything
+ * else — the terminal is just too narrow for this layout, and clipping
+ * takes over instead of a breakpoint.
+ *
+ * The three numbers below are the tunables: narrow them for a wider
+ * personal git-branch-name budget, or widen them to keep more visible on a
+ * narrower terminal.
  */
 
 statusline {
@@ -54,10 +58,13 @@ statusline {
   flex-shrink: 0;
 }
 
+/* tunable: below this root width, #status shrinks to its compact form */
 @container (max-width: 159) { #status { width: 7; } }
+/* tunable: below this root width, #status is hidden entirely */
 @container (max-width: 142) { #status { display: none; } }
+/* tunable: below this root width, #git is hidden entirely */
 @container (max-width: 130) { #git { display: none; } }
 
-/* Legacy's `column_borders = true` look, kept here for reference:
+/* The old [display] column_borders = true look, now CSS — uncomment:
 widget { border: 1; border-color: var(--session-color-dim) }
 */

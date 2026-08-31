@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::color::Rgb;
 use crate::style::value::{ColorSpec, parse_color};
@@ -359,7 +359,9 @@ pub fn style_path() -> Option<PathBuf> {
 /// The two source strings `render::render` runs, per the load rule: both
 /// user files present → both; neither → both built-in defaults; exactly one
 /// present → that one plus the other's built-in default. `from_files` is
-/// true when at least one of the two came from a user file on disk.
+/// true when at least one of the two came from a user file on disk —
+/// Task 13's render-error path reads it to say "your style.css" instead of
+/// "the built-in default" when attributing a load error to a source.
 pub struct LayoutSources {
     pub layout: Cow<'static, str>,
     pub style: Cow<'static, str>,
@@ -389,34 +391,49 @@ pub enum EjectStatus {
     Skipped,
 }
 
+/// The per-file outcome of [`eject`]. Each field carries its target path
+/// alongside its own `io::Result` — one file failing (e.g. a permissions
+/// error on `style.css`) never hides whether the other file succeeded, so a
+/// caller can report both instead of stopping at the first error.
 pub struct EjectOutcome {
-    pub layout: (PathBuf, EjectStatus),
-    pub style: (PathBuf, EjectStatus),
+    pub layout: (PathBuf, std::io::Result<EjectStatus>),
+    pub style: (PathBuf, std::io::Result<EjectStatus>),
 }
 
-fn eject_one(path: &PathBuf, contents: &str, force: bool) -> std::io::Result<EjectStatus> {
+/// Writes `contents` to `path` unless it already exists and `force` is
+/// false. Every I/O error is rewrapped to carry `path` in its message —
+/// `create_dir_all` and `write`'s own errors don't otherwise name which of
+/// the two ejected files they came from.
+fn eject_one(path: &Path, contents: &str, force: bool) -> std::io::Result<EjectStatus> {
     if path.exists() && !force {
         return Ok(EjectStatus::Skipped);
     }
+    let with_path =
+        |e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", path.display()));
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir).map_err(with_path)?;
     }
-    std::fs::write(path, contents)?;
+    std::fs::write(path, contents).map_err(with_path)?;
     Ok(EjectStatus::Wrote)
 }
 
 /// Writes [`DEFAULT_LAYOUT`] and [`DEFAULT_STYLE`] to [`layout_path`] and
 /// [`style_path`], creating the config directory as needed. Each file is
 /// skipped (left untouched) if it already exists, unless `force` is set.
+/// The two writes are independent: a failure on one is reported in its own
+/// `EjectOutcome` field rather than aborting the other. Only the case where
+/// the config directory itself can't be determined (no `$XDG_CONFIG_HOME`
+/// and no `$HOME`) is a hard `Err` for the whole call, since neither file
+/// even has a path to try.
 pub fn eject(force: bool) -> std::io::Result<EjectOutcome> {
     let layout = layout_path()
         .ok_or_else(|| std::io::Error::other("could not determine the config directory"))?;
     let style = style_path()
         .ok_or_else(|| std::io::Error::other("could not determine the config directory"))?;
-    let layout_status = eject_one(&layout, DEFAULT_LAYOUT, force)?;
-    let style_status = eject_one(&style, DEFAULT_STYLE, force)?;
+    let layout_result = eject_one(&layout, DEFAULT_LAYOUT, force);
+    let style_result = eject_one(&style, DEFAULT_STYLE, force);
     Ok(EjectOutcome {
-        layout: (layout, layout_status),
-        style: (style, style_status),
+        layout: (layout, layout_result),
+        style: (style, style_result),
     })
 }

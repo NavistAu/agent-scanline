@@ -160,8 +160,8 @@ fn load_layout_sources_falls_back_per_file() {
 fn eject_writes_and_refuses_overwrite() {
     with_config_home(|_scanline_dir| {
         let outcome = config::eject(false).unwrap();
-        assert_eq!(outcome.layout.1, EjectStatus::Wrote);
-        assert_eq!(outcome.style.1, EjectStatus::Wrote);
+        assert_eq!(outcome.layout.1.unwrap(), EjectStatus::Wrote);
+        assert_eq!(outcome.style.1.unwrap(), EjectStatus::Wrote);
         assert_eq!(
             std::fs::read_to_string(&outcome.layout.0).unwrap(),
             DEFAULT_LAYOUT
@@ -174,8 +174,8 @@ fn eject_writes_and_refuses_overwrite() {
         // A user edit survives a second eject without --force.
         std::fs::write(&outcome.layout.0, "custom-layout").unwrap();
         let outcome2 = config::eject(false).unwrap();
-        assert_eq!(outcome2.layout.1, EjectStatus::Skipped);
-        assert_eq!(outcome2.style.1, EjectStatus::Skipped);
+        assert_eq!(outcome2.layout.1.unwrap(), EjectStatus::Skipped);
+        assert_eq!(outcome2.style.1.unwrap(), EjectStatus::Skipped);
         assert_eq!(
             std::fs::read_to_string(&outcome2.layout.0).unwrap(),
             "custom-layout"
@@ -183,10 +183,34 @@ fn eject_writes_and_refuses_overwrite() {
 
         // --force overwrites it.
         let outcome3 = config::eject(true).unwrap();
-        assert_eq!(outcome3.layout.1, EjectStatus::Wrote);
+        assert_eq!(outcome3.layout.1.unwrap(), EjectStatus::Wrote);
         assert_eq!(
             std::fs::read_to_string(&outcome3.layout.0).unwrap(),
             DEFAULT_LAYOUT
+        );
+    });
+}
+
+#[test]
+fn eject_reports_per_file_io_errors_with_the_path() {
+    with_config_home(|scanline_dir| {
+        // Create the layout path as a directory so writing a file there
+        // fails, while style.css (a plain file) still succeeds — proving
+        // the two outcomes are independent and the error names its path.
+        // `force: true` so `eject_one` actually attempts the write instead
+        // of short-circuiting on "already exists".
+        std::fs::create_dir_all(scanline_dir.join("layout.html")).unwrap();
+
+        let outcome = config::eject(true).unwrap();
+        let err = outcome.layout.1.unwrap_err();
+        assert!(
+            err.to_string().contains("layout.html"),
+            "error should name the failing path, got {err}"
+        );
+        assert_eq!(outcome.style.1.unwrap(), EjectStatus::Wrote);
+        assert_eq!(
+            std::fs::read_to_string(&outcome.style.0).unwrap(),
+            DEFAULT_STYLE
         );
     });
 }

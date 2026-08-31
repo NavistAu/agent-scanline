@@ -481,6 +481,7 @@ fn default_style_never_overflows_for_any_git_width() {
         assert!(!cascade.needs_tier2);
         let tree = &cascade.tree;
         let status_idx = find_by_id(tree, "status");
+        let git_idx = find_by_id(tree, "git");
 
         // G = branch.len() + 2 (branch glyph + reserved icon slot), swept
         // over the full clamp range the default stylesheet allows (18..=36).
@@ -506,14 +507,24 @@ fn default_style_never_overflows_for_any_git_width() {
                 );
             }
 
+            // Pins that G actually moves with branch_len: without this, the
+            // rect-stays-in-bounds check above would pass even if #git's
+            // width were stuck at some constant, silently sweeping nothing.
+            if tree.nodes[git_idx].layout.display != Display::None {
+                let git_w = solved.rects[git_idx].w;
+                assert_eq!(
+                    git_w,
+                    branch_len + 2,
+                    "width={width} branch_len={branch_len}: git width {git_w} should track the branch length"
+                );
+            }
+
             if tree.nodes[status_idx].layout.display != Display::None {
                 let status_w = solved.rects[status_idx].w;
-                if status_w > 0 {
-                    assert!(
-                        status_w == 24 || status_w == 7,
-                        "width={width} branch_len={branch_len}: status width {status_w} is neither 24 nor 7"
-                    );
-                }
+                assert!(
+                    status_w == 24 || status_w == 7,
+                    "width={width} branch_len={branch_len}: status width {status_w} is neither 24 nor 7"
+                );
             }
         }
     }
