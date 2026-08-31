@@ -1,7 +1,9 @@
 use std::io::Read;
 
 use claude_scanline::{
-    collect, config,
+    collect,
+    comb::{self, Source},
+    config, debug_log,
     layout::{statusline_width, terminal_width},
     render::{RenderInput, SourceFile, render},
     stdin, widgets,
@@ -95,6 +97,18 @@ fn main() {
     };
 
     let values = collect::collect(&data, &config);
+
+    // Publish scanline.* for comb templates (spec §6). The locus root is the
+    // activity locus `collect` already resolved into `workspace.project_root`
+    // (raw path, not the display form); no locus means an empty string.
+    // Simple connect-then-put here — Task 9 reorders this around resync.
+    let locus_root = (!values.workspace.project_root.is_empty())
+        .then(|| std::path::Path::new(&values.workspace.project_root));
+    let mut comb_source = comb::CombSource::connect(locus_root);
+    let put_payload = collect::put_payload(&values, &input);
+    if !comb_source.put("scanline", put_payload, Some("5s")) {
+        debug_log!("comb: put failed");
+    }
 
     let sources = config::load_layout_sources();
     // Claude Code sets $COLUMNS to the full pane width but insets the

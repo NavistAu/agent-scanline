@@ -639,6 +639,21 @@ fn extract_components(data: &serde_json::Value) -> Vec<(String, String)> {
     results
 }
 
+/// Builds the `scanline.*` put payload: `values` flattened to a JSON object,
+/// plus the raw stdin text under `"stdin"` as a string (spec §6 "Stdin is
+/// republished as a string, not an object" — templates get `scanline.stdin`
+/// as text, not a nested object of Claude Code's own stdin shape).
+pub fn put_payload(values: &ScanlineValues, raw_stdin: &str) -> serde_json::Value {
+    let mut payload = serde_json::to_value(values).unwrap_or(serde_json::Value::Null);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "stdin".to_string(),
+            serde_json::Value::String(raw_stdin.to_string()),
+        );
+    }
+    payload
+}
+
 /// Shorten a path for display.
 pub fn shorten_path(path: &str, home: &str) -> String {
     let replaced = if !home.is_empty() && path.starts_with(home) {

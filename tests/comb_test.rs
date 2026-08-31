@@ -1,4 +1,6 @@
+use claude_scanline::collect::put_payload;
 use claude_scanline::comb::{CombSource, Fetch, MapSource, Source, fetch_of_error};
+use claude_scanline::values::ScanlineValues;
 use libbeachcomber::CombError;
 use serde_json::json;
 use std::time::Instant;
@@ -75,6 +77,21 @@ fn unknown_field_and_unknown_provider_server_errors_are_miss_other_errors_unavai
         fetch_of_error(&CombError::ConnectionFailed(std::io::Error::other("boom"))),
         Fetch::Unavailable
     );
+}
+
+// ─── put_payload ────────────────────────────────────────────────────────────
+
+#[test]
+fn put_payload_has_stdin_string_and_nested_values() {
+    let mut values = ScanlineValues::default();
+    values.context.used_pct = 42.5;
+    let raw_stdin = r#"{"session_id": "abc"}"#;
+
+    let payload = put_payload(&values, raw_stdin);
+
+    assert_eq!(payload["stdin"], json!(raw_stdin));
+    assert!(payload["stdin"].is_string());
+    assert_eq!(payload["context"]["used_pct"], json!(42.5));
 }
 
 // ─── CombSource ─────────────────────────────────────────────────────────────

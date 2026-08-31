@@ -9,7 +9,7 @@
 //! bound connecting: `libbeachcomber::connect_with_retry` retries
 //! `NotFound`/`ConnectionRefused` with 250ms, 500ms and 1s sleeps — up to
 //! 1.75s — and `auto_start: true` may additionally spawn `comb daemon` and
-//! wait up to roughly 1s for it. Those costs are paid only when no daemon is
+//! wait up to roughly 1.63s for it. Those costs are paid only when no daemon is
 //! listening or one is restarting (which happens once after a materialisation
 //! write, plan Task 9), and `auto_start: true` is kept so that scanline —
 //! often the first comb client on a machine — starts the daemon the way
