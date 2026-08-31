@@ -1,4 +1,8 @@
+use claude_scanline::comb::{Fetch, MapSource, Source};
 use claude_scanline::comb_config::{user_provider_names_in, user_virtual_fields_in};
+use claude_scanline::template::TemplateEngine;
+use serde_json::json;
+use std::collections::HashMap;
 use std::fs;
 use tempfile::TempDir;
 
@@ -107,4 +111,200 @@ script = "echo bye"
 
     let names = user_provider_names_in(dir.path());
     assert_eq!(names, ["mine".to_string()].into_iter().collect());
+}
+
+// ─── TemplateEngine ──────────────────────────────────────────────────────────
+
+/// A `Source` that wraps a `MapSource` and records every key `get` was
+/// called with, so a test can assert exactly which daemon keys a template
+/// fetched.
+#[derive(Default)]
+struct SpySource {
+    inner: MapSource,
+    calls: Vec<String>,
+}
+
+impl Source for SpySource {
+    fn put(&mut self, key: &str, data: serde_json::Value, ttl: Option<&str>) -> bool {
+        self.inner.put(key, data, ttl)
+    }
+
+    fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch) {
+        self.calls.push(key.to_string());
+        self.inner.get(key)
+    }
+
+    fn available(&self) -> bool {
+        self.inner.available()
+    }
+}
+
+fn engine() -> TemplateEngine {
+    TemplateEngine::new(Vec::new(), HashMap::new())
+}
+
+#[test]
+fn literal_text_is_not_a_template() {
+    assert!(!TemplateEngine::is_template("hello world"));
+}
+
+#[test]
+fn single_tag_is_a_template() {
+    assert!(TemplateEngine::is_template("{{ x }}"));
+}
+
+#[test]
+fn scanline_ref_comes_from_local_without_source_call() {
+    let local = json!({"git": {"dirty": true}});
+    let mut source = MapSource::default();
+    let result = engine()
+        .render("{{ scanline.git.dirty }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn plain_provider_ref_fetched_from_source() {
+    let local = json!({});
+    let mut source = MapSource::with("git", json!({"branch": "main"}));
+    let result = engine()
+        .render("{{ git.branch }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "main");
+}
+
+#[test]
+fn nested_attribute_access() {
+    let local = json!({});
+    let mut source = SpySource {
+        inner: MapSource::with("chrono", json!({"widgets": {"clock": {"text": "12:00"}}})),
+        calls: Vec::new(),
+    };
+    let result = engine()
+        .render("{{ chrono.widgets.clock.text }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "12:00");
+    assert_eq!(source.calls, vec!["chrono.widgets".to_string()]);
+}
+
+#[test]
+fn env_ref() {
+    let local = json!({});
+    let mut source = MapSource::default();
+    let mut env_vars = HashMap::new();
+    env_vars.insert("FOO".to_string(), "bar".to_string());
+    let eng = TemplateEngine::new(Vec::new(), env_vars);
+    let result = eng.render("{{ env.FOO }}", &local, &mut source).unwrap();
+    assert_eq!(result, "bar");
+}
+
+#[test]
+fn builtin_virtual_field_evaluates() {
+    let local = json!({});
+    let mut source = MapSource::default();
+    let mut env_vars = HashMap::new();
+    env_vars.insert("CONDA_DEFAULT_ENV".to_string(), "myenv".to_string());
+    let eng = TemplateEngine::new(Vec::new(), env_vars);
+    let result = eng.render("{{ conda.env }}", &local, &mut source).unwrap();
+    assert_eq!(result, "myenv");
+}
+
+#[test]
+fn user_virtual_field_overrides_builtin() {
+    let local = json!({});
+    let mut source = MapSource::default();
+    let mut env_vars = HashMap::new();
+    env_vars.insert("CONDA_DEFAULT_ENV".to_string(), "myenv".to_string());
+    let user_virtual = vec![(
+        ("conda".to_string(), "env".to_string()),
+        "\"overridden\"".to_string(),
+    )];
+    let eng = TemplateEngine::new(user_virtual, env_vars);
+    let result = eng.render("{{ conda.env }}", &local, &mut source).unwrap();
+    assert_eq!(result, "overridden");
+}
+
+#[test]
+fn nested_virtual_dependency_is_fetched() {
+    let local = json!({});
+    let mut source = MapSource::with("d", json!({"w": "found"}));
+    let user_virtual = vec![
+        (
+            ("a".to_string(), "x".to_string()),
+            "{{ b.y or cache.c.z }}".to_string(),
+        ),
+        (
+            ("b".to_string(), "y".to_string()),
+            "{{ cache.d.w }}".to_string(),
+        ),
+    ];
+    let eng = TemplateEngine::new(user_virtual, HashMap::new());
+    let result = eng.render("{{ a.x }}", &local, &mut source).unwrap();
+    assert_eq!(result, "found");
+}
+
+#[test]
+fn missing_provider_renders_empty() {
+    let local = json!({});
+    let mut source = MapSource::default();
+    let result = engine()
+        .render("{{ foo.bar }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "");
+}
+
+#[test]
+fn default_filter_fires_on_miss() {
+    let local = json!({});
+    let mut source = MapSource::default();
+    let result = engine()
+        .render("{{ foo.bar | default(\"fb\") }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "fb");
+}
+
+#[test]
+fn single_tag_bool_renders_as_text() {
+    let local = json!({"git": {"dirty": true}});
+    let mut source = MapSource::default();
+    let result = engine()
+        .render("{{ scanline.git.dirty }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn compile_error_is_err() {
+    let local = json!({});
+    let mut source = MapSource::default();
+    let result = engine().render("{{ x +", &local, &mut source);
+    assert!(result.is_err());
+}
+
+#[test]
+fn context_values_are_sanitised_before_filters() {
+    let local = json!({});
+    let mut source = MapSource::with("x", json!({"v": "ab\x1b[31mcdef"}));
+    let result = engine()
+        .render("{{ x.v | truncate(4) }}", &local, &mut source)
+        .unwrap();
+    // The `\x1b` control byte is stripped by `ansi::sanitize_text` before
+    // the value ever enters the template context, so `truncate` counts
+    // characters of "ab[31mcdef" (10 chars, ESC removed) rather than the
+    // raw 11-char source — proving the sanitisation happened pre-filter.
+    // `ansi::sanitize_text` strips control characters only (not the visible
+    // "[31m" that follows ESC in a real SGR sequence — that's
+    // `color::strip_ansi`'s job, not this one's), so the visible remnant
+    // survives into the truncated output.
+    assert_eq!(result, "ab[3...");
+}
+
+#[test]
+fn template_literal_text_is_sanitised() {
+    let local = json!({});
+    let mut source = MapSource::with("x", json!({"v": "!"}));
+    let result = engine()
+        .render("a\tb{{ x.v }}", &local, &mut source)
+        .unwrap();
+    assert_eq!(result, "ab!");
 }

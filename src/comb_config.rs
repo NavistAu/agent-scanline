@@ -11,9 +11,12 @@ use std::path::{Path, PathBuf};
 /// beachcomber's own `src/config.rs`: `xdg::BaseDirectories::with_prefix
 /// ("beachcomber").get_config_home()`, falling back to
 /// `$HOME/.config/beachcomber` when XDG resolution fails. There is no env
-/// override. Returns `None` only in a bare environment with neither `$HOME`
-/// nor any XDG env var set — the same condition that turns off Task 9's
-/// plugin subsystem.
+/// override. `get_config_home()` resolves `$XDG_CONFIG_HOME`, or else
+/// `std::env::home_dir()` (`$HOME`, falling back to a passwd-database
+/// lookup when `$HOME` is unset) joined with `.config` — so it (and this
+/// function) return `None` only when neither `$XDG_CONFIG_HOME` nor `$HOME`
+/// is set *and* the passwd database has no home directory for the current
+/// user — the same condition that turns off Task 9's plugin subsystem.
 pub fn beachcomber_config_dir() -> Option<PathBuf> {
     let xdg_dirs = xdg::BaseDirectories::with_prefix("beachcomber");
     if let Some(dir) = xdg_dirs.get_config_home() {
