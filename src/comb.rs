@@ -83,6 +83,7 @@ pub struct CombSource {
     session: Option<Session>,
     path: Option<String>,
     logged: HashSet<String>,
+    connect_error: Option<CombError>,
 }
 
 impl CombSource {
@@ -93,11 +94,24 @@ impl CombSource {
             timeout: Duration::from_millis(50),
             auto_start: true,
         });
+        let (session, connect_error) = match client.session() {
+            Ok(session) => (Some(session), None),
+            Err(e) => (None, Some(e)),
+        };
         Self {
-            session: client.session().ok(),
+            session,
             path: path.map(|p| p.to_string_lossy().into_owned()),
             logged: HashSet::new(),
+            connect_error,
         }
+    }
+
+    /// The error from a failed connect attempt — `None` when connected. Used
+    /// for the `comb: connect ok|unavailable (<cause>)` debug line (Task 9);
+    /// there is only one constructor, so this is `None` iff [`Self::available`]
+    /// is `true`.
+    pub fn connect_error(&self) -> Option<&CombError> {
+        self.connect_error.as_ref()
     }
 }
 

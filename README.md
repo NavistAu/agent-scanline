@@ -96,9 +96,9 @@ writes the built-in defaults to `$XDG_CONFIG_HOME/claude-scanline/{layout.html,s
 |---|---|
 | `<statusline>` | The root. Exactly one, forced to the terminal's usable width; `flex-direction: column` by default. |
 | `<row>` / `<box>` | Flex containers, functionally identical (`flex-direction: row` by default, like everything but `<statusline>`) — pick whichever name reads better. |
-| `<widget src="...">` | A native or plugin widget. Built-in `src` values: `scanline.context`, `scanline.rate`, `scanline.git`, `scanline.workspace`, `scanline.api_status`, `scanline.vim_mode`, `scanline.messages`. |
-| `<text>` | Literal text content. |
-| `<widgets-auto>` | Reserved for future plugin-contributed widgets; currently parses but renders as an empty container. |
+| `<widget src="...">` | A native or plugin widget. Built-in `src` values: `scanline.context`, `scanline.rate`, `scanline.git`, `scanline.workspace`, `scanline.api_status`, `scanline.vim_mode`, `scanline.messages`. Anything else is looked up through [beachcomber](https://beachcomber.sh) — see [Plugin widgets](#plugin-widgets). |
+| `<text>` | Literal text, or a `{{ }}` template evaluated through beachcomber's expression syntax — see [Plugin widgets](#plugin-widgets). |
+| `<widgets-auto>` | Expands to one `<widget>` per discovered plugin widget not already placed elsewhere in the layout — see [Plugin widgets](#plugin-widgets). |
 
 `style.css` is a small CSS dialect: standard selectors (`#id`, `.class`, type, descendant/child combinators), flexbox properties (`flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `gap`, ...), box properties (`width`, `min-width`, `max-width`, `padding`, `margin`, `border`), colors (named, `#rrggbb`, `var(--custom-property)`), and `@container` queries.
 
@@ -127,9 +127,94 @@ widget { border: 1; border-color: var(--session-color-dim) }
 */
 ```
 
+## Plugin widgets
+
+Any Claude Code plugin (or a hand-installed script) can contribute a widget
+without scanline knowing about it in advance. scanline probes for a widget
+executable in two places:
+
+- **Installed plugins** — `~/.claude/plugins/installed_plugins.json`'s
+  `installPath` for each installed plugin, one probe per plugin.
+- **Drop-ins** — `$XDG_CONFIG_HOME/claude-scanline/widgets/<name>/`, one
+  directory per widget, for a script that isn't part of a Claude Code
+  plugin at all.
+
+In either location, the probe order is `scanline` / `bin/scanline` /
+`scripts/scanline` (the **complex** contract) before `statusline` /
+`bin/statusline` / `scripts/statusline` (the **simple** contract) — first
+hit wins. A candidate must be a regular, executable file whose first two
+bytes are `#!` (never run through a guessed interpreter).
+
+`~/.claude/plugins/installed_plugins.json` is a Claude Code internal file
+with no schema guarantee — if its shape ever changes, plugin-widget
+discovery silently stops (natives and `scanline.*` templates keep working);
+the fallback is a hand-written `[providers.<name>]` block placed directly in
+beachcomber's own `config.toml`, referenced from `layout.html` yourself.
+
+### The two contracts
+
+Both are invoked as `comb eval '{{ scanline.stdin }}' | <your-executable>` —
+Claude Code's own statusline JSON on stdin, exactly as scanline itself
+received it.
+
+**Simple** — a `statusline` executable prints one line of text (an ANSI
+fragment is fine) to stdout:
+
+```
+14:22 (idle 2m)
+```
+
+This becomes `<name>.value`, auto-placed by `<widgets-auto/>` as a single
+widget.
+
+**Complex** — a `scanline` executable prints one JSON object to stdout:
+
+```json
+{
+  "widgets": {
+    "clock": { "kind": "template", "min_width": 5, "text": "14:22" },
+    "idle": { "kind": "renderable", "min_width": 8, "fragment": "[35m◔ 2m14s[0m" }
+  },
+  "ttl": "1s"
+}
+```
+
+Each key under `widgets` becomes its own `<name>-<key>` widget
+(`<name>.widgets.<key>`), auto-placed independently. `kind: "template"`
+renders `text` through the same `{{ }}` expression syntax `<text>` nodes
+use; `kind: "renderable"` paints `fragment` as a literal ANSI string.
+`min_width` is a default `min-width` your own `style.css` can still
+override; `ttl` tells scanline how often to poll — a value it discovers
+once and feeds back into the generated beachcomber config on the next
+render (one frame of lag, by design).
+
+Either way, the widget is auto-placed only via `<widgets-auto/>` somewhere
+in your `layout.html` — put one in a `<row>` and scanline fills in whatever
+it discovers; place a `<widget src="chronoclaude.value">` explicitly instead
+if you want control over where it lands.
+
+### Worked example: adapting an existing statusline script
+
+[chronoclaude](https://github.com/navistau/claude-chronoclaude) ships its
+own statusline fragment script that expects to be fed Claude Code's stdin
+JSON directly — exactly what `comb eval '{{ scanline.stdin }}'` reconstructs.
+A one-line shim at
+`$XDG_CONFIG_HOME/claude-scanline/widgets/chronoclaude/statusline`
+(`chmod +x`) is all it takes:
+
+```sh
+#!/bin/sh
+exec node "$HOME/.claude/plugins/cache/chronoclaude/chronoclaude/0.5.4/scripts/statusline-fragment.js"
+```
+
+(Adjust the version segment to whatever's actually installed under
+`~/.claude/plugins/cache/chronoclaude/`.) Add `<widgets-auto/>` to
+`layout.html` and the fragment shows up as `chronoclaude.value` on the next
+render.
+
 ## Value reference
 
-Every fact a render gathers before painting (`collect::collect`'s `ScanlineValues`), by `scanline.<path>`. The six built-in widgets consume most of these directly; a handful have no default widget and exist as raw facts — reserved for plugin widgets and templating (plan 2), not rendered by anything today:
+Every fact a render gathers before painting (`collect::collect`'s `ScanlineValues`), by `scanline.<path>`. The six built-in widgets consume most of these directly; a handful have no default widget and exist as raw facts for plugin widgets and `<text>` templates (see [Plugin widgets](#plugin-widgets)) to reference instead:
 
 | Path | Meaning |
 |---|---|

@@ -137,6 +137,96 @@ pure time helper shared between a widget (`api_status`) and `collect.rs` —
 kept out of `widgets/` so `collect.rs` never needs to import from the
 widget layer.
 
+### Plugin widgets (`comb.rs`, `comb_config.rs`, `template.rs`, `bind.rs`, `plugins.rs`, `materialise.rs`)
+
+Plan 2 wires every `<widget>`, `<text>`, and `<widgets-auto/>` through
+[beachcomber](https://beachcomber.sh) (`comb`), a daemon that caches shell
+environment state, instead of hardcoded columns:
+
+- **`comb.rs`** — the `Source` trait (`put`/`get`/`available`) and `Fetch`
+  (`Hit{stale,age_ms}` / `Miss` / `Unavailable`, distinguishing a semantic
+  miss from an outage). `CombSource` is the real beachcomber-backed
+  implementation (`auto_start: true`, 50ms per-op timeout — connecting
+  itself can take up to ~1.75s of retry backoff plus daemon-spawn wait, paid
+  only when no daemon is listening or one is mid-restart; see the module
+  doc). `MapSource` is an in-memory stand-in for tests. `CachedSource`
+  memoises each key's `get` result for the life of one render (`main.rs`
+  wraps the render's `CombSource` in one, per the Task 6 decision that main
+  owns the wrapping, not `bind.rs`).
+- **`comb_config.rs`** — reads beachcomber's own composed config
+  (`config.toml` + `conf.d/*.toml`, in lexical order) directly off disk, not
+  through the daemon: `user_virtual_fields()` feeds `TemplateEngine`,
+  `user_provider_names()` feeds `materialise`'s resync (a name already in
+  the user's own `[providers.<name>]` is never auto-generated or
+  auto-placed).
+- **`template.rs`** — `TemplateEngine` renders `<text>` templates through
+  `libbeachcomber::eval`, the same one-expression syntax `comb eval` uses;
+  scanline links no minijinja and does no templating of its own.
+  `scanline.*` refs resolve from the put payload directly (never round-trip
+  through comb); every other ref fetches via `Source`.
+- **`bind.rs`** — `bind()` resolves every `<widget src>`, renders every
+  `<text>` template, and expands every `<widgets-auto/>`, all before the
+  cascade runs (the cascade needs to know which widgets collapsed).
+  `NativeBinder` reproduces plan 1 exactly (natives only, no daemon).
+  `CombBinder` is the full path: a native `src` still answers from
+  in-memory `values` first (natives never round-trip through comb);
+  everything else resolves via `Source`, classified `Origin::Plugin` (a
+  provider in `state.sources`) or `Origin::Comb` (anything else, including
+  `scanline.*` read back and a user's hand-written provider).
+- **`plugins.rs`** — `discover()` probes `~/.claude/plugins/installed_plugins.json`
+  entries plus `$XDG_CONFIG_HOME/claude-scanline/widgets/<name>/` drop-ins
+  for two widget-executable contracts (`scanline`/Complex before
+  `statusline`/Simple, first hit wins; must be a regular, executable file
+  starting `#!`).
+- **`materialise.rs`** — `generate()`/`resync_if_needed()` write
+  `<beachcomber config dir>/conf.d/10-scanline.toml`, one
+  `[providers.<name>]` legacy-flat-shape stanza per discovered
+  `WidgetSource`, skipping any name the user's own `config.toml` already
+  defines. Resync runs at most once per render, in `main.rs`, **before**
+  comb is contacted — see "Ordering" below.
+
+**Per-kind failure table** (spec §7's `source=`/`error=` fields):
+
+| Widget kind | On comb miss/unavailable |
+|---|---|
+| Native | Never touches comb for its value (a debug-only probe aside) — comes from in-memory `ScanlineValues`, so it never misses. |
+| Template | Renders empty for the missing ref; a render never aborts over a fetch miss. A genuinely broken template *expression* (parse/eval error) is different — that surfaces as a positioned `MarkupError` and aborts, since a broken `layout.html` must be visible. |
+| Renderable (a plugin's ANSI fragment) | `node.collapsed = true` — the widget disappears from the layout (spec §3 "Collapses"). No partial content, no panic. |
+
+**Generated file path and precedence**: `<beachcomber config dir>/conf.d/10-scanline.toml`
+(`materialise::generated_path`, via `comb_config::beachcomber_config_dir()` +
+`conf.d`). Beachcomber composes `config.toml` then every `conf.d/*.toml` in
+lexical filename order, later files winning key-for-key — `10-scanline.toml`
+sorts early, so a hand-written `20-mine.toml` (or a `[providers.<name>]`
+block directly in the user's `config.toml`) overrides one of its stanzas.
+The two can't collide on the *same* provider name, though: `generate()`
+skips any name already in `comb_config::user_provider_names()` (top-level
+`config.toml` only) entirely, so the generated file never even declares it.
+
+**Risk (spec §12 item 2)**: `~/.claude/plugins/installed_plugins.json` is a
+Claude Code internal file with no schema guarantee (`version: 2` today) — a
+future shape change silently ends plugin-widget discovery (`plugins.rs`
+degrades to zero plugin sources with a debug line, never panics; natives and
+`scanline.*` templates are unaffected). The fallback when that happens: a
+user places a `[providers.<name>]` block directly in beachcomber's own
+`config.toml` by hand, and references its fields from `layout.html`
+themselves — the same path a user's own hand-written provider always takes,
+since `<widgets-auto/>` only ever auto-places from `state.sources`
+(scanline's own discovery), never from the daemon's provider list.
+
+**Ordering in `main.rs`** (between `collect` and `render`): resync
+(`materialise::resync_if_needed`) runs first, then `CombSource::connect` +
+`put("scanline", …)`, then the `<widgets-auto/>` candidate list is built
+from `state.sources` (a `Complex` source's `.widgets`/`.ttl` are fetched
+here to expand its per-key entries and to seed the next render's ttl
+comparison), then `render` with a `CombBinder`, then
+`materialise::record_observed_ttls`. Resync-before-connect matters because
+writing `10-scanline.toml` makes beachcomber restart itself (its
+`config_watch` self-supervision, 5s poll backstop) — doing the write first
+means the render that changes the plugin set pays the reconnect backoff
+once, and its `put` has the best chance of landing on the new daemon rather
+than one about to restart out from under it.
+
 ### Config surface
 
 Three optional files under `$XDG_CONFIG_HOME/claude-scanline/`:
