@@ -13,6 +13,7 @@ pub mod grid;
 pub mod layout;
 pub mod markup;
 pub mod paint;
+pub mod plugins;
 pub mod render;
 pub mod sources;
 pub mod stdin;
