@@ -1,0 +1,12 @@
+<statusline>
+  <row style="height: 2">
+    <widget id="context" src="scanline.context"/>
+    <widget id="rate-limits" src="scanline.rate"/>
+    <box id="workspace">
+      <text>{{ scanline.workspace.path }}</text>
+      <text class="branch">{{ scanline.git.branch }}</text>
+    </box>
+    <widget id="status" src="scanline.api_status"/>
+    <widgets-auto class="plugin"/>
+  </row>
+</statusline>

@@ -1,0 +1,12 @@
+{
+  "chronoclaude": {
+    "value": "\u001b[31mCH\u001b[32mRONO\u001b[0m"
+  },
+  "clockplug": {
+    "widgets": {
+      "clock": { "kind": "template", "min_width": 5, "text": "14:22" },
+      "idle": { "kind": "renderable", "min_width": 8, "fragment": "\u001b[35m◔ 2m14s\u001b[0m" }
+    },
+    "ttl": "1s"
+  }
+}
