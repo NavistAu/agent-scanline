@@ -25,11 +25,20 @@ fn unclosed_tag_is_a_markup_error() {
     let err = parse_layout("<statusline><row></statusline>").unwrap_err();
     // roxmltree reports the position of the mismatched close tag.
     assert_eq!(err.line, 1);
+    assert_eq!(err.col, 18);
     assert!(!err.message.is_empty());
     assert_eq!(
         format!("{}", err),
         format!("{}:{}: {}", err.line, err.col, err.message)
     );
+}
+
+#[test]
+fn doctype_is_rejected() {
+    // `Document::parse` disallows DTDs by default, which is also the
+    // billion-laughs guard: no entity expansion ever happens.
+    let src = "<!DOCTYPE statusline [<!ENTITY x \"y\">]><statusline></statusline>";
+    assert!(parse_layout(src).is_err());
 }
 
 // ─── Behaviour 2: root element must be <statusline> ─────────────────────────
@@ -57,7 +66,16 @@ fn unknown_tag_is_an_error() {
 fn namespaced_tag_is_unknown() {
     let err =
         parse_layout(r#"<statusline xmlns:a="urn:x"><a:row></a:row></statusline>"#).unwrap_err();
-    assert_eq!(err.message, "unknown tag <row>");
+    assert_eq!(err.message, "unknown tag <row> in namespace \"urn:x\"");
+}
+
+#[test]
+fn default_namespace_root_message_names_the_namespace() {
+    let err = parse_layout(r#"<statusline xmlns="urn:y"></statusline>"#).unwrap_err();
+    assert_eq!(
+        err.message,
+        "root element must be <statusline>, found <statusline> in namespace \"urn:y\""
+    );
 }
 
 // ─── Behaviour 4: attribute whitelist, src required/forbidden, class split ──
@@ -66,6 +84,18 @@ fn namespaced_tag_is_unknown() {
 fn unknown_attribute_is_an_error() {
     let err = parse_layout(r#"<statusline><row data-x="1"></row></statusline>"#).unwrap_err();
     assert_eq!(err.message, "unknown attribute \"data-x\" on <row>");
+}
+
+#[test]
+fn namespaced_attribute_is_rejected_by_qualified_spelling() {
+    // `xml:` needs no xmlns declaration, so `xml:id` acting as a silent
+    // alias for `id` (or `xml:lang` misreporting as bare "lang") would be
+    // a real footgun. It must be rejected, named the way the user wrote
+    // it, and positioned at the attribute itself.
+    let err = parse_layout(r#"<statusline><row xml:id="x"></row></statusline>"#).unwrap_err();
+    assert_eq!(err.message, "unknown attribute \"xml:id\" on <row>");
+    assert_eq!(err.line, 1);
+    assert_eq!(err.col, 18);
 }
 
 #[test]
@@ -91,19 +121,25 @@ fn class_splits_on_whitespace_and_drops_empty_tokens() {
 // ─── Behaviour 5: id uniqueness ──────────────────────────────────────────────
 
 #[test]
-fn duplicate_id_is_an_error() {
-    let err = parse_layout(r#"<statusline><row id="x"></row><row id="x"></row></statusline>"#)
-        .unwrap_err();
+fn duplicate_id_is_an_error_at_the_second_occurrence() {
+    let src = "<statusline>\n  <row id=\"x\"></row>\n  <box id=\"x\"></box>\n</statusline>";
+    let err = parse_layout(src).unwrap_err();
     assert_eq!(err.message, "duplicate id \"x\"");
+    // Line 3, at the `id` of the second (`<box>`) element, not the first.
+    assert_eq!(err.line, 3);
+    assert_eq!(err.col, 8);
 }
 
 // ─── Behaviour 6: widget/widgets-auto must have no children ─────────────────
 
 #[test]
-fn widget_with_child_element_is_an_error() {
-    let err = parse_layout(r#"<statusline><widget src="x"><row></row></widget></statusline>"#)
-        .unwrap_err();
+fn widget_with_child_element_is_an_error_positioned_at_the_child() {
+    let src = "<statusline><widget src=\"x\">\n  <row></row>\n</widget></statusline>";
+    let err = parse_layout(src).unwrap_err();
     assert_eq!(err.message, "<widget> cannot have children");
+    // Positioned at the offending `<row>`, not at the `<widget>` itself.
+    assert_eq!(err.line, 2);
+    assert_eq!(err.col, 3);
 }
 
 #[test]
@@ -170,7 +206,20 @@ fn comment_between_structural_tags_is_ignored() {
 #[test]
 fn processing_instruction_is_an_error() {
     let err = parse_layout("<statusline><?pi data?><row></row></statusline>").unwrap_err();
-    assert!(!err.message.is_empty());
+    assert_eq!(err.message, "processing instructions are not allowed");
+}
+
+#[test]
+fn processing_instruction_inside_text_is_an_error() {
+    let err = parse_layout("<statusline><text><?pi data?></text></statusline>").unwrap_err();
+    assert_eq!(err.message, "processing instructions are not allowed");
+}
+
+#[test]
+fn processing_instruction_inside_widget_is_an_error() {
+    let err = parse_layout(r#"<statusline><widget src="x"><?pi data?></widget></statusline>"#)
+        .unwrap_err();
+    assert_eq!(err.message, "processing instructions are not allowed");
 }
 
 // ─── Behaviour 9: positions come from Document::text_pos_at ────────────────

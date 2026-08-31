@@ -15,14 +15,31 @@
 //!
 //! A namespaced tag or attribute (`<a:row>`) is always unknown: the six-tag
 //! dialect has no namespaces of its own, so any prefix is foreign syntax.
-//! The error message for a namespaced tag reports its local name rather
-//! than the qualified spelling — `unknown tag <row>`, not `unknown tag
-//! <a:row>` — since the qualified form doesn't appear anywhere else in the
-//! dialect's vocabulary and would be a needless extra shape for callers to
-//! match on.
+//! Tags and attributes are named oppositely in the resulting message, and
+//! each choice is deliberate:
+//!
+//! - A namespaced **tag**'s message reports its local name only —
+//!   `unknown tag <row>`, not `unknown tag <a:row>` — since the qualified
+//!   spelling doesn't appear anywhere else in the dialect's vocabulary and
+//!   would be a needless extra shape for callers to match on. Where the
+//!   local name alone could misread as a match (a namespaced `<statusline>`
+//!   at the root, or a namespaced tag that happens to share a name with one
+//!   of the six), the message additionally names the namespace URI so it
+//!   isn't self-contradictory.
+//! - A namespaced **attribute**'s message reports the qualified spelling as
+//!   written (`xml:id`, `a:src`) — the opposite choice — because an
+//!   attribute's local name can collide with a real member of the
+//!   whitelist (`xml:id` is not `id`; the `xml:` prefix needs no
+//!   declaration and is easy to write by accident), and reporting just
+//!   `"id"` would misrepresent what the user actually wrote.
+//!
+//! Positions follow the byte range of whichever token misbehaved — an
+//! attribute error points at that attribute, not at its host element — so a
+//! multi-line tag never blames the wrong line.
 
 use std::collections::HashSet;
 use std::fmt;
+use std::ops::Range;
 
 // ─── NodeKind ────────────────────────────────────────────────────────────
 
@@ -138,7 +155,11 @@ pub fn parse_layout(src: &str) -> Result<Node, MarkupError> {
         return Err(error_at(
             &doc,
             root,
-            format!("root element must be <statusline>, found <{}>", tag.name()),
+            format!(
+                "root element must be <statusline>, found <{}>{}",
+                tag.name(),
+                namespace_suffix(tag.namespace())
+            ),
         ));
     }
 
@@ -148,9 +169,10 @@ pub fn parse_layout(src: &str) -> Result<Node, MarkupError> {
 
 // ─── internals ───────────────────────────────────────────────────────────
 
-/// Builds a [`MarkupError`] positioned at `node`'s start.
-fn error_at(doc: &roxmltree::Document, node: roxmltree::Node, message: String) -> MarkupError {
-    let pos = doc.text_pos_at(node.range().start);
+/// Builds a [`MarkupError`] positioned at the start of `range` — the one
+/// call site of `Document::text_pos_at` in this module.
+fn error_at_range(doc: &roxmltree::Document, range: Range<usize>, message: String) -> MarkupError {
+    let pos = doc.text_pos_at(range.start);
     MarkupError {
         line: pos.row,
         col: pos.col,
@@ -158,14 +180,37 @@ fn error_at(doc: &roxmltree::Document, node: roxmltree::Node, message: String) -
     }
 }
 
+/// Thin wrapper: positions the error at `node`'s own range.
+fn error_at(doc: &roxmltree::Document, node: roxmltree::Node, message: String) -> MarkupError {
+    error_at_range(doc, node.range(), message)
+}
+
+/// `" in namespace \"URI\""`, or `""` when `ns` is `None` — the suffix that
+/// keeps a namespaced tag's message from reporting a local name that reads
+/// as a match when it isn't one (see the module doc).
+fn namespace_suffix(ns: Option<&str>) -> String {
+    match ns {
+        Some(uri) => format!(" in namespace \"{}\"", uri),
+        None => String::new(),
+    }
+}
+
 /// Resolves an element's local tag name to a [`NodeKind`], or an
 /// `unknown tag <X>` error. A namespaced tag is always unknown, reported
-/// under its local name.
+/// under its local name plus the namespace URI.
 fn resolve_kind(doc: &roxmltree::Document, node: roxmltree::Node) -> Result<NodeKind, MarkupError> {
     let tag = node.tag_name();
     match NodeKind::from_tag(tag.name()) {
         Some(kind) if tag.namespace().is_none() => Ok(kind),
-        _ => Err(error_at(doc, node, format!("unknown tag <{}>", tag.name()))),
+        _ => Err(error_at(
+            doc,
+            node,
+            format!(
+                "unknown tag <{}>{}",
+                tag.name(),
+                namespace_suffix(tag.namespace())
+            ),
+        )),
     }
 }
 
@@ -187,13 +232,28 @@ fn parse_attrs(
     seen_ids: &mut HashSet<String>,
 ) -> Result<Attrs, MarkupError> {
     let mut id = None;
+    let mut id_range = None;
     let mut classes = Vec::new();
     let mut src = None;
+    let mut src_range = None;
     let mut inline_style = None;
 
     for attr in node.attributes() {
+        if attr.namespace().is_some() {
+            // Qualified spelling as written — see the module doc for why
+            // attributes, unlike tags, are named this way.
+            let qualified = &doc.input_text()[attr.range_qname()];
+            return Err(error_at_range(
+                doc,
+                attr.range(),
+                format!("unknown attribute \"{}\" on <{}>", qualified, kind.tag()),
+            ));
+        }
         match attr.name() {
-            "id" => id = Some(attr.value().to_string()),
+            "id" => {
+                id = Some(attr.value().to_string());
+                id_range = Some(attr.range());
+            }
             "class" => {
                 classes = attr
                     .value()
@@ -201,12 +261,15 @@ fn parse_attrs(
                     .map(str::to_string)
                     .collect()
             }
-            "src" => src = Some(attr.value().to_string()),
+            "src" => {
+                src = Some(attr.value().to_string());
+                src_range = Some(attr.range());
+            }
             "style" => inline_style = Some(attr.value().to_string()),
             other => {
-                return Err(error_at(
+                return Err(error_at_range(
                     doc,
-                    node,
+                    attr.range(),
                     format!("unknown attribute \"{}\" on <{}>", other, kind.tag()),
                 ));
             }
@@ -223,9 +286,9 @@ fn parse_attrs(
         }
         NodeKind::Widget => {}
         _ if src.is_some() => {
-            return Err(error_at(
+            return Err(error_at_range(
                 doc,
-                node,
+                src_range.expect("src_range is set whenever src is Some"),
                 format!("src is not allowed on <{}>", kind.tag()),
             ));
         }
@@ -235,7 +298,11 @@ fn parse_attrs(
     if let Some(ref id_val) = id
         && !seen_ids.insert(id_val.clone())
     {
-        return Err(error_at(doc, node, format!("duplicate id \"{}\"", id_val)));
+        return Err(error_at_range(
+            doc,
+            id_range.expect("id_range is set whenever id is Some"),
+            format!("duplicate id \"{}\"", id_val),
+        ));
     }
 
     Ok(Attrs {
