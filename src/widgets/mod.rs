@@ -19,6 +19,8 @@ pub mod context;
 pub mod git;
 pub mod messages;
 pub mod rate;
+pub mod renderable;
+pub mod template;
 pub mod vim_mode;
 pub mod workspace;
 

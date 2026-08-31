@@ -341,6 +341,9 @@ fn node(kind: NodeKind, id: Option<&str>, classes: &[&str]) -> Node {
         children: Vec::new(),
         line: 1,
         col: 1,
+        slot: None,
+        collapsed: false,
+        defaults: Vec::new(),
     }
 }
 

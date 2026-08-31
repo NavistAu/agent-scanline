@@ -81,6 +81,9 @@ pub struct StyledNode {
     /// A clone of the source [`Node`] with `children` emptied — tree shape
     /// lives in `parent`/`children` below, not in `Node::children`.
     pub node: Node,
+    /// Copied from [`Node::slot`] (spec §6 "Binding") — which
+    /// `<widgets-auto>` slot this node was expanded from, if any.
+    pub slot: Option<usize>,
     pub parent: Option<usize>,
     pub children: Vec<usize>,
     pub layout: LayoutProps,
@@ -862,6 +865,24 @@ fn build_node<'a>(
     // without.
     let mut container_type_source = StyleSource::Stylesheet;
 
+    // Spec §6 "Binding": a widget-declared default (e.g. a plugin's
+    // `min_width`) applies right after the UA defaults, below every
+    // stylesheet rule and inline declaration that touches the same
+    // property — so a stylesheet rule always beats it.
+    for decl in &node.defaults {
+        apply_decl(
+            decl,
+            StyleSource::Stylesheet,
+            &vars,
+            &mut layout,
+            &mut paint,
+            &mut explicit,
+            &mut container_type,
+            &mut container_type_source,
+            &mut container_name,
+        )?;
+    }
+
     for rule in &contributions {
         for decl in &rule.declarations {
             apply_decl(
@@ -911,6 +932,16 @@ fn build_node<'a>(
         }
     }
 
+    // Spec §3 "Collapses": a `template`/`renderable` widget whose comb
+    // lookup missed this render collapses to `display: none` — unless a
+    // stylesheet rule reserved space for it by setting `width` or
+    // `min-width` explicitly. A missed widget carries no `node.defaults`
+    // (Task 6 only pushes a `min_width` default on `Resolution::Found`), so
+    // only a stylesheet rule can leave either property non-`Auto` here.
+    if node.collapsed && layout.width == LengthAuto::Auto && layout.min_width == LengthAuto::Auto {
+        layout.display = Display::None;
+    }
+
     // Step 6: the load-time cycle lint.
     if container_type == ContainerType::InlineSize {
         let width_ok = matches!(layout.width, LengthAuto::Len(_))
@@ -940,10 +971,14 @@ fn build_node<'a>(
         children: Vec::new(),
         line: node.line,
         col: node.col,
+        slot: node.slot,
+        collapsed: node.collapsed,
+        defaults: node.defaults.clone(),
     };
     let idx = nodes.len();
     nodes.push(StyledNode {
         node: node_shallow,
+        slot: node.slot,
         parent,
         children: Vec::new(),
         layout,

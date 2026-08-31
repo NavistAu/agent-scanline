@@ -41,6 +41,8 @@ use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
 
+use crate::style::parse::Declaration;
+
 // ─── NodeKind ────────────────────────────────────────────────────────────
 
 /// The six tags of the layout dialect.
@@ -109,6 +111,18 @@ pub struct Node {
     pub children: Vec<Node>,
     pub line: u32,
     pub col: u32,
+    /// Plan 2's widget binder (Task 6): the `<widgets-auto>` slot this node
+    /// was expanded from, or `None` for a node the layout author placed
+    /// explicitly. The parser always leaves this `None`.
+    pub slot: Option<usize>,
+    /// Plan 2's widget binder (Task 6): true for a `template`/`renderable`
+    /// widget node whose comb lookup missed this render (spec §3
+    /// "Collapses"). The parser always leaves this `false`.
+    pub collapsed: bool,
+    /// Plan 2's widget binder (Task 6): plugin-declared style defaults
+    /// (e.g. `min_width`) applied below every stylesheet rule (spec §6
+    /// "Binding"). The parser always leaves this empty.
+    pub defaults: Vec<Declaration>,
 }
 
 // ─── MarkupError ─────────────────────────────────────────────────────────
@@ -343,6 +357,9 @@ fn build_node(
         children,
         line: pos.row,
         col: pos.col,
+        slot: None,
+        collapsed: false,
+        defaults: Vec::new(),
     })
 }
 

@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use claude_scanline::ansi::parse_fragment;
 use claude_scanline::color::{Rgb, visible_width};
 use claude_scanline::config::ColorConfig;
 use claude_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
@@ -24,6 +25,8 @@ use claude_scanline::widgets::context::ContextWidget;
 use claude_scanline::widgets::git::GitWidget;
 use claude_scanline::widgets::messages::MessagesWidget;
 use claude_scanline::widgets::rate::RateWidget;
+use claude_scanline::widgets::renderable::RenderableWidget;
+use claude_scanline::widgets::template::TemplateWidget;
 use claude_scanline::widgets::vim_mode::VimModeWidget;
 use claude_scanline::widgets::workspace::WorkspaceWidget;
 use claude_scanline::widgets::{Avail, PaintCtx, Size2, Widget, native};
@@ -1289,4 +1292,125 @@ fn native_maps_known_sources() {
 fn native_returns_none_for_unknown_source() {
     let values = ScanlineValues::default();
     assert!(native("scanline.nonexistent", &values).is_none());
+}
+
+// ─── template ───────────────────────────────────────────────────────────────
+// Task 5: the `template` widget kind paints through the same `paint_text`
+// path as a `<text>` node, so it picks up full text styling from `ctx.paint`.
+
+#[test]
+fn template_widget_paints_with_paint_props() {
+    let palette = ColorConfig::default();
+    let widget = TemplateWidget {
+        text: "hello".to_string(),
+    };
+    assert_eq!(
+        widget.measure(Avail {
+            width: None,
+            height: None
+        }),
+        Size2 { w: 5, h: 1 }
+    );
+
+    let props = PaintProps {
+        color: Some(Rgb(1, 2, 3)),
+        bold: true,
+        ..paint_props()
+    };
+    let vars: HashMap<String, String> = HashMap::new();
+    let ctx = PaintCtx {
+        paint: &props,
+        palette: &palette,
+        vars: &vars,
+    };
+    let mut grid = CellGrid::new(10, 1);
+    {
+        let mut canvas = Canvas::new(
+            &mut grid,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 1,
+            },
+        );
+        widget.paint(&mut canvas, &ctx);
+    }
+    assert_eq!(row_text(&grid, 0).trim_end(), "hello");
+    let cell = grid.get(0, 0).unwrap();
+    assert_eq!(cell.style.fg, Some(Rgb(1, 2, 3)));
+    assert!(cell.style.bold);
+}
+
+// ─── renderable ─────────────────────────────────────────────────────────────
+// Task 5: the `renderable` widget kind keeps a plugin fragment's own SGR
+// colours by default, and `color:` strips + repaints every cell's fg
+// (spec §5) — `background` fills only the cells the fragment left bare.
+
+#[test]
+fn renderable_keeps_fragment_colours_by_default() {
+    let palette = ColorConfig::default();
+    let cells = parse_fragment("\x1b[31mred\x1b[0mplain");
+    let widget = RenderableWidget {
+        cells: cells.clone(),
+    };
+    assert_eq!(
+        widget.measure(Avail {
+            width: None,
+            height: None
+        }),
+        Size2 {
+            w: cells.len(),
+            h: 1
+        }
+    );
+
+    let grid = paint_into(&widget, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "redplain");
+    // "red" carries the fragment's own colour...
+    assert_eq!(
+        grid.get(0, 0).unwrap().style.fg,
+        Some(Rgb(0xcd, 0x00, 0x00))
+    );
+    // ...and "plain" (after the reset) keeps no colour at all.
+    assert_eq!(grid.get(3, 0).unwrap().style.fg, None);
+}
+
+#[test]
+fn renderable_color_repaints_every_cell() {
+    let palette = ColorConfig::default();
+    let cells = parse_fragment("\x1b[31mred\x1b[32mgreen");
+    let widget = RenderableWidget { cells };
+    let props = PaintProps {
+        color: Some(Rgb(9, 9, 9)),
+        ..paint_props()
+    };
+    let vars: HashMap<String, String> = HashMap::new();
+    let ctx = PaintCtx {
+        paint: &props,
+        palette: &palette,
+        vars: &vars,
+    };
+    let mut grid = CellGrid::new(20, 1);
+    {
+        let mut canvas = Canvas::new(
+            &mut grid,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 20,
+                h: 1,
+            },
+        );
+        widget.paint(&mut canvas, &ctx);
+    }
+    let row0 = row_text(&grid, 0);
+    assert_eq!(row0.trim_end(), "redgreen");
+    for x in 0..row0.trim_end().chars().count() {
+        assert_eq!(
+            grid.get(x, 0).unwrap().style.fg,
+            Some(Rgb(9, 9, 9)),
+            "cell {x} should be repainted, got {row0:?}"
+        );
+    }
 }

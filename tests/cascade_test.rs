@@ -6,9 +6,9 @@ use claude_scanline::color::Rgb;
 use claude_scanline::config::AppConfig;
 use claude_scanline::markup::parse_layout;
 use claude_scanline::style::cascade::{ContainerWidths, StyledNode, StyledTree, compute};
-use claude_scanline::style::parse::{StyleSource, parse_stylesheet};
+use claude_scanline::style::parse::{DeclTarget, Declaration, StyleSource, parse_stylesheet};
 use claude_scanline::style::value::{
-    Align, BorderStyle, Display, FlexDirection, Length, LengthAuto, TextAlign,
+    Align, BorderStyle, Display, FlexDirection, Length, LengthAuto, Property, TextAlign,
 };
 
 fn root_widths(w: usize) -> ContainerWidths {
@@ -502,4 +502,69 @@ fn spec_example_computes() {
     let vars = &out.tree.root().vars;
     assert_eq!(vars.get("--session-color"), Some(&"#7aa2f7".to_string()));
     assert_eq!(vars.get("--green"), Some(&"#9ece6a".to_string()));
+}
+
+// ─── Task 5: miss semantics — collapse and defaults ─────────────────────────
+
+#[test]
+fn collapsed_node_without_width_is_display_none() {
+    let mut root = parse_layout(r#"<statusline><box id="target"></box></statusline>"#).unwrap();
+    root.children[0].collapsed = true;
+    let sheet = parse_stylesheet("").unwrap();
+    let out = compute(&root, &sheet, &[], &root_widths(200)).unwrap();
+    let target = find_by_id(&out.tree, "target");
+    assert_eq!(target.layout.display, Display::None);
+}
+
+#[test]
+fn collapsed_node_with_stylesheet_min_width_stays() {
+    let mut root = parse_layout(r#"<statusline><box id="target"></box></statusline>"#).unwrap();
+    root.children[0].collapsed = true;
+    // An author-written stylesheet rule holds the gap open even on a miss
+    // (spec §3: "A plugin-declared min_width ... does not reserve space for
+    // an absent one" — but a *stylesheet* min-width still does).
+    let sheet = parse_stylesheet("#target { min-width: 5 }").unwrap();
+    let out = compute(&root, &sheet, &[], &root_widths(200)).unwrap();
+    let target = find_by_id(&out.tree, "target");
+    assert_ne!(target.layout.display, Display::None);
+    assert_eq!(target.layout.min_width, LengthAuto::Len(Length::Cells(5)));
+}
+
+#[test]
+fn node_defaults_lose_to_stylesheet() {
+    let make_defaults = || {
+        vec![Declaration {
+            property: DeclTarget::Prop(Property::MinWidth),
+            raw: "8".to_string(),
+            line: 1,
+            col: 1,
+        }]
+    };
+
+    // With no competing stylesheet rule, the default does apply.
+    let mut undisputed =
+        parse_layout(r#"<statusline><box id="target"></box></statusline>"#).unwrap();
+    undisputed.children[0].defaults = make_defaults();
+    let out = compute(
+        &undisputed,
+        &parse_stylesheet("").unwrap(),
+        &[],
+        &root_widths(200),
+    )
+    .unwrap();
+    assert_eq!(
+        find_by_id(&out.tree, "target").layout.min_width,
+        LengthAuto::Len(Length::Cells(8))
+    );
+
+    // A stylesheet rule targeting the same property beats it.
+    let mut contested =
+        parse_layout(r#"<statusline><box id="target"></box></statusline>"#).unwrap();
+    contested.children[0].defaults = make_defaults();
+    let sheet = parse_stylesheet("#target { min-width: 20 }").unwrap();
+    let out = compute(&contested, &sheet, &[], &root_widths(200)).unwrap();
+    assert_eq!(
+        find_by_id(&out.tree, "target").layout.min_width,
+        LengthAuto::Len(Length::Cells(20))
+    );
 }
