@@ -95,6 +95,17 @@ pub fn normalise_name(plugin: &str) -> String {
 const COMPLEX_CANDIDATES: &[&str] = &["scanline", "bin/scanline", "scripts/scanline"];
 const SIMPLE_CANDIDATES: &[&str] = &["statusline", "bin/statusline", "scripts/statusline"];
 
+/// All six candidate relative paths `probe` checks, complex before simple —
+/// Task 8's drop-in fingerprint stats exactly this set per drop-in so a
+/// `chmod +x` or shebang edit (neither of which touches the drop-in
+/// directory's own mtime) is still detected.
+pub(crate) fn candidate_paths() -> impl Iterator<Item = &'static str> {
+    COMPLEX_CANDIDATES
+        .iter()
+        .chain(SIMPLE_CANDIDATES.iter())
+        .copied()
+}
+
 /// Probe `dir` for a widget executable per spec §6's order: complex
 /// (`scanline`, `bin/scanline`, `scripts/scanline`) before simple
 /// (`statusline`, `bin/statusline`, `scripts/statusline`), first hit wins.

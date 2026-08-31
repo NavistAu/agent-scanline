@@ -12,6 +12,7 @@ pub mod git;
 pub mod grid;
 pub mod layout;
 pub mod markup;
+pub mod materialise;
 pub mod paint;
 pub mod plugins;
 pub mod render;

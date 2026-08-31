@@ -1,0 +1,424 @@
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use claude_scanline::comb_config;
+use claude_scanline::materialise::{
+    dropins_fingerprint, generate, generated_path, load_state, record_observed_ttls,
+    resync_if_needed, shell_single_quote, state_path, write_if_changed,
+};
+use claude_scanline::plugins::{Form, SourceOrigin, WidgetSource};
+use tempfile::TempDir;
+
+fn source(name: &str, form: Form, exec: &str) -> WidgetSource {
+    WidgetSource {
+        name: name.to_string(),
+        form,
+        exec: PathBuf::from(exec),
+        origin: SourceOrigin::DropIn,
+    }
+}
+
+fn write_exec_script(path: &Path, shebang: bool, executable: bool) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let body = if shebang {
+        "#!/bin/sh\necho hi\n"
+    } else {
+        "echo hi\n"
+    };
+    fs::write(path, body).unwrap();
+    let mode = if executable { 0o755 } else { 0o644 };
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn write_installed_plugins(path: &Path, entries: &[(&str, &Path)]) {
+    let mut plugins = serde_json::Map::new();
+    for (key, install_path) in entries {
+        plugins.insert(
+            key.to_string(),
+            serde_json::Value::Array(vec![
+                serde_json::json!({"installPath": install_path.to_string_lossy()}),
+            ]),
+        );
+    }
+    let doc = serde_json::json!({"version": 2, "plugins": plugins});
+    fs::write(path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+}
+
+/// Points `XDG_CONFIG_HOME`/`XDG_CACHE_HOME` at fresh subdirectories of a
+/// temp root for the duration of `f`, so `generated_path()`/`state_path()`
+/// resolve under an isolated tree instead of the real user directories.
+fn with_xdg<R>(root: &Path, f: impl FnOnce() -> R) -> R {
+    let config_home = root.join("config");
+    let cache_home = root.join("cache");
+    temp_env::with_vars(
+        [
+            ("XDG_CONFIG_HOME", Some(config_home.to_str().unwrap())),
+            ("XDG_CACHE_HOME", Some(cache_home.to_str().unwrap())),
+        ],
+        f,
+    )
+}
+
+// ─── shell_single_quote ─────────────────────────────────────────────────────
+
+#[test]
+fn quote_handles_spaces_and_single_quotes() {
+    assert_eq!(shell_single_quote("abc"), "'abc'");
+    assert_eq!(shell_single_quote("a b"), "'a b'");
+    assert_eq!(shell_single_quote("it's"), r"'it'\''s'");
+}
+
+// ─── generate ───────────────────────────────────────────────────────────────
+
+#[test]
+fn generate_skips_user_defined_provider_names() {
+    let sources = vec![source("foo", Form::Simple, "/bin/foo")];
+    let user_defined: BTreeSet<String> = ["foo".to_string()].into_iter().collect();
+    let out = generate(&sources, &HashMap::new(), &user_defined);
+    assert!(!out.contains("[providers.foo]"));
+}
+
+#[test]
+fn generate_simple_and_complex_round_trip() {
+    let sources = vec![
+        source("x", Form::Simple, "/bin/x"),
+        source("y", Form::Complex, "/bin/y"),
+    ];
+    let ttls: HashMap<String, String> = [("y".to_string(), "3s".to_string())].into_iter().collect();
+    let out = generate(&sources, &ttls, &BTreeSet::new());
+
+    let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
+    assert_eq!(parsed["providers"]["x"]["output"].as_str(), Some("text"));
+    assert_eq!(
+        parsed["providers"]["y"]["invalidation"]["poll"].as_str(),
+        Some("3s")
+    );
+}
+
+#[test]
+fn generate_escapes_path_with_double_quote() {
+    let weird = source("weird", Form::Complex, "/tmp/weird\"name/scanline");
+    let out = generate(&[weird], &HashMap::new(), &BTreeSet::new());
+
+    let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
+    let command = parsed["providers"]["weird"]["command"]
+        .as_str()
+        .expect("command must be a string");
+    assert_eq!(
+        command,
+        "comb eval '{ scanline.stdin }' | '/tmp/weird\"name/scanline'"
+    );
+}
+
+#[test]
+fn generate_declares_fields_per_form() {
+    let sources = vec![
+        source("simp", Form::Simple, "/bin/simp"),
+        source("comp", Form::Complex, "/bin/comp"),
+    ];
+    let out = generate(&sources, &HashMap::new(), &BTreeSet::new());
+    let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
+
+    let simple_fields = parsed["providers"]["simp"]["fields"]
+        .as_table()
+        .expect("fields must be a table");
+    assert_eq!(simple_fields.len(), 1);
+    assert_eq!(simple_fields["value"].as_str(), Some("string"));
+
+    let complex_fields = parsed["providers"]["comp"]["fields"]
+        .as_table()
+        .expect("fields must be a table");
+    assert_eq!(complex_fields.len(), 2);
+    assert_eq!(complex_fields["widgets"].as_str(), Some("string"));
+    assert_eq!(complex_fields["ttl"].as_str(), Some("string"));
+}
+
+// ─── write_if_changed ───────────────────────────────────────────────────────
+
+#[test]
+fn write_if_changed_false_on_identical_and_mtime_unchanged() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("nested").join("10-scanline.toml");
+
+    assert!(write_if_changed(&path, "one").unwrap());
+    let mtime_after_first = fs::metadata(&path).unwrap().modified().unwrap();
+
+    assert!(!write_if_changed(&path, "one").unwrap());
+    let mtime_after_second = fs::metadata(&path).unwrap().modified().unwrap();
+
+    assert_eq!(mtime_after_first, mtime_after_second);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one");
+
+    assert!(write_if_changed(&path, "two").unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+}
+
+// ─── resync_if_needed ───────────────────────────────────────────────────────
+
+#[test]
+fn resync_triggers_on_installed_mtime_change() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let user_defined = BTreeSet::new();
+
+        assert!(resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+        assert!(!resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+
+        // Rewrite installed_plugins.json — content differs, so mtime moves.
+        write_installed_plugins(&installed, &[("someone", Path::new("/nonexistent"))]);
+        assert!(resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+    });
+}
+
+#[test]
+fn resync_does_not_trigger_when_nothing_changed() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let user_defined = BTreeSet::new();
+
+        assert!(resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+        assert!(!resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+        assert!(!resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+    });
+}
+
+#[test]
+fn resync_triggers_on_dropin_chmod() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+        // Not executable yet — probe() will skip it.
+        write_exec_script(&dropins.join("mydrop").join("statusline"), true, false);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let user_defined = BTreeSet::new();
+
+        assert!(resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+        assert!(!state.sources.iter().any(|s| s.name == "mydrop"));
+
+        assert!(!resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+
+        fs::set_permissions(
+            dropins.join("mydrop").join("statusline"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+
+        assert!(resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+        assert!(state.sources.iter().any(|s| s.name == "mydrop"));
+    });
+}
+
+#[test]
+fn resync_triggers_on_dropin_shebang_edit() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+        // Executable but no shebang — probe() will skip it.
+        write_exec_script(&dropins.join("mydrop").join("statusline"), false, true);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let user_defined = BTreeSet::new();
+
+        assert!(resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+        assert!(!state.sources.iter().any(|s| s.name == "mydrop"));
+
+        assert!(!resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+
+        write_exec_script(&dropins.join("mydrop").join("statusline"), true, true);
+
+        assert!(resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+        assert!(state.sources.iter().any(|s| s.name == "mydrop"));
+    });
+}
+
+#[test]
+fn resync_triggers_when_observed_ttl_differs_from_generated() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+        write_exec_script(&dropins.join("mydrop").join("scanline"), true, true);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let user_defined = BTreeSet::new();
+
+        assert!(resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+        assert_eq!(
+            state.generated_ttls.get("mydrop").map(String::as_str),
+            Some("1s")
+        );
+
+        let seen: HashMap<String, String> = [("mydrop".to_string(), "5s".to_string())]
+            .into_iter()
+            .collect();
+        record_observed_ttls(&mut state, &state_p, &seen);
+
+        assert!(resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+        assert_eq!(
+            state.generated_ttls.get("mydrop").map(String::as_str),
+            Some("5s")
+        );
+    });
+}
+
+#[test]
+fn resync_triggers_when_user_defined_set_changes() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+        write_exec_script(&dropins.join("mydrop").join("statusline"), true, true);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let empty = BTreeSet::new();
+
+        assert!(resync_if_needed(
+            &mut state, &state_p, &installed, &dropins, &empty
+        ));
+        assert!(state.sources.iter().any(|s| s.name == "mydrop"));
+        let generated_content = fs::read_to_string(generated_path().unwrap()).unwrap();
+        assert!(generated_content.contains("[providers.mydrop]"));
+
+        // Now the user hand-writes [providers.mydrop] in beachcomber's own
+        // config.toml.
+        let beachcomber_dir = comb_config::beachcomber_config_dir().unwrap();
+        fs::create_dir_all(&beachcomber_dir).unwrap();
+        fs::write(
+            beachcomber_dir.join("config.toml"),
+            "[providers.mydrop]\ncommand = \"echo hi\"\n",
+        )
+        .unwrap();
+        let user_defined = comb_config::user_provider_names_in(&beachcomber_dir);
+        assert!(user_defined.contains("mydrop"));
+
+        assert!(resync_if_needed(
+            &mut state,
+            &state_p,
+            &installed,
+            &dropins,
+            &user_defined
+        ));
+        assert!(!state.sources.iter().any(|s| s.name == "mydrop"));
+        let generated_content = fs::read_to_string(generated_path().unwrap()).unwrap();
+        assert!(!generated_content.contains("[providers.mydrop]"));
+    });
+}
+
+// ─── dropins_fingerprint ────────────────────────────────────────────────────
+
+#[test]
+fn dropins_fingerprint_none_when_dir_missing() {
+    let dir = TempDir::new().unwrap();
+    assert_eq!(dropins_fingerprint(&dir.path().join("nope")), None);
+}
