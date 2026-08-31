@@ -4,6 +4,7 @@ pub mod cache;
 pub mod collect;
 pub mod color;
 pub mod comb;
+pub mod comb_config;
 pub mod config;
 pub mod debug;
 pub mod git;
