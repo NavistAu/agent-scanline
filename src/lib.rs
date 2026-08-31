@@ -5,6 +5,7 @@ pub mod columns;
 pub mod config;
 pub mod debug;
 pub mod git;
+pub mod grid;
 pub mod layout;
 pub mod sources;
 pub mod stdin;
