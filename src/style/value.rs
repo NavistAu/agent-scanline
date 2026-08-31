@@ -20,6 +20,10 @@
 //! `parse_color` for everything else; `parse_value(Property::Color,
 //! "transparent")` therefore fails with `parse_color`'s "unknown color"
 //! error. See `transparent_only_for_background` in `tests/style_test.rs`.
+//!
+//! Matching is deliberately case-sensitive throughout — property names,
+//! keywords, units and colour names are all matched lowercase, consistent
+//! with the markup parser's strictness (spec §4).
 
 use crate::color::Rgb;
 
@@ -184,6 +188,114 @@ pub enum Property {
     ContainerName,
 }
 
+impl Property {
+    /// The kebab-case spelling `classify_property` accepts for this
+    /// property — the inverse of `supported_property` below. Exhaustively
+    /// matched (no wildcard arm) so a `Property` variant added without a
+    /// name fails to compile rather than silently returning an empty or
+    /// wrong string; `Task 6`'s error text wants this too.
+    pub fn name(self) -> &'static str {
+        match self {
+            Property::Display => "display",
+            Property::FlexDirection => "flex-direction",
+            Property::FlexWrap => "flex-wrap",
+            Property::FlexGrow => "flex-grow",
+            Property::FlexShrink => "flex-shrink",
+            Property::FlexBasis => "flex-basis",
+            Property::JustifyContent => "justify-content",
+            Property::AlignItems => "align-items",
+            Property::AlignContent => "align-content",
+            Property::AlignSelf => "align-self",
+            Property::RowGap => "row-gap",
+            Property::ColumnGap => "column-gap",
+            Property::Width => "width",
+            Property::Height => "height",
+            Property::MinWidth => "min-width",
+            Property::MaxWidth => "max-width",
+            Property::MinHeight => "min-height",
+            Property::MaxHeight => "max-height",
+            Property::PaddingTop => "padding-top",
+            Property::PaddingRight => "padding-right",
+            Property::PaddingBottom => "padding-bottom",
+            Property::PaddingLeft => "padding-left",
+            Property::MarginTop => "margin-top",
+            Property::MarginRight => "margin-right",
+            Property::MarginBottom => "margin-bottom",
+            Property::MarginLeft => "margin-left",
+            Property::Position => "position",
+            Property::Overflow => "overflow",
+            Property::BoxSizing => "box-sizing",
+            Property::Color => "color",
+            Property::BackgroundColor => "background-color",
+            Property::FontWeight => "font-weight",
+            Property::FontStyle => "font-style",
+            Property::TextDecoration => "text-decoration",
+            Property::TextAlign => "text-align",
+            Property::TextOverflow => "text-overflow",
+            Property::BorderTop => "border-top",
+            Property::BorderRight => "border-right",
+            Property::BorderBottom => "border-bottom",
+            Property::BorderLeft => "border-left",
+            Property::BorderColor => "border-color",
+            Property::BorderStyle => "border-style",
+            Property::ContainerType => "container-type",
+            Property::ContainerName => "container-name",
+        }
+    }
+}
+
+/// Every [`Property`] variant, for exhaustiveness tests (`classify_property`
+/// round-trips through `name()` for each entry). The array length is the
+/// variant count — a missing or extra entry is a compile error, not a
+/// silent gap. (44 variants at the time this was written; the plan's task
+/// text estimated 43 — the enum itself is the source of truth.)
+pub const ALL: [Property; 44] = [
+    Property::Display,
+    Property::FlexDirection,
+    Property::FlexWrap,
+    Property::FlexGrow,
+    Property::FlexShrink,
+    Property::FlexBasis,
+    Property::JustifyContent,
+    Property::AlignItems,
+    Property::AlignContent,
+    Property::AlignSelf,
+    Property::RowGap,
+    Property::ColumnGap,
+    Property::Width,
+    Property::Height,
+    Property::MinWidth,
+    Property::MaxWidth,
+    Property::MinHeight,
+    Property::MaxHeight,
+    Property::PaddingTop,
+    Property::PaddingRight,
+    Property::PaddingBottom,
+    Property::PaddingLeft,
+    Property::MarginTop,
+    Property::MarginRight,
+    Property::MarginBottom,
+    Property::MarginLeft,
+    Property::Position,
+    Property::Overflow,
+    Property::BoxSizing,
+    Property::Color,
+    Property::BackgroundColor,
+    Property::FontWeight,
+    Property::FontStyle,
+    Property::TextDecoration,
+    Property::TextAlign,
+    Property::TextOverflow,
+    Property::BorderTop,
+    Property::BorderRight,
+    Property::BorderBottom,
+    Property::BorderLeft,
+    Property::BorderColor,
+    Property::BorderStyle,
+    Property::ContainerType,
+    Property::ContainerName,
+];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Length(Length),
@@ -232,7 +344,7 @@ pub enum PropertyClass {
 /// one this engine implements directly, one that expands via a shorthand,
 /// one deliberately rejected with a reason, or unknown.
 pub fn classify_property(name: &str) -> PropertyClass {
-    if name.contains("-inline-") || name.contains("-block-") {
+    if name.split('-').any(|seg| seg == "inline" || seg == "block") {
         return PropertyClass::Rejected(LOGICAL_PROPERTY_REASON);
     }
     if let Some(p) = supported_property(name) {
@@ -317,7 +429,7 @@ fn rejected_reason(name: &str) -> Option<&'static str> {
     Some(match name {
         "font-size" => "cells-only layout has no font metrics",
         "font-family" => "terminal fonts are not selectable",
-        "aspect-ratio" => "not supported; size explicitly with width/height",
+        "aspect-ratio" => "size explicitly with width/height",
         "box-shadow" => "no shadow rendering on a terminal grid",
         "filter" => "no compositing effects on a terminal grid",
         "opacity" => "no alpha compositing on a terminal grid",
@@ -339,27 +451,40 @@ fn rejected_reason(name: &str) -> Option<&'static str> {
 
 // ─── parse_length / parse_color ─────────────────────────────────────────────
 
-const KNOWN_BAD_UNITS: [&str; 5] = ["em", "px", "fr", "rem", "vw"];
+const KNOWN_BAD_UNITS: &[&str] = &["em", "px", "fr", "rem", "vw"];
+
+/// True for a numeric-looking unit prefix — digits with at most one decimal
+/// point — so `3.5px` names its unit instead of falling through to a bare
+/// "invalid length" error. Not a full number grammar (a leading `-` falls
+/// through on purpose; that path already produces a clear negative-length
+/// error once the unit is stripped).
+fn looks_numeric(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && s.matches('.').count() <= 1
+}
 
 /// `<length>`: an unsigned integer, optionally suffixed `ch` (cells); or
 /// `<number>%` (percent of the parent's corresponding dimension). Any other
-/// unit is an error naming the unit; a negative value is an error.
+/// unit is an error naming the unit; a negative, `NaN` or infinite value is
+/// an error.
 pub fn parse_length(text: &str) -> Result<Length, String> {
     let text = text.trim();
     if let Some(pct) = text.strip_suffix('%') {
         let n: f32 = pct
             .parse()
             .map_err(|_| format!("invalid length \"{text}\""))?;
-        if n < 0.0 {
-            return Err(format!("negative length \"{text}\" is not allowed"));
+        if !n.is_finite() || n < 0.0 {
+            return Err(format!(
+                "invalid length \"{text}\": must be a finite, non-negative number"
+            ));
         }
         return Ok(Length::Percent(n));
     }
 
-    for unit in KNOWN_BAD_UNITS {
+    for &unit in KNOWN_BAD_UNITS {
         if let Some(rest) = text.strip_suffix(unit)
-            && !rest.is_empty()
-            && rest.chars().all(|c| c.is_ascii_digit())
+            && looks_numeric(rest)
         {
             return Err(format!(
                 "unsupported unit \"{unit}\" in \"{text}\" (cells only; use a bare number or \"ch\")"
@@ -374,7 +499,8 @@ pub fn parse_length(text: &str) -> Result<Length, String> {
     if n < 0 {
         return Err(format!("negative length \"{text}\" is not allowed"));
     }
-    Ok(Length::Cells(n as u32))
+    let cells = u32::try_from(n).map_err(|_| format!("length \"{text}\" is too large"))?;
+    Ok(Length::Cells(cells))
 }
 
 fn parse_length_auto(text: &str) -> Result<LengthAuto, String> {
@@ -412,6 +538,13 @@ fn hex_component(s: &str) -> Result<u8, String> {
 }
 
 fn parse_hex_color(hex: &str) -> Result<Rgb, String> {
+    // Every char must be an ASCII hex digit before any byte-index slicing:
+    // `is_ascii_hexdigit()` rules out multibyte characters (so `&hex[0..1]`
+    // never lands on a non-char-boundary) and rules out the `+`/`-` signs
+    // `from_str_radix` would otherwise accept.
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("invalid hex color \"#{hex}\""));
+    }
     match hex.len() {
         3 => {
             let r = hex_component(&hex[0..1])?;
@@ -482,13 +615,13 @@ fn parse_justify(text: &str) -> Result<Justify, String> {
     }
 }
 
-fn parse_align(text: &str) -> Result<Align, String> {
+fn parse_align(text: &str, prop: &str) -> Result<Align, String> {
     match text {
         "flex-start" | "start" => Ok(Align::Start),
         "flex-end" | "end" => Ok(Align::End),
         "center" => Ok(Align::Center),
         "stretch" => Ok(Align::Stretch),
-        other => Err(format!("invalid align \"{other}\"")),
+        other => Err(format!("invalid {prop} \"{other}\"")),
     }
 }
 
@@ -496,7 +629,7 @@ fn parse_align_self(text: &str) -> Result<Option<Align>, String> {
     if text == "auto" {
         return Ok(None);
     }
-    Ok(Some(parse_align(text)?))
+    Ok(Some(parse_align(text, "align-self")?))
 }
 
 fn parse_position(text: &str) -> Result<Position, String> {
@@ -579,9 +712,20 @@ fn parse_container_type(text: &str) -> Result<ContainerType, String> {
 
 fn parse_ident(text: &str) -> Result<String, String> {
     let mut chars = text.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '-' => {}
+    let first = match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '-' => c,
         _ => return Err(format!("invalid identifier \"{text}\"")),
+    };
+    // CSS requires a leading `-` to be followed by a non-digit (and not by
+    // nothing at all — a bare "-" is not an identifier).
+    if first == '-' {
+        match chars.clone().next() {
+            None => return Err(format!("invalid identifier \"{text}\"")),
+            Some(c2) if c2.is_ascii_digit() => {
+                return Err(format!("invalid identifier \"{text}\""));
+            }
+            _ => {}
+        }
     }
     if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
         return Err(format!("invalid identifier \"{text}\""));
@@ -593,8 +737,10 @@ fn parse_non_negative_number(text: &str) -> Result<f32, String> {
     let n: f32 = text
         .parse()
         .map_err(|_| format!("invalid number \"{text}\""))?;
-    if n < 0.0 {
-        return Err(format!("negative value \"{text}\" is not allowed"));
+    if !n.is_finite() || n < 0.0 {
+        return Err(format!(
+            "invalid number \"{text}\": must be a finite, non-negative number"
+        ));
     }
     Ok(n)
 }
@@ -623,7 +769,8 @@ pub fn parse_value(prop: Property, text: &str) -> Result<Value, String> {
         }
         Property::FlexBasis => Ok(Value::LengthAuto(parse_length_auto(text)?)),
         Property::JustifyContent => Ok(Value::Justify(parse_justify(text)?)),
-        Property::AlignItems | Property::AlignContent => Ok(Value::Align(parse_align(text)?)),
+        Property::AlignItems => Ok(Value::Align(parse_align(text, "align-items")?)),
+        Property::AlignContent => Ok(Value::Align(parse_align(text, "align-content")?)),
         Property::AlignSelf => Ok(Value::AlignSelf(parse_align_self(text)?)),
         Property::RowGap | Property::ColumnGap => Ok(Value::Length(parse_length(text)?)),
         Property::Width
@@ -741,7 +888,11 @@ fn expand_gap(text: &str) -> Result<Vec<(Property, Value)>, String> {
 }
 
 fn expand_border(text: &str) -> Result<Vec<(Property, Value)>, String> {
-    let w = parse_border_width(text.trim())?;
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.len() != 1 {
+        return Err(format!("expected exactly one value, got {}", tokens.len()));
+    }
+    let w = parse_border_width(tokens[0])?;
     Ok(vec![
         (Property::BorderTop, Value::BorderWidth(w)),
         (Property::BorderRight, Value::BorderWidth(w)),
