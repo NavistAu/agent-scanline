@@ -1,0 +1,11 @@
+{
+  "fetched_at": 1700000000,
+  "ttl_secs": 4000000000,
+  "data": {
+    "components": [
+      { "id": "rwppv331jlwc", "status": "operational" },
+      { "id": "k8w3r06qmzrp", "status": "operational" },
+      { "id": "yyzkbfz2thpt", "status": "operational" }
+    ]
+  }
+}

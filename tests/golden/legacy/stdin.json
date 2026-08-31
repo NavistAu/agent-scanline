@@ -1,0 +1,21 @@
+{
+  "model": {
+    "id": "claude-fable-5",
+    "display_name": "Fable"
+  },
+  "session_id": "golden-session-0001",
+  "version": "2.0.0",
+  "context_window": {
+    "context_window_size": 200000,
+    "used_percentage": 42.0,
+    "remaining_percentage": 58.0
+  },
+  "cost": {
+    "total_cost_usd": 0.0,
+    "total_lines_added": 12,
+    "total_lines_removed": 3
+  },
+  "workspace": {
+    "current_dir": "@FIXTURE_REPO@"
+  }
+}
