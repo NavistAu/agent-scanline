@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 use terminal_size::{Width, terminal_size, terminal_size_of};
@@ -21,14 +20,19 @@ use crate::widgets::{Avail, Size2, WidgetMap};
 // Bridges a cascaded `StyledTree` to taffy's flexbox solver: `solve()` walks
 // the tree pre-order, builds a `taffy::TaffyTree<usize>` keyed by this
 // engine's own node index, and reads the result back into absolute,
-// cell-addressed `Rect`s. `Widget`/`Text` nodes are the only taffy leaves —
-// taffy calls back into the measure closure to size them, which is the one
-// place a widget's own content ever influences layout. Everything below is
-// additive alongside the pre-taffy `ColumnDef`/`compute_layout*` machinery
-// above, which Task 13 removes once the callers have migrated.
+// cell-addressed `Rect`s. `Widget`/`Text` nodes are the taffy leaves that
+// carry a node-index context; a zero-child `<row>`/`<box>` is also a taffy
+// leaf (it just has no context — see the measure closure in `solve()`), and
+// always measures zero. Either way, taffy calls back into the measure
+// closure to size a leaf, which is the one place a widget's own content ever
+// influences layout. This section is additive: the pre-taffy
+// `ColumnDef`/`compute_layout*`/`fit_to_width`/`render_bordered_*` machinery
+// further below (starting at `ColumnSizing`) is untouched here and stays
+// until Task 13 deletes it.
 
 /// The solved layout for one [`StyledTree`], indexed exactly like
 /// `StyledTree::nodes` (pre-order; `rects[0]`/`content[0]` are the root).
+#[derive(Debug)]
 pub struct Solved {
     /// Absolute, border-box rect for every node. A `display: none` node —
     /// and its whole subtree — gets `Rect::default()`.
@@ -45,6 +49,14 @@ pub struct Solved {
 #[derive(Debug)]
 pub struct LayoutError(pub String);
 
+impl std::fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for LayoutError {}
+
 /// Solves `tree`'s flexbox layout at `root_width` cells wide, returning
 /// absolute rects for every node. `widgets` supplies the measure function
 /// for `<widget>` leaves; a `<widget>` with no entry (an unrecognized
@@ -59,15 +71,7 @@ pub fn solve(
     let root_id = build_taffy_node(&mut ttree, tree, 0, root_width, &mut node_ids)
         .map_err(|e| LayoutError(e.to_string()))?;
 
-    // Reverse lookup for the rare case the measure closure fires on a node
-    // with no context — an empty structural container (`<row>`/`<box>` with
-    // no children), which taffy still routes through the leaf-measure path.
-    let id_to_idx: HashMap<taffy::NodeId, usize> = node_ids
-        .iter()
-        .enumerate()
-        .filter_map(|(i, id)| id.map(|id| (id, i)))
-        .collect();
-    let measured_cell: RefCell<HashMap<usize, Size2>> = RefCell::new(HashMap::new());
+    let mut measured: HashMap<usize, Size2> = HashMap::new();
 
     ttree
         .compute_layout_with_measure(
@@ -76,30 +80,31 @@ pub fn solve(
                 width: taffy::AvailableSpace::Definite(root_width as f32),
                 height: taffy::AvailableSpace::MaxContent,
             },
-            |inputs, node_id, node_context, style| {
+            |inputs, _node_id, node_context, style| {
                 taffy::compute_leaf_layout(
                     inputs,
                     style,
                     |_, _| 0.0,
                     |known_dimensions, available_space| {
-                        let idx = match node_context {
-                            Some(&mut i) => i,
-                            None => match id_to_idx.get(&node_id) {
-                                Some(&i) => i,
-                                None => {
-                                    return taffy::Size {
-                                        width: 0.0,
-                                        height: 0.0,
-                                    };
-                                }
-                            },
+                        // Every zero-child node routes through this measure
+                        // path, not just `<widget>`/`<text>` leaves — an
+                        // empty `<row>`/`<box>` does too (see the seam
+                        // banner above) — but `build_taffy_node` only
+                        // attaches a context to `Widget`/`Text` nodes, so a
+                        // context-less node has no widget or text of its
+                        // own and always measures zero.
+                        let Some(&mut idx) = node_context else {
+                            return taffy::Size {
+                                width: 0.0,
+                                height: 0.0,
+                            };
                         };
                         let avail = Avail {
                             width: avail_dim(known_dimensions.width, available_space.width),
                             height: avail_dim(known_dimensions.height, available_space.height),
                         };
                         let size = measure_leaf(tree, widgets, idx, avail);
-                        measured_cell.borrow_mut().insert(idx, size);
+                        measured.insert(idx, size);
                         taffy::Size {
                             width: size.w as f32,
                             height: size.h as f32,
@@ -125,7 +130,7 @@ pub fn solve(
         rows: rects[0].h,
         rects,
         content,
-        measured: measured_cell.into_inner(),
+        measured,
     })
 }
 
@@ -137,13 +142,20 @@ fn avail_dim(known: Option<f32>, space: taffy::AvailableSpace) -> Option<usize> 
     }
     match space {
         taffy::AvailableSpace::Definite(w) => Some(w.round().max(0.0) as usize),
+        // MinContent and MaxContent both fold to `None` here, deliberately:
+        // neither names an actual cell count, so a widget sees the same
+        // "unconstrained" signal either way and can treat `None` uniformly
+        // as its own shrink floor (Task 11 note).
         _ => None,
     }
 }
 
-/// Measures one taffy leaf: a `<text>` node sizes to its sanitized visible
-/// width and one row; a `<widget>` node (or an empty structural container,
-/// which reaches here with no widget of its own) defers to the registry.
+/// Measures one taffy leaf that carries a node-index context: a `<text>`
+/// node sizes to its sanitized visible width and one row; a `<widget>` node
+/// defers to the registry (an unrecognized `src`, absent from `widgets`,
+/// measures zero). Never called for a context-less leaf — an empty
+/// `<row>`/`<box>` is short-circuited by the measure closure in `solve()`
+/// itself before this function is reached.
 fn measure_leaf(tree: &StyledTree, widgets: &WidgetMap, idx: usize, avail: Avail) -> Size2 {
     let node = &tree.nodes[idx].node;
     if node.kind == NodeKind::Text {
@@ -205,6 +217,13 @@ struct AccumCtx<'a> {
 /// computed style, not taffy's (whose relative-zero location would
 /// otherwise still inherit a nonzero absolute origin from its parent) —
 /// leaves its whole subtree at the `Rect::default()` every entry starts at.
+///
+/// Returns taffy's own `TaffyResult` from `ttree.layout()` unchanged. Every
+/// visible node here was just built into `ttree` by this same `solve()`
+/// call, so that lookup should never actually fail — but propagating the
+/// `Result` (matching `build_taffy_node`'s own `?` uses) costs nothing and
+/// turns a violated invariant into a returned `LayoutError` instead of a
+/// panic.
 fn accumulate_rects(
     ctx: &AccumCtx,
     idx: usize,
@@ -371,6 +390,8 @@ fn to_dimension(l: LengthAuto) -> taffy::Dimension {
     }
 }
 
+/// `Length` → taffy's `LengthPercentage` — no `auto` variant, for the
+/// properties (padding, gap, border) that never allow one.
 fn to_lp(l: Length) -> taffy::LengthPercentage {
     match l {
         Length::Cells(n) => t_length(n as f32),
@@ -378,6 +399,8 @@ fn to_lp(l: Length) -> taffy::LengthPercentage {
     }
 }
 
+/// `LengthAuto` → taffy's `LengthPercentageAuto` — the `auto`-capable
+/// counterpart to `LengthPercentage`, for margin/size/min-size/max-size.
 fn to_lpa(l: LengthAuto) -> taffy::LengthPercentageAuto {
     match l {
         LengthAuto::Auto => t_auto(),
@@ -386,6 +409,7 @@ fn to_lpa(l: LengthAuto) -> taffy::LengthPercentageAuto {
     }
 }
 
+/// An `Edges<Length>` (padding) as taffy's `Rect<LengthPercentage>`.
 fn to_rect_lp(e: Edges<Length>) -> taffy::Rect<taffy::LengthPercentage> {
     taffy::Rect {
         left: to_lp(e.left),
@@ -395,6 +419,7 @@ fn to_rect_lp(e: Edges<Length>) -> taffy::Rect<taffy::LengthPercentage> {
     }
 }
 
+/// An `Edges<LengthAuto>` (margin) as taffy's `Rect<LengthPercentageAuto>`.
 fn to_rect_lpa(e: Edges<LengthAuto>) -> taffy::Rect<taffy::LengthPercentageAuto> {
     taffy::Rect {
         left: to_lpa(e.left),
