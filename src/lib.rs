@@ -1,6 +1,7 @@
 pub mod ansi;
 pub mod bridge;
 pub mod cache;
+pub mod collect;
 pub mod color;
 pub mod columns;
 pub mod config;
@@ -15,4 +16,5 @@ pub mod sources;
 pub mod stdin;
 pub mod style;
 pub mod transcript;
+pub mod values;
 pub mod widgets;

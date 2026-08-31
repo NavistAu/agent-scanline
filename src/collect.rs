@@ -1,0 +1,410 @@
+//! Gathers everything a render needs into a single [`ScanlineValues`] —
+//! stdin fields, cached network data, git/transcript state — as a discrete
+//! phase ahead of rendering. This is a straight move of logic that used to
+//! live inline in `main.rs`; see that file's git history for provenance.
+
+use std::path::Path;
+
+use crate::bridge;
+use crate::cache::{self, read_or_refresh};
+use crate::color::session_color;
+use crate::columns::context::{find_model_meter, format_model_name};
+use crate::columns::status::extract_components;
+use crate::columns::workspace::shorten_path;
+use crate::config::AppConfig;
+use crate::git;
+use crate::sources::cache_path;
+use crate::stdin::StdinData;
+use crate::transcript;
+use crate::values::{
+    ApiStatusValues, ContextValues, GitValues, ModelValues, OverageValues, QuotaValues, RateValues,
+    ScanlineValues, SessionValues, WindowValues, WorkspaceValues,
+};
+
+pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
+    // ── Context window data ───────────────────────────────────────────────────
+    let (remaining_pct, used_pct, ctx_size) = if let Some(ref cw) = data.context_window {
+        let rem = cw.remaining_percentage.unwrap_or(100.0);
+        let used = cw.used_percentage.unwrap_or(0.0);
+        (rem, used, cw.context_window_size)
+    } else {
+        (100.0, 0.0, 200_000u64)
+    };
+
+    // Write context bridge file for GSD compaction hook
+    bridge::write_bridge(&data.session_id, remaining_pct, used_pct);
+
+    // ── Rate limits + overage detection ────────────────────────────────────────
+    let is_overage = data
+        .rate_limits
+        .as_ref()
+        .map(|rl| rl.five_hour.used_percentage >= 100.0)
+        .unwrap_or(false);
+
+    let five_hour_pct = data
+        .rate_limits
+        .as_ref()
+        .map(|rl| rl.five_hour.used_percentage)
+        .unwrap_or(0.0);
+
+    let five_hour_resets_at = data
+        .rate_limits
+        .as_ref()
+        .map(|rl| rl.five_hour.resets_at)
+        .unwrap_or(0);
+
+    let seven_day_pct = data
+        .rate_limits
+        .as_ref()
+        .and_then(|rl| rl.seven_day.as_ref())
+        .map(|w| w.used_percentage)
+        .unwrap_or(0.0);
+
+    let seven_day_resets_at = data
+        .rate_limits
+        .as_ref()
+        .and_then(|rl| rl.seven_day.as_ref())
+        .map(|w| w.resets_at)
+        .unwrap_or(0);
+
+    // ── Transcript ────────────────────────────────────────────────────────────
+    let (transcript_info, new_offset) = if let Some(ref path_str) = data.transcript_path {
+        let path = Path::new(path_str);
+
+        // Load cached offset for this session
+        let offset_cache_key = format!("transcript-pos-{}.json", data.session_id);
+        let start_offset = cache_path(&offset_cache_key)
+            .and_then(|p| cache::read_cache(&p))
+            .and_then(|e| e.data.as_u64())
+            .unwrap_or(0);
+
+        let (info, new_off) = transcript::read_transcript(path, start_offset);
+
+        // Save new offset back to cache
+        if let Some(cache_p) = cache_path(&offset_cache_key) {
+            let entry = cache::CacheEntry {
+                fetched_at: cache::now_secs(),
+                ttl_secs: 86400,
+                data: serde_json::Value::Number(serde_json::Number::from(new_off)),
+            };
+            let _ = cache::write_cache_atomic(&cache_p, &entry);
+        }
+
+        (info, new_off)
+    } else {
+        (transcript::TranscriptInfo::default(), 0)
+    };
+    let _ = new_offset; // used indirectly via cache write above
+
+    // ── Git info / activity locus ─────────────────────────────────────────────
+    let cwd = data
+        .workspace
+        .as_ref()
+        .and_then(|w| w.current_dir.as_deref())
+        .unwrap_or(".");
+
+    // Where the agent last edited a file — fresh from this transcript delta,
+    // else remembered from earlier renders. The session cwd goes stale with
+    // models that never cd and work in worktrees via absolute paths; the edit
+    // trail is the accurate signal for branch/worktree/path display.
+    // Only accepted loci are persisted, so a stray edit outside the repo
+    // family (e.g. ~/.claude/CLAUDE.md) doesn't evict a good worktree locus.
+    let touched_cache_key = format!("activity-{}.json", data.session_id);
+    let agent_pos_key = format!("agent-pos-{}.json", data.session_id);
+
+    let activity_entry = cache_path(&touched_cache_key).and_then(|p| cache::read_cache(&p));
+    // No activity entry means this session's earlier transcript lines were
+    // consumed without touch extraction (first render with this binary, or a
+    // fresh cache) — rescan the whole transcript once to seed the locus. A
+    // null-data marker is written when nothing resolves, so the full scan
+    // never repeats.
+    let seeding = activity_entry.is_none();
+
+    let mut agent_offsets: std::collections::HashMap<String, u64> = if seeding {
+        Default::default()
+    } else {
+        cache_path(&agent_pos_key)
+            .and_then(|p| cache::read_cache(&p))
+            .and_then(|e| serde_json::from_value(e.data).ok())
+            .unwrap_or_default()
+    };
+    let offsets_before = agent_offsets.clone();
+
+    let mut candidates: Vec<String> = if seeding {
+        data.transcript_path
+            .as_deref()
+            .map(|p| transcript::read_transcript(Path::new(p), 0).0.touched_files)
+            .unwrap_or_default()
+    } else {
+        transcript_info.touched_files.clone()
+    };
+
+    // Subagent edits never appear in the main transcript; scan the session's
+    // agent transcripts too. They come after the main-loop touches so the
+    // reverse walk below prefers the most recently active agent's edits.
+    if let Some(path_str) = data.transcript_path.as_deref() {
+        let subagents_dir = Path::new(path_str).with_extension("").join("subagents");
+        candidates.extend(transcript::scan_agent_touches(
+            &subagents_dir,
+            &mut agent_offsets,
+        ));
+    }
+    if agent_offsets != offsets_before
+        && let Some(cache_p) = cache_path(&agent_pos_key)
+        && let Ok(v) = serde_json::to_value(&agent_offsets)
+    {
+        let entry = cache::CacheEntry {
+            fetched_at: cache::now_secs(),
+            ttl_secs: 86400,
+            data: v,
+        };
+        let _ = cache::write_cache_atomic(&cache_p, &entry);
+    }
+
+    let locus = candidates
+        .iter()
+        .rev()
+        .find_map(|f| git::resolve_activity_locus(cwd, f).map(|l| (f.as_str(), l)))
+        .map(|(path, l)| {
+            if let Some(cache_p) = cache_path(&touched_cache_key) {
+                let entry = cache::CacheEntry {
+                    fetched_at: cache::now_secs(),
+                    ttl_secs: 86400,
+                    data: serde_json::Value::String(path.to_string()),
+                };
+                let _ = cache::write_cache_atomic(&cache_p, &entry);
+            }
+            l
+        })
+        .or_else(|| {
+            activity_entry
+                .as_ref()
+                .and_then(|e| e.data.as_str())
+                .and_then(|f| git::resolve_activity_locus(cwd, f))
+        });
+
+    if seeding
+        && locus.is_none()
+        && let Some(cache_p) = cache_path(&touched_cache_key)
+    {
+        let entry = cache::CacheEntry {
+            fetched_at: cache::now_secs(),
+            ttl_secs: 86400,
+            data: serde_json::Value::Null,
+        };
+        let _ = cache::write_cache_atomic(&cache_p, &entry);
+    }
+    let git_dir: &str = locus.as_ref().map(|l| l.root.as_str()).unwrap_or(cwd);
+
+    let git_info = git::get_git_info(git_dir);
+
+    // ── Lines changed from cost ───────────────────────────────────────────────
+    let (lines_added, lines_removed) = data
+        .cost
+        .as_ref()
+        .map(|c| (c.total_lines_added, c.total_lines_removed))
+        .unwrap_or((0, 0));
+
+    // ── Model name ────────────────────────────────────────────────────────────
+    let model_name = format_model_name(&data.model.id, &data.model.display_name, ctx_size);
+
+    // ── Cached data sources ───────────────────────────────────────────────────
+    let status_data = cache_path("status.json")
+        .and_then(|p| read_or_refresh(&p, "status"))
+        .map(|e| e.data);
+
+    let incidents_data = cache_path("incidents.json")
+        .and_then(|p| read_or_refresh(&p, "incidents"))
+        .map(|e| e.data);
+
+    let exchange_data = cache_path("exchange.json")
+        .and_then(|p| read_or_refresh(&p, "exchange"))
+        .map(|e| e.data);
+
+    // Trigger auth refresh if needed
+    if let Some(auth_path) = cache_path("auth.json") {
+        let _ = read_or_refresh(&auth_path, "auth");
+    }
+
+    // ── AUD rate ──────────────────────────────────────────────────────────────
+    let aud_rate: f64 = exchange_data
+        .as_ref()
+        .and_then(|d| d["rate"].as_f64())
+        .unwrap_or(1.55);
+
+    // ── Claude Usage script data (if available) ───────────────────────────────
+    let claude_usage_data = cache_path("claude-usage.json")
+        .and_then(|p| read_or_refresh(&p, "claude-usage"))
+        .map(|e| e.data);
+
+    // ── OAuth usage data (per-model quota meters) ─────────────────────────────
+    let oauth_usage_data = cache_path("oauth-usage.json")
+        .and_then(|p| read_or_refresh(&p, "oauth-usage"))
+        .map(|e| e.data);
+
+    // ── Status / incidents data ─────────────────────────────────────────────
+    let empty_status = serde_json::Value::Null;
+    let components = extract_components(status_data.as_ref().unwrap_or(&empty_status));
+
+    let empty_incidents = serde_json::Value::Array(vec![]);
+    let incidents: Vec<serde_json::Value> = incidents_data
+        .as_ref()
+        .and_then(|d| d.as_array().or_else(|| d["incidents"].as_array()))
+        .unwrap_or_else(|| empty_incidents.as_array().unwrap())
+        .clone();
+
+    // ── Time remaining calculations ───────────────────────────────────────────
+    let now_secs = cache::now_secs();
+
+    // ── Session border color ──────────────────────────────────────────────────
+    let border_color = session_color(&data.session_id);
+
+    // ── Worktree name resolution ───────────────────────────────────────────────
+    // Worktree name: stdin (Claude-managed worktrees) first, else filesystem
+    // detection so manually-entered `git worktree` checkouts show too.
+    let detected_worktree = git::detect_worktree_name(git_dir);
+    let worktree_name = data
+        .worktree
+        .as_ref()
+        .and_then(|wt| wt.name.as_deref().or(wt.branch.as_deref()))
+        .or(detected_worktree.as_deref())
+        .map(str::to_string);
+
+    // ── Model quota meter ───────────────────────────────────────────────────────
+    // When the current model has its own quota meter, the model line becomes a
+    // quota bar (name + percentage); otherwise the plain model line.
+    let model_meter = oauth_usage_data
+        .as_ref()
+        .and_then(|d| find_model_meter(d, &data.model.id, &data.model.display_name));
+    let quota = model_meter.map(|meter| QuotaValues {
+        pct: meter.pct,
+        resets_at: meter.resets_at_secs,
+    });
+
+    // ── Overage amount ───────────────────────────────────────────────────────
+    let overage_amount = if is_overage {
+        let currency_code = &config.currency.code;
+        let currency_rate = config.currency.fixed_rate.unwrap_or(aud_rate);
+        // Try claude.ai prepaid balance first (amount in cents), fall back to session spend
+        if let Some(amount_cents) = claude_usage_data
+            .as_ref()
+            .and_then(|d| d["amount"].as_f64())
+        {
+            let balance_usd = amount_cents / 100.0;
+            // API returns currency — use it if it matches config, otherwise convert
+            let api_currency = claude_usage_data
+                .as_ref()
+                .and_then(|d| d["currency"].as_str())
+                .unwrap_or("USD");
+            let value = if api_currency == currency_code.as_str() {
+                balance_usd
+            } else {
+                balance_usd * currency_rate
+            };
+            Some(OverageValues {
+                kind: "balance".to_string(),
+                value,
+                currency: currency_code.clone(),
+            })
+        } else {
+            let cost_usd = data.cost.as_ref().map(|c| c.total_cost_usd).unwrap_or(0.0);
+            if cost_usd > 0.0 {
+                Some(OverageValues {
+                    kind: "spent".to_string(),
+                    value: cost_usd * currency_rate,
+                    currency: currency_code.clone(),
+                })
+            } else {
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    // ── Path display ─────────────────────────────────────────────────────────
+    // Path display does two jobs: which project (main-repo root), and where
+    // in it the agent is working (locus subdir, cyan when in a worktree).
+    let home = std::env::var("HOME").unwrap_or_default();
+    let (project_root, path, subdir, in_worktree) = match &locus {
+        Some(l) => (
+            l.project_root.clone(),
+            shorten_path(&l.project_root, &home),
+            l.subdir.clone(),
+            l.in_worktree,
+        ),
+        None => (
+            cwd.to_string(),
+            shorten_path(cwd, &home),
+            String::new(),
+            false,
+        ),
+    };
+
+    ScanlineValues {
+        now: now_secs,
+        context: ContextValues {
+            used_pct,
+            remaining_pct,
+            size: ctx_size,
+        },
+        model: ModelValues {
+            id: data.model.id.clone(),
+            display_name: data.model.display_name.clone(),
+            short: model_name,
+            quota,
+        },
+        session: SessionValues {
+            id: data.session_id.clone(),
+            name: transcript_info.session_name.clone(),
+            agent: data.agent.as_ref().map(|a| a.name.clone()),
+            color: border_color,
+        },
+        rate: RateValues {
+            five_hour: data.rate_limits.as_ref().map(|_| WindowValues {
+                used_pct: five_hour_pct,
+                resets_at: five_hour_resets_at,
+            }),
+            seven_day: data
+                .rate_limits
+                .as_ref()
+                .and_then(|rl| rl.seven_day.as_ref())
+                .map(|_| WindowValues {
+                    used_pct: seven_day_pct,
+                    resets_at: seven_day_resets_at,
+                }),
+            overage: is_overage,
+            overage_amount,
+        },
+        git: GitValues {
+            branch: git_info.branch,
+            ahead: git_info.ahead,
+            behind: git_info.behind,
+            dirty: git_info.dirty,
+            modified: git_info.modified,
+            added: git_info.added,
+            deleted: git_info.deleted,
+            untracked: git_info.untracked,
+            lines_added: git_info.lines_added,
+            lines_removed: git_info.lines_removed,
+            files_changed: git_info.files_changed,
+            worktree: worktree_name,
+        },
+        workspace: WorkspaceValues {
+            project_root,
+            path,
+            subdir,
+            in_worktree,
+            lines_added,
+            lines_removed,
+            active_tool: transcript_info.active_tool,
+            running_agents: transcript_info.running_agents,
+        },
+        api_status: ApiStatusValues {
+            components,
+            incidents,
+        },
+        vim_mode: data.vim.as_ref().map(|v| v.mode.clone()),
+        messages: Vec::new(),
+    }
+}
