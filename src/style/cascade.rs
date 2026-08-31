@@ -87,8 +87,12 @@ pub struct StyledNode {
     pub paint: PaintProps,
     pub container_type: ContainerType,
     pub container_name: Option<String>,
-    /// Resolved custom properties visible at this node, keyed with their
-    /// leading `--`.
+    /// Custom properties visible at this node, keyed with their leading
+    /// `--`. Values are fully resolved: `var()` substitution runs once, the
+    /// moment each entry enters this map, against the entries already in
+    /// scope (parent's `vars`, then this node's own entries in cascade
+    /// order) — so an entry can never itself contain an unexpanded
+    /// `var(...)`, and a name can only be referenced after it is defined.
     pub vars: HashMap<String, String>,
 }
 
@@ -116,13 +120,19 @@ impl StyledTree {
         p
     }
 
-    /// The nearest ancestor container of `idx` (never `idx` itself — a node
-    /// cannot query its own size). Unnamed: the nearest ancestor declaring
-    /// `container-type: inline-size`, or `Some(0)` — the root is implicitly
-    /// a container. Named: the nearest such ancestor that also carries this
-    /// `container-name`, or `None` if there is no such ancestor (a named
-    /// query with no matching container never matches, and never needs
-    /// tier 2).
+    /// The nearest ancestor container of `idx`: the walk itself starts
+    /// strictly above `idx` (a node's own `container-type` is never
+    /// consulted when resolving its own query) and climbs to the root.
+    /// Unnamed: the nearest strict ancestor declaring `container-type:
+    /// inline-size`, or `Some(0)` if none is found — the root is implicitly
+    /// a container. One consequence: for `idx == 0` (the root itself) the
+    /// walk has no ancestors to climb, so an unnamed query immediately
+    /// falls through to that same `Some(0)` — the one case where the
+    /// result *is* `idx` itself, since the root is its own implicit
+    /// container. Named: the nearest strict ancestor that also carries
+    /// this `container-name`, or `None` if there is no such ancestor (a
+    /// named query with no matching container never matches, and never
+    /// needs tier 2).
     pub fn nearest_container(&self, idx: usize, name: Option<&str>) -> Option<usize> {
         nearest_container_ancestor(&self.nodes, self.nodes[idx].parent, name)
     }
@@ -294,6 +304,13 @@ fn color_spec_to_option(c: ColorSpec) -> Option<Rgb> {
 /// `Property::ContainerType`/`ContainerName` — [`apply_decl`] handles those
 /// two separately, since they land on `StyledNode` fields outside both
 /// structs.
+///
+/// Matches on `prop` alone (not `(prop, value)`), one arm per variant with
+/// no wildcard — the same exhaustiveness precedent `Property::name()` sets
+/// — so a `Property` variant added later fails to *compile* here instead of
+/// silently falling through; each arm then destructures the `Value` it
+/// expects with `let ... else { unreachable!() }`, since `parse_value`
+/// guarantees the pairing.
 fn apply_value(
     layout: &mut LayoutProps,
     paint: &mut PaintProps,
@@ -302,50 +319,262 @@ fn apply_value(
     value: Value,
 ) {
     explicit.insert(prop);
-    match (prop, value) {
-        (Property::Display, Value::Display(d)) => layout.display = d,
-        (Property::FlexDirection, Value::FlexDirection(d)) => layout.flex_direction = d,
-        (Property::FlexWrap, Value::FlexWrap(w)) => layout.flex_wrap = w,
-        (Property::FlexGrow, Value::Number(n)) => layout.flex_grow = n,
-        (Property::FlexShrink, Value::Number(n)) => layout.flex_shrink = n,
-        (Property::FlexBasis, Value::LengthAuto(l)) => layout.flex_basis = l,
-        (Property::JustifyContent, Value::Justify(j)) => layout.justify_content = j,
-        (Property::AlignItems, Value::Align(a)) => layout.align_items = a,
-        (Property::AlignContent, Value::Align(a)) => layout.align_content = a,
-        (Property::AlignSelf, Value::AlignSelf(a)) => layout.align_self = a,
-        (Property::RowGap, Value::Length(l)) => layout.row_gap = l,
-        (Property::ColumnGap, Value::Length(l)) => layout.column_gap = l,
-        (Property::Width, Value::LengthAuto(l)) => layout.width = l,
-        (Property::Height, Value::LengthAuto(l)) => layout.height = l,
-        (Property::MinWidth, Value::LengthAuto(l)) => layout.min_width = l,
-        (Property::MaxWidth, Value::LengthAuto(l)) => layout.max_width = l,
-        (Property::MinHeight, Value::LengthAuto(l)) => layout.min_height = l,
-        (Property::MaxHeight, Value::LengthAuto(l)) => layout.max_height = l,
-        (Property::PaddingTop, Value::Length(l)) => layout.padding.top = l,
-        (Property::PaddingRight, Value::Length(l)) => layout.padding.right = l,
-        (Property::PaddingBottom, Value::Length(l)) => layout.padding.bottom = l,
-        (Property::PaddingLeft, Value::Length(l)) => layout.padding.left = l,
-        (Property::MarginTop, Value::LengthAuto(l)) => layout.margin.top = l,
-        (Property::MarginRight, Value::LengthAuto(l)) => layout.margin.right = l,
-        (Property::MarginBottom, Value::LengthAuto(l)) => layout.margin.bottom = l,
-        (Property::MarginLeft, Value::LengthAuto(l)) => layout.margin.left = l,
-        (Property::Position, Value::Position(p)) => layout.position = p,
-        (Property::Overflow, Value::Overflow(o)) => layout.overflow = o,
-        (Property::BoxSizing, Value::BoxSizing(b)) => layout.box_sizing = b,
-        (Property::Color, Value::Color(c)) => paint.color = color_spec_to_option(c),
-        (Property::BackgroundColor, Value::Color(c)) => paint.background = color_spec_to_option(c),
-        (Property::FontWeight, Value::Bool(b)) => paint.bold = b,
-        (Property::FontStyle, Value::Bool(b)) => paint.italic = b,
-        (Property::TextDecoration, Value::Bool(b)) => paint.underline = b,
-        (Property::TextAlign, Value::TextAlign(t)) => paint.text_align = t,
-        (Property::TextOverflow, Value::TextOverflowEllipsis(b)) => paint.ellipsis = b,
-        (Property::BorderTop, Value::BorderWidth(w)) => layout.border.top = w,
-        (Property::BorderRight, Value::BorderWidth(w)) => layout.border.right = w,
-        (Property::BorderBottom, Value::BorderWidth(w)) => layout.border.bottom = w,
-        (Property::BorderLeft, Value::BorderWidth(w)) => layout.border.left = w,
-        (Property::BorderColor, Value::Color(c)) => paint.border_color = color_spec_to_option(c),
-        (Property::BorderStyle, Value::BorderStyle(s)) => paint.border_style = s,
-        (p, v) => unreachable!("parse_value({p:?}, ..) never returns a mismatched {v:?}"),
+    match prop {
+        Property::Display => {
+            let Value::Display(d) = value else {
+                unreachable!()
+            };
+            layout.display = d;
+        }
+        Property::FlexDirection => {
+            let Value::FlexDirection(d) = value else {
+                unreachable!()
+            };
+            layout.flex_direction = d;
+        }
+        Property::FlexWrap => {
+            let Value::FlexWrap(w) = value else {
+                unreachable!()
+            };
+            layout.flex_wrap = w;
+        }
+        Property::FlexGrow => {
+            let Value::Number(n) = value else {
+                unreachable!()
+            };
+            layout.flex_grow = n;
+        }
+        Property::FlexShrink => {
+            let Value::Number(n) = value else {
+                unreachable!()
+            };
+            layout.flex_shrink = n;
+        }
+        Property::FlexBasis => {
+            let Value::LengthAuto(l) = value else {
+                unreachable!()
+            };
+            layout.flex_basis = l;
+        }
+        Property::JustifyContent => {
+            let Value::Justify(j) = value else {
+                unreachable!()
+            };
+            layout.justify_content = j;
+        }
+        Property::AlignItems => {
+            let Value::Align(a) = value else {
+                unreachable!()
+            };
+            layout.align_items = a;
+        }
+        Property::AlignContent => {
+            let Value::Align(a) = value else {
+                unreachable!()
+            };
+            layout.align_content = a;
+        }
+        Property::AlignSelf => {
+            let Value::AlignSelf(a) = value else {
+                unreachable!()
+            };
+            layout.align_self = a;
+        }
+        Property::RowGap => {
+            let Value::Length(l) = value else {
+                unreachable!()
+            };
+            layout.row_gap = l;
+        }
+        Property::ColumnGap => {
+            let Value::Length(l) = value else {
+                unreachable!()
+            };
+            layout.column_gap = l;
+        }
+        Property::Width => {
+            let Value::LengthAuto(l) = value else {
+                unreachable!()
+            };
+            layout.width = l;
+        }
+        Property::Height => {
+            let Value::LengthAuto(l) = value else {
+                unreachable!()
+            };
+            layout.height = l;
+        }
+        Property::MinWidth => {
+            let Value::LengthAuto(l) = value else {
+                unreachable!()
+            };
+            layout.min_width = l;
+        }
+        Property::MaxWidth => {
+            let Value::LengthAuto(l) = value else {
+                unreachable!()
+            };
+            layout.max_width = l;
+        }
+        Property::MinHeight => {
+            let Value::LengthAuto(l) = value else {
+                unreachable!()
+            };
+            layout.min_height = l;
+        }
+        Property::MaxHeight => {
+            let Value::LengthAuto(l) = value else {
+                unreachable!()
+            };
+            layout.max_height = l;
+        }
+        Property::PaddingTop => {
+            let Value::Length(l) = value else {
+                unreachable!()
+            };
+            layout.padding.top = l;
+        }
+        Property::PaddingRight => {
+            let Value::Length(l) = value else {
+                unreachable!()
+            };
+            layout.padding.right = l;
+        }
+        Property::PaddingBottom => {
+            let Value::Length(l) = value else {
+                unreachable!()
+            };
+            layout.padding.bottom = l;
+        }
+        Property::PaddingLeft => {
+            let Value::Length(l) = value else {
+                unreachable!()
+            };
+            layout.padding.left = l;
+        }
+        Property::MarginTop => {
+            let Value::LengthAuto(l) = value else {
+                unreachable!()
+            };
+            layout.margin.top = l;
+        }
+        Property::MarginRight => {
+            let Value::LengthAuto(l) = value else {
+                unreachable!()
+            };
+            layout.margin.right = l;
+        }
+        Property::MarginBottom => {
+            let Value::LengthAuto(l) = value else {
+                unreachable!()
+            };
+            layout.margin.bottom = l;
+        }
+        Property::MarginLeft => {
+            let Value::LengthAuto(l) = value else {
+                unreachable!()
+            };
+            layout.margin.left = l;
+        }
+        Property::Position => {
+            let Value::Position(p) = value else {
+                unreachable!()
+            };
+            layout.position = p;
+        }
+        Property::Overflow => {
+            let Value::Overflow(o) = value else {
+                unreachable!()
+            };
+            layout.overflow = o;
+        }
+        Property::BoxSizing => {
+            let Value::BoxSizing(b) = value else {
+                unreachable!()
+            };
+            layout.box_sizing = b;
+        }
+        Property::Color => {
+            let Value::Color(c) = value else {
+                unreachable!()
+            };
+            paint.color = color_spec_to_option(c);
+        }
+        Property::BackgroundColor => {
+            let Value::Color(c) = value else {
+                unreachable!()
+            };
+            paint.background = color_spec_to_option(c);
+        }
+        Property::FontWeight => {
+            let Value::Bool(b) = value else {
+                unreachable!()
+            };
+            paint.bold = b;
+        }
+        Property::FontStyle => {
+            let Value::Bool(b) = value else {
+                unreachable!()
+            };
+            paint.italic = b;
+        }
+        Property::TextDecoration => {
+            let Value::Bool(b) = value else {
+                unreachable!()
+            };
+            paint.underline = b;
+        }
+        Property::TextAlign => {
+            let Value::TextAlign(t) = value else {
+                unreachable!()
+            };
+            paint.text_align = t;
+        }
+        Property::TextOverflow => {
+            let Value::TextOverflowEllipsis(b) = value else {
+                unreachable!()
+            };
+            paint.ellipsis = b;
+        }
+        Property::BorderTop => {
+            let Value::BorderWidth(w) = value else {
+                unreachable!()
+            };
+            layout.border.top = w;
+        }
+        Property::BorderRight => {
+            let Value::BorderWidth(w) = value else {
+                unreachable!()
+            };
+            layout.border.right = w;
+        }
+        Property::BorderBottom => {
+            let Value::BorderWidth(w) = value else {
+                unreachable!()
+            };
+            layout.border.bottom = w;
+        }
+        Property::BorderLeft => {
+            let Value::BorderWidth(w) = value else {
+                unreachable!()
+            };
+            layout.border.left = w;
+        }
+        Property::BorderColor => {
+            let Value::Color(c) = value else {
+                unreachable!()
+            };
+            paint.border_color = color_spec_to_option(c);
+        }
+        Property::BorderStyle => {
+            let Value::BorderStyle(s) = value else {
+                unreachable!()
+            };
+            paint.border_style = s;
+        }
+        Property::ContainerType | Property::ContainerName => {
+            unreachable!("apply_decl handles these two before ever calling apply_value")
+        }
     }
 }
 
@@ -362,6 +591,7 @@ fn apply_decl(
     paint: &mut PaintProps,
     explicit: &mut HashSet<Property>,
     container_type: &mut ContainerType,
+    container_type_source: &mut StyleSource,
     container_name: &mut Option<String>,
 ) -> Result<(), StyleError> {
     let target = match &decl.property {
@@ -378,15 +608,18 @@ fn apply_decl(
     match target {
         DeclTarget::Prop(Property::ContainerType) => {
             let v = parse_value(Property::ContainerType, &resolved).map_err(mk_err)?;
-            if let Value::ContainerType(ct) = v {
-                *container_type = ct;
-            }
+            let Value::ContainerType(ct) = v else {
+                unreachable!("parse_value(ContainerType, ..) always returns Value::ContainerType")
+            };
+            *container_type = ct;
+            *container_type_source = source;
         }
         DeclTarget::Prop(Property::ContainerName) => {
             let v = parse_value(Property::ContainerName, &resolved).map_err(mk_err)?;
-            if let Value::Ident(name) = v {
-                *container_name = Some(name);
-            }
+            let Value::Ident(name) = v else {
+                unreachable!("parse_value(ContainerName, ..) always returns Value::Ident")
+            };
+            *container_name = Some(name);
         }
         DeclTarget::Prop(p) => {
             let v = parse_value(*p, &resolved).map_err(mk_err)?;
@@ -411,15 +644,43 @@ fn apply_decl(
 fn substitute_vars(raw: &str, vars: &HashMap<String, String>) -> Result<String, String> {
     let mut current = raw.to_string();
     for _ in 0..8 {
-        if !current.contains("var(") {
+        if find_var_call(&current, 0).is_none() {
             return Ok(current);
         }
         current = substitute_one_pass(&current, vars)?;
     }
-    if current.contains("var(") {
+    if find_var_call(&current, 0).is_some() {
         Err("cycle or too many levels of var() substitution".to_string())
     } else {
         Ok(current)
+    }
+}
+
+/// True for a CSS identifier-continuation character — used only to tell a
+/// real `var(` call boundary from a `var(` substring that's part of a
+/// longer identifier (`notavar(--x)` is a function call named `notavar`,
+/// not a `var()` reference with garbage in front of it).
+fn is_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+/// Finds the next `var(` in `input` starting at or after `from` whose
+/// preceding character (if any) is not an identifier character — skipping
+/// past any false match (e.g. the `var(` inside `notavar(`) to keep
+/// looking.
+fn find_var_call(input: &str, from: usize) -> Option<usize> {
+    let mut search_from = from;
+    loop {
+        let rel = input[search_from..].find("var(")?;
+        let start = search_from + rel;
+        let boundary_ok = match input[..start].chars().next_back() {
+            None => true,
+            Some(c) => !is_ident_char(c),
+        };
+        if boundary_ok {
+            return Some(start);
+        }
+        search_from = start + 1;
     }
 }
 
@@ -431,8 +692,7 @@ fn substitute_vars(raw: &str, vars: &HashMap<String, String>) -> Result<String, 
 fn substitute_one_pass(input: &str, vars: &HashMap<String, String>) -> Result<String, String> {
     let mut out = String::new();
     let mut i = 0;
-    while let Some(rel) = input[i..].find("var(") {
-        let start = i + rel;
+    while let Some(start) = find_var_call(input, i) {
         out.push_str(&input[i..start]);
         let args_start = start + 4;
         let mut depth = 1i32;
@@ -467,6 +727,32 @@ fn substitute_one_pass(input: &str, vars: &HashMap<String, String>) -> Result<St
     }
     out.push_str(&input[i..]);
     Ok(out)
+}
+
+/// Resolves `raw` against `vars` (the entries already in scope) and inserts
+/// it under `name` — the single point where a `--x` declaration's value
+/// enters the map, so every stored entry is a plain literal (see the
+/// `StyledNode::vars` doc). Errors, positioned at this declaration, if
+/// `raw` references a name not yet in scope: a var can only reference a
+/// name already defined, so this also makes a genuine cycle between two
+/// custom properties impossible — whichever is inserted first fails as an
+/// unresolved forward reference before the second ever gets defined.
+fn insert_resolved_var(
+    vars: &mut HashMap<String, String>,
+    name: &str,
+    raw: &str,
+    source: StyleSource,
+    line: u32,
+    col: u32,
+) -> Result<(), StyleError> {
+    let resolved = substitute_vars(raw, vars).map_err(|message| StyleError {
+        source,
+        line,
+        col,
+        message,
+    })?;
+    vars.insert(name.to_string(), resolved);
+    Ok(())
 }
 
 /// Splits a `var(...)` argument list at its first paren-depth-0 comma.
@@ -524,7 +810,7 @@ fn build_node<'a>(
             }
         }
     }
-    contributions.sort_by_key(|r| (weight(r), r.order));
+    contributions.sort_by_cached_key(|r| (weight(r), r.order));
 
     let inline_decls = match &node.inline_style {
         Some(src) => parse_declaration_list(src, node.line, node.col)?,
@@ -541,13 +827,27 @@ fn build_node<'a>(
     for rule in &contributions {
         for decl in &rule.declarations {
             if let DeclTarget::Custom(name) = &decl.property {
-                vars.insert(name.clone(), decl.raw.clone());
+                insert_resolved_var(
+                    &mut vars,
+                    name,
+                    &decl.raw,
+                    StyleSource::Stylesheet,
+                    decl.line,
+                    decl.col,
+                )?;
             }
         }
     }
     for decl in &inline_decls {
         if let DeclTarget::Custom(name) = &decl.property {
-            vars.insert(name.clone(), decl.raw.clone());
+            insert_resolved_var(
+                &mut vars,
+                name,
+                &decl.raw,
+                StyleSource::Inline,
+                decl.line,
+                decl.col,
+            )?;
         }
     }
 
@@ -557,6 +857,10 @@ fn build_node<'a>(
     let mut explicit: HashSet<Property> = HashSet::new();
     let mut container_type = ContainerType::Normal;
     let mut container_name: Option<String> = None;
+    // Only meaningful once `container_type` has actually been set away from
+    // its default by some declaration — which the lint below never fires
+    // without.
+    let mut container_type_source = StyleSource::Stylesheet;
 
     for rule in &contributions {
         for decl in &rule.declarations {
@@ -568,6 +872,7 @@ fn build_node<'a>(
                 &mut paint,
                 &mut explicit,
                 &mut container_type,
+                &mut container_type_source,
                 &mut container_name,
             )?;
         }
@@ -581,6 +886,7 @@ fn build_node<'a>(
             &mut paint,
             &mut explicit,
             &mut container_type,
+            &mut container_type_source,
             &mut container_name,
         )?;
     }
@@ -611,7 +917,7 @@ fn build_node<'a>(
             || (matches!(layout.flex_basis, LengthAuto::Len(_)) && layout.flex_grow == 0.0);
         if !width_ok {
             return Err(StyleError {
-                source: StyleSource::Stylesheet,
+                source: container_type_source,
                 line: node.line,
                 col: node.col,
                 message:
@@ -621,11 +927,23 @@ fn build_node<'a>(
         }
     }
 
-    let mut node_clone = node.clone();
-    node_clone.children = Vec::new();
+    // Field-by-field, not `node.clone()` — a deep clone would drag the
+    // whole subtree along just to empty it back out again, which is O(n²)
+    // over the full tree.
+    let node_shallow = Node {
+        kind: node.kind,
+        id: node.id.clone(),
+        classes: node.classes.clone(),
+        src: node.src.clone(),
+        inline_style: node.inline_style.clone(),
+        text: node.text.clone(),
+        children: Vec::new(),
+        line: node.line,
+        col: node.col,
+    };
     let idx = nodes.len();
     nodes.push(StyledNode {
-        node: node_clone,
+        node: node_shallow,
         parent,
         children: Vec::new(),
         layout,

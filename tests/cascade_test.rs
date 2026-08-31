@@ -31,6 +31,18 @@ fn find_by_class<'t>(tree: &'t StyledTree, class: &str) -> &'t StyledNode {
         .unwrap_or_else(|| panic!("no node with class {class:?}"))
 }
 
+/// `var(--a, var(--a, var(--a, ... "red" ...)))`, `n` levels deep, where
+/// `--a` is always undefined — each substitution pass strips exactly one
+/// wrapper, so this resolves to `"red"` in exactly `n` passes (or errors if
+/// `n` exceeds the 8-pass cap).
+fn var_fallback_chain(n: u32) -> String {
+    let mut s = "red".to_string();
+    for _ in 0..n {
+        s = format!("var(--a, {s})");
+    }
+    s
+}
+
 #[test]
 fn ua_defaults_apply() {
     let root = parse_layout("<statusline><row><box></box></row></statusline>").unwrap();
@@ -239,10 +251,123 @@ fn unresolved_var_is_load_error_with_position() {
 
 #[test]
 fn var_cycle_is_error() {
-    let root =
-        parse_layout(r#"<statusline><box style="color: var(--a)"></box></statusline>"#).unwrap();
-    let sheet = parse_stylesheet(":root { --a: var(--b); --b: var(--a); }").unwrap();
+    // A genuine mutual reference between two custom properties (`--a: var(--b);
+    // --b: var(--a);`) can no longer even be constructed: vars resolve at
+    // definition time against what's already in scope (see
+    // `unresolvable_var_in_custom_property_errors_at_its_declaration`), so
+    // whichever is declared first fails immediately as an unresolved
+    // forward reference — there's no way to get both names into scope
+    // first. A fallback chain deep enough to outrun the substitution cap is
+    // the remaining way to hit "cycle or too many levels": each pass peels
+    // one wrapper off `var(--a, var(--a, ...))`, so a chain this deep
+    // cannot fully unwind within 8 passes.
+    let chain = var_fallback_chain(20);
+    let root = parse_layout(&format!(
+        r#"<statusline><box style="color: {chain}"></box></statusline>"#
+    ))
+    .unwrap();
+    let box_line = root.children[0].line;
+    let box_col = root.children[0].col;
+    let sheet = parse_stylesheet("").unwrap();
+    let err = compute(&root, &sheet, &[], &root_widths(200)).unwrap_err();
+    assert_eq!(err.source, StyleSource::Inline);
+    assert_eq!(err.line, box_line);
+    assert_eq!(err.col, box_col);
+    assert!(
+        err.message.contains("cycle"),
+        "message was {:?}",
+        err.message
+    );
+    assert!(
+        err.message.contains("var("),
+        "message was {:?}",
+        err.message
+    );
+}
+
+#[test]
+fn var_fallback_seven_levels_resolves_within_cap() {
+    let chain = var_fallback_chain(7);
+    let root = parse_layout(&format!(
+        r#"<statusline><box style="color: {chain}"></box></statusline>"#
+    ))
+    .unwrap();
+    let sheet = parse_stylesheet("").unwrap();
+    let out = compute(&root, &sheet, &[], &root_widths(200)).unwrap();
+    assert_eq!(out.tree.nodes[1].paint.color, Some(Rgb(0xff, 0x00, 0x00)));
+}
+
+#[test]
+fn var_fallback_nine_levels_exceeds_cap() {
+    let chain = var_fallback_chain(9);
+    let root = parse_layout(&format!(
+        r#"<statusline><box style="color: {chain}"></box></statusline>"#
+    ))
+    .unwrap();
+    let sheet = parse_stylesheet("").unwrap();
     assert!(compute(&root, &sheet, &[], &root_widths(200)).is_err());
+}
+
+#[test]
+fn unterminated_var_call_is_error() {
+    let root =
+        parse_layout(r#"<statusline><box style="color: var(--x"></box></statusline>"#).unwrap();
+    let sheet = parse_stylesheet("").unwrap();
+    let err = compute(&root, &sheet, &[], &root_widths(200)).unwrap_err();
+    assert!(
+        err.message.contains("unterminated"),
+        "message was {:?}",
+        err.message
+    );
+}
+
+#[test]
+fn var_call_requires_identifier_boundary() {
+    // "notavar(--x)" must not be mistaken for a var() call just because it
+    // ends in the substring "var(--x)" — --x is undefined, so treating it
+    // as a real call would error; the raw text should pass through
+    // untouched instead.
+    let root = parse_layout("<statusline></statusline>").unwrap();
+    let sheet = parse_stylesheet(":root { --weird: notavar(--x); }").unwrap();
+    let out = compute(&root, &sheet, &[], &root_widths(200)).unwrap();
+    assert_eq!(
+        out.tree.root().vars.get("--weird"),
+        Some(&"notavar(--x)".to_string())
+    );
+}
+
+#[test]
+fn vars_resolve_var_chains_at_definition_time() {
+    // `--red: var(--brand)` must resolve against `--brand` right away
+    // (`--brand` is declared first, so it's already in scope) — the palette
+    // built from `vars` later must see the fully-resolved literal, not an
+    // unexpanded `var(--brand)`.
+    let root = parse_layout("<statusline></statusline>").unwrap();
+    let sheet = parse_stylesheet(":root { --brand: #ff0000; --red: var(--brand); }").unwrap();
+    let out = compute(&root, &sheet, &[], &root_widths(200)).unwrap();
+    assert_eq!(
+        out.tree.root().vars.get("--red"),
+        Some(&"#ff0000".to_string())
+    );
+    assert_eq!(out.tree.palette(0).red, Rgb(0xff, 0x00, 0x00));
+}
+
+#[test]
+fn unresolvable_var_in_custom_property_errors_at_its_declaration() {
+    let root = parse_layout("<statusline></statusline>").unwrap();
+    let sheet = parse_stylesheet(":root { --a: var(--nope); }").unwrap();
+    let decl_pos = (
+        sheet.rules[0].declarations[0].line,
+        sheet.rules[0].declarations[0].col,
+    );
+    let err = compute(&root, &sheet, &[], &root_widths(200)).unwrap_err();
+    assert_eq!(err.source, StyleSource::Stylesheet);
+    assert_eq!((err.line, err.col), decl_pos);
+    assert!(
+        err.message.contains("--nope"),
+        "message was {:?}",
+        err.message
+    );
 }
 
 #[test]
@@ -254,20 +379,54 @@ fn config_colors_become_root_vars_and_palette() {
     let out = compute(&root, &sheet, &defaults, &root_widths(200)).unwrap();
 
     let vars = &out.tree.root().vars;
-    assert_eq!(vars.get("--green"), Some(&app_config.colors.green.to_hex()));
-
     let palette = out.tree.palette(0);
-    assert_eq!(palette.green, app_config.colors.green);
-    assert_eq!(palette.red, app_config.colors.red);
+    let c = &app_config.colors;
+    for (name, expected) in [
+        ("--green", c.green),
+        ("--yellow", c.yellow),
+        ("--orange", c.orange),
+        ("--red", c.red),
+        ("--blue", c.blue),
+        ("--purple", c.purple),
+        ("--cyan", c.cyan),
+        ("--dir", c.dir),
+        ("--bar-empty", c.bar_empty),
+        ("--bar-dark-fg", c.bar_dark_fg),
+        ("--bar-label-fg", c.bar_label_fg),
+    ] {
+        assert_eq!(
+            vars.get(name),
+            Some(&expected.to_hex()),
+            "vars[{name}] round-trip"
+        );
+    }
+    assert_eq!(palette.green, c.green);
+    assert_eq!(palette.yellow, c.yellow);
+    assert_eq!(palette.orange, c.orange);
+    assert_eq!(palette.red, c.red);
+    assert_eq!(palette.blue, c.blue);
+    assert_eq!(palette.purple, c.purple);
+    assert_eq!(palette.cyan, c.cyan);
+    assert_eq!(palette.dir, c.dir);
+    assert_eq!(palette.bar_empty, c.bar_empty);
+    assert_eq!(palette.bar_dark_fg, c.bar_dark_fg);
+    assert_eq!(palette.bar_label_fg, c.bar_label_fg);
 }
 
 #[test]
 fn lint_rejects_content_sized_container() {
+    // container-type set from an INLINE style: the lint error must carry
+    // that source, not a hardcoded Stylesheet.
     let root =
         parse_layout(r#"<statusline><box style="container-type: inline-size"></box></statusline>"#)
             .unwrap();
+    let box_line = root.children[0].line;
+    let box_col = root.children[0].col;
     let sheet = parse_stylesheet("").unwrap();
     let err = compute(&root, &sheet, &[], &root_widths(200)).unwrap_err();
+    assert_eq!(err.source, StyleSource::Inline);
+    assert_eq!(err.line, box_line);
+    assert_eq!(err.col, box_col);
     assert!(
         err.message.contains("inline-size"),
         "message was {:?}",
