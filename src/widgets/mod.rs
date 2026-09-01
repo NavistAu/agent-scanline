@@ -20,6 +20,7 @@ pub mod git;
 pub mod messages;
 pub mod rate;
 pub mod renderable;
+pub mod session_bar;
 pub mod template;
 pub mod vim_mode;
 pub mod workspace;
@@ -140,6 +141,9 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
         })),
         "scanline.messages" => Some(Box::new(messages::MessagesWidget {
             messages: values.messages.clone(),
+        })),
+        "scanline.session_bar" => Some(Box::new(session_bar::SessionBarWidget {
+            color: values.session.color,
         })),
         _ => None,
     }

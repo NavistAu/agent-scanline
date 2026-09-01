@@ -28,6 +28,7 @@ use claude_scanline::widgets::git::{GitBranchWidget, GitChangesWidget, GitWidget
 use claude_scanline::widgets::messages::MessagesWidget;
 use claude_scanline::widgets::rate::{Rate5hWidget, Rate7dWidget, RateWidget};
 use claude_scanline::widgets::renderable::RenderableWidget;
+use claude_scanline::widgets::session_bar::SessionBarWidget;
 use claude_scanline::widgets::template::TemplateWidget;
 use claude_scanline::widgets::vim_mode::VimModeWidget;
 use claude_scanline::widgets::workspace::{ClaudeChangesWidget, CwdWidget, WorkspaceWidget};
@@ -1713,6 +1714,51 @@ fn api_status_row_widget_matches_aggregate_row1_degraded() {
     }
 }
 
+// ─── session_bar ────────────────────────────────────────────────────────────
+// Task 4: `scanline.session_bar` — a full-height accent bar in the session
+// colour, reproducing `paint::paint_border`'s left-border accent glyph
+// (`▐`, pinned by `accent_left_border_glyph` in tests/paint_test.rs) as a
+// standalone widget. Task 5 swaps the root's `border-left: accent` for this
+// widget, so these pins must match that glyph exactly.
+
+#[test]
+fn session_bar_measure_is_always_1x1() {
+    let widget = SessionBarWidget {
+        color: Rgb(0x12, 0x34, 0x56),
+    };
+    for avail in [
+        Avail {
+            width: None,
+            height: None,
+        },
+        Avail {
+            width: Some(40),
+            height: Some(5),
+        },
+    ] {
+        assert_eq!(widget.measure(avail), Size2 { w: 1, h: 1 });
+    }
+}
+
+#[test]
+fn session_bar_fills_every_row_in_session_color() {
+    let palette = ColorConfig::default();
+    let color = Rgb(0x12, 0x34, 0x56);
+    let widget = SessionBarWidget { color };
+    for height in [1usize, 2, 5] {
+        let grid = paint_into(&widget, 1, height, &palette);
+        for y in 0..height {
+            let cell = grid.get(0, y).unwrap();
+            assert_eq!(cell.ch, '▐', "row {y} glyph at height {height}");
+            assert_eq!(
+                cell.style.fg,
+                Some(color),
+                "row {y} color at height {height}"
+            );
+        }
+    }
+}
+
 // ─── native registry ────────────────────────────────────────────────────────
 
 #[test]
@@ -1736,6 +1782,7 @@ fn native_maps_known_sources() {
         "scanline.api_status_row",
         "scanline.vim_mode",
         "scanline.messages",
+        "scanline.session_bar",
     ] {
         assert!(
             native(src, &values).is_some(),
