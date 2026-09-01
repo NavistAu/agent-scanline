@@ -99,10 +99,7 @@ impl TemplateEngine {
         })
         .unwrap();
 
-        let ctx = EvalContext {
-            env_vars: &self.env_vars,
-            daemon_data: &daemon_data,
-        };
+        let ctx = EvalContext::new(&self.env_vars, &daemon_data);
         let value = eval::evaluate(template, &self.vf, &ctx)?;
 
         let mut text = match value {

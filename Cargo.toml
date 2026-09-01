@@ -36,3 +36,6 @@ path = "src/main.rs"
 opt-level = "z"
 lto = true
 strip = true
+
+[patch.crates-io]
+libbeachcomber = { path = "beachcomber/libbeachcomber" }
