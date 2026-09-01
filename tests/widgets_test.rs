@@ -634,16 +634,50 @@ fn git_measure_is_content_width() {
 /// primitives to the same width even though each row's own content differs
 /// (row 0 here is empty, row 1 carries the whole branch name). Without this
 /// agreement the git column would misalign between the two body rows.
+/// A fixture where diff stats (row 0 / `top_runs`) measure WIDER than the
+/// branch line (row 1 / `bottom_runs`) — the mirror image of
+/// `git_dirty_ahead_behind_worktree_fixture` (whose bottom row is wider).
+/// Without this, a `GitBranchWidget`-side revert to `runs_width(&bottom)`
+/// alone (dropping the `.max(top)` half of the cross-row-coupling fix)
+/// would still coincidentally agree with `GitChangesWidget` on the
+/// bottom-heavy fixture and go undetected.
+fn git_many_files_short_branch_fixture() -> GitValues {
+    GitValues {
+        branch: Some("main".to_string()),
+        dirty: true,
+        lines_added: 999,
+        lines_removed: 999,
+        files_changed: 99,
+        ..Default::default()
+    }
+}
+
+/// Pins the ABSOLUTE `top.max(bottom)` width for both widgets, at both a
+/// bottom-heavy and a top-heavy fixture — not just that the two widgets
+/// agree with each other (which a one-sided regression on either widget
+/// could still satisfy by coincidence on a single fixture).
 #[test]
 fn git_changes_and_branch_measure_agree() {
-    let git = git_dirty_ahead_behind_worktree_fixture();
-    let changes = GitChangesWidget { git: git.clone() };
-    let branch = GitBranchWidget { git };
     let avail = Avail {
         width: None,
         height: None,
     };
-    assert_eq!(changes.measure(avail).w, branch.measure(avail).w);
+
+    let bottom_heavy = git_dirty_ahead_behind_worktree_fixture();
+    let changes = GitChangesWidget {
+        git: bottom_heavy.clone(),
+    };
+    let branch = GitBranchWidget { git: bottom_heavy };
+    assert_eq!(changes.measure(avail).w, 23);
+    assert_eq!(branch.measure(avail).w, 23);
+
+    let top_heavy = git_many_files_short_branch_fixture();
+    let changes = GitChangesWidget {
+        git: top_heavy.clone(),
+    };
+    let branch = GitBranchWidget { git: top_heavy };
+    assert_eq!(changes.measure(avail).w, 17);
+    assert_eq!(branch.measure(avail).w, 17);
 }
 
 #[test]
@@ -1042,6 +1076,46 @@ fn rate_widget_overage_no_amount() {
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("OVER"));
     assert!(!row0.contains('$'));
+}
+
+/// `Rate7dWidget` in overage mode: row 0 (`Rate5hWidget`) becomes the
+/// overage countdown bar, but row 1 stays the ordinary 7D dual bar — with
+/// its `consistent_text_align` derived from the 7D window ALONE
+/// (`five_hour` is absent from that decision in overage mode; see
+/// `paint_rate_bottom_row`'s overage branch). Since the aggregate that used
+/// to pin this cross-row-coupling path is gone, this asserts the painted
+/// row absolutely (text + fill colors), derived from the current
+/// implementation, at two widths chosen so the alignment decision actually
+/// flips: width 40 -> right-aligned pct, width 20 -> left-aligned (the
+/// marker collides with a right-aligned "38%" once the bar narrows).
+#[test]
+fn rate_7d_widget_overage_mode_alignment_pinned() {
+    let palette = ColorConfig::default();
+    let rate = RateValues {
+        seven_day: Some(WindowValues {
+            used_pct: 38.0,
+            resets_at: 270_164,
+        }),
+        overage: true,
+        ..Default::default()
+    };
+
+    let grid40 = paint_into(
+        &Rate7dWidget {
+            rate: rate.clone(),
+            now: 0,
+        },
+        40,
+        1,
+        &palette,
+    );
+    assert_eq!(
+        row_text(&grid40, 0),
+        "        \u{258f}    38%   7D   3d3h            "
+    );
+
+    let grid20 = paint_into(&Rate7dWidget { rate, now: 0 }, 20, 1, &palette);
+    assert_eq!(row_text(&grid20, 0), " 38\u{258f}     7D   3d3h  ");
 }
 
 // ─── api_status ─────────────────────────────────────────────────────────────

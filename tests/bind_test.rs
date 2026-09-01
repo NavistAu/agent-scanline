@@ -411,8 +411,8 @@ fn collapsed_plugin_miss_carries_plugin_origin() {
 const SPEC_LAYOUT: &str = r#"
 <statusline>
   <row style="height: 2">
-    <widget id="context" src="scanline.context"/>
-    <widget id="rate-limits" src="scanline.rate"/>
+    <widget id="context" src="scanline.context_bar"/>
+    <widget id="rate-limits" src="scanline.rate_5h"/>
     <box id="workspace">
       <text>{{ scanline.workspace.path }}</text>
       <text class="branch">{{ scanline.git.branch }}</text>

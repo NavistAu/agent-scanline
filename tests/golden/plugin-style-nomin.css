@@ -1,7 +1,8 @@
 :root      { --session-color: #7aa2f7; --green: #9ece6a; }
-#workspace { flex-grow: 1; min-width: 20 }
+#context, #context-2, #rate-limits, #rate-limits-2 { flex-shrink: 0 }
+#workspace, #workspace-2 { flex-grow: 1; min-width: 20 }
 .branch    { color: cyan }
 .plugin    { flex-shrink: 1 }
 
-@container (max-width: 100) { #status { display: none } }
+@container (max-width: 100) { #status, #status-2 { display: none } }
 @container (max-width: 80)  { .plugin { display: none } }
