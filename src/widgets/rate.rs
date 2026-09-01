@@ -22,57 +22,151 @@ impl Widget for RateWidget {
 
     fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let width = canvas.width();
-        let (five_pct, five_remaining) = window_pct_and_remaining(&self.rate.five_hour, self.now);
-        let (seven_pct, seven_remaining) = window_pct_and_remaining(&self.rate.seven_day, self.now);
+        paint_rate_top_row(canvas, 0, &self.rate, self.now, width, ctx.palette);
+        paint_rate_bottom_row(canvas, 1, &self.rate, self.now, width, ctx.palette);
+    }
+}
 
-        if self.rate.overage {
-            let align = consistent_text_align(None, Some((seven_pct, seven_remaining)), width);
-            paint_overage_bar(
-                canvas,
-                0,
-                self.rate.overage_amount.as_ref(),
-                five_remaining,
-                width,
-                ctx.palette,
-            );
-            paint_dual_bar(
-                canvas,
-                1,
-                "7D",
-                seven_pct,
-                seven_remaining,
-                width,
-                ctx.palette,
-                align,
-            );
-        } else {
-            let align = consistent_text_align(
-                Some((five_pct, five_remaining)),
-                Some((seven_pct, seven_remaining)),
-                width,
-            );
-            paint_dual_bar(
-                canvas,
-                0,
-                "5H",
-                five_pct,
-                five_remaining,
-                width,
-                ctx.palette,
-                align,
-            );
-            paint_dual_bar(
-                canvas,
-                1,
-                "7D",
-                seven_pct,
-                seven_remaining,
-                width,
-                ctx.palette,
-                align,
-            );
+/// `scanline.rate_5h`: row 0 of [`RateWidget`] as a standalone 1-row widget
+/// — the 5H usage/pace bar in normal mode, or the overage countdown bar
+/// when `rate.overage` is set. Shares [`paint_rate_top_row`] with the
+/// aggregate — this is a thin wrapper, not a reimplementation.
+///
+/// **Cross-row coupling**: in normal mode, this row's text alignment is one
+/// `consistent_text_align` decision computed from BOTH windows' marker-
+/// collision state, shared with [`Rate7dWidget`]'s row so the pair reads
+/// consistently — not derived from the 5H window alone. In overage mode
+/// this row becomes the overage bar, which ignores alignment entirely. This
+/// primitive therefore carries the WHOLE `rate` value (not just
+/// `five_hour`) plus `now`, and re-derives alignment identically to the
+/// aggregate rather than receiving it as an input.
+pub struct Rate5hWidget {
+    pub rate: RateValues,
+    pub now: u64,
+}
+
+impl Widget for Rate5hWidget {
+    fn measure(&self, avail: Avail) -> Size2 {
+        Size2 {
+            w: avail.width.unwrap_or(28),
+            h: 1,
         }
     }
+
+    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        let width = canvas.width();
+        paint_rate_top_row(canvas, 0, &self.rate, self.now, width, ctx.palette);
+    }
+}
+
+/// `scanline.rate_7d`: row 1 of [`RateWidget`] as a standalone 1-row widget
+/// — always the 7D usage/pace bar, even in overage mode (row 0 becomes the
+/// overage bar; row 1 stays 7D). Shares [`paint_rate_bottom_row`] with the
+/// aggregate — this is a thin wrapper, not a reimplementation.
+///
+/// **Cross-row coupling**: in normal mode, this row's text alignment is the
+/// SAME `consistent_text_align` decision as [`Rate5hWidget`]'s row, computed
+/// from BOTH windows — not derived from the 7D window alone. In overage
+/// mode the derivation drops the (absent) 5H side and uses only the 7D
+/// window (`consistent_text_align(None, Some(seven_day), width)`). This
+/// primitive therefore also carries the WHOLE `rate` value (not just
+/// `seven_day`) plus `now`, and re-derives alignment identically to the
+/// aggregate rather than receiving it as an input.
+pub struct Rate7dWidget {
+    pub rate: RateValues,
+    pub now: u64,
+}
+
+impl Widget for Rate7dWidget {
+    fn measure(&self, avail: Avail) -> Size2 {
+        Size2 {
+            w: avail.width.unwrap_or(28),
+            h: 1,
+        }
+    }
+
+    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        let width = canvas.width();
+        paint_rate_bottom_row(canvas, 0, &self.rate, self.now, width, ctx.palette);
+    }
+}
+
+/// Row logic shared by [`RateWidget`]'s row 0 and the standalone
+/// [`Rate5hWidget`] primitive: the overage countdown bar when
+/// `rate.overage` is set, otherwise the 5H dual bar with alignment derived
+/// from both windows (see the cross-row coupling note on [`Rate5hWidget`]).
+fn paint_rate_top_row(
+    canvas: &mut Canvas,
+    y: usize,
+    rate: &RateValues,
+    now: u64,
+    width: usize,
+    palette: &ColorConfig,
+) {
+    let (five_pct, five_remaining) = window_pct_and_remaining(&rate.five_hour, now);
+
+    if rate.overage {
+        paint_overage_bar(
+            canvas,
+            y,
+            rate.overage_amount.as_ref(),
+            five_remaining,
+            width,
+            palette,
+        );
+    } else {
+        let (seven_pct, seven_remaining) = window_pct_and_remaining(&rate.seven_day, now);
+        let align = consistent_text_align(
+            Some((five_pct, five_remaining)),
+            Some((seven_pct, seven_remaining)),
+            width,
+        );
+        paint_dual_bar(
+            canvas,
+            y,
+            "5H",
+            five_pct,
+            five_remaining,
+            width,
+            palette,
+            align,
+        );
+    }
+}
+
+/// Row logic shared by [`RateWidget`]'s row 1 and the standalone
+/// [`Rate7dWidget`] primitive: always the 7D dual bar, with alignment
+/// derived from both windows in normal mode or from the 7D window alone in
+/// overage mode (see the cross-row coupling note on [`Rate7dWidget`]).
+fn paint_rate_bottom_row(
+    canvas: &mut Canvas,
+    y: usize,
+    rate: &RateValues,
+    now: u64,
+    width: usize,
+    palette: &ColorConfig,
+) {
+    let (seven_pct, seven_remaining) = window_pct_and_remaining(&rate.seven_day, now);
+    let align = if rate.overage {
+        consistent_text_align(None, Some((seven_pct, seven_remaining)), width)
+    } else {
+        let (five_pct, five_remaining) = window_pct_and_remaining(&rate.five_hour, now);
+        consistent_text_align(
+            Some((five_pct, five_remaining)),
+            Some((seven_pct, seven_remaining)),
+            width,
+        )
+    };
+    paint_dual_bar(
+        canvas,
+        y,
+        "7D",
+        seven_pct,
+        seven_remaining,
+        width,
+        palette,
+        align,
+    );
 }
 
 fn window_pct_and_remaining(w: &Option<WindowValues>, now: u64) -> (f64, u64) {

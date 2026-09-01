@@ -36,40 +36,114 @@ impl Widget for ContextWidget {
             width,
             ctx.palette,
         );
+        paint_model_row(
+            canvas,
+            1,
+            &self.model,
+            &self.session,
+            self.now,
+            width,
+            ctx.palette,
+        );
+    }
+}
 
-        // Name part is shared by both row-1 variants, so a quota meter never
-        // hides the fast/thinking state.
-        let mut name_part = self.model.short.clone();
-        if self.model.fast {
-            name_part.push('⚡');
-        }
-        if self.model.thinking {
-            name_part.push('💭');
-        }
+/// `scanline.context_bar`: row 0 of [`ContextWidget`] (the context-window
+/// usage bar) as a standalone 1-row widget. Shares [`paint_context_bar`]
+/// with the aggregate — this is a thin wrapper, not a reimplementation.
+pub struct ContextBarWidget {
+    pub context: ContextValues,
+}
 
-        if let Some(quota) = &self.model.quota {
-            let remaining = quota
-                .resets_at
-                .map(|r| (r.max(0) as u64).saturating_sub(self.now));
-            paint_model_quota_bar(
-                canvas,
-                1,
-                &name_part,
-                quota.pct,
-                remaining,
-                width,
-                ctx.palette,
-            );
-        } else {
-            paint_model_line(
-                canvas,
-                1,
-                &name_part,
-                self.session.agent.as_deref(),
-                self.session.name.as_deref(),
-                self.model.effort.as_deref(),
-            );
+impl Widget for ContextBarWidget {
+    fn measure(&self, avail: Avail) -> Size2 {
+        Size2 {
+            w: avail.width.unwrap_or(28),
+            h: 1,
         }
+    }
+
+    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        let width = canvas.width();
+        paint_context_bar(
+            canvas,
+            0,
+            self.context.used_pct,
+            self.context.exceeds_200k,
+            width,
+            ctx.palette,
+        );
+    }
+}
+
+/// `scanline.model`: row 1 of [`ContextWidget`] (the model name plus, when
+/// a quota is known, its usage bar) as a standalone 1-row widget. Shares
+/// [`paint_model_row`] with the aggregate — this is a thin wrapper, not a
+/// reimplementation.
+pub struct ModelWidget {
+    pub model: ModelValues,
+    pub session: SessionValues,
+    pub now: u64,
+}
+
+impl Widget for ModelWidget {
+    fn measure(&self, avail: Avail) -> Size2 {
+        Size2 {
+            w: avail.width.unwrap_or(28),
+            h: 1,
+        }
+    }
+
+    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        let width = canvas.width();
+        paint_model_row(
+            canvas,
+            0,
+            &self.model,
+            &self.session,
+            self.now,
+            width,
+            ctx.palette,
+        );
+    }
+}
+
+/// Row logic shared by [`ContextWidget`]'s row 1 and the standalone
+/// [`ModelWidget`] primitive: builds the name part (fast/thinking glyphs,
+/// shared by both row-1 variants so a quota meter never hides that state),
+/// then picks the quota bar or the plain model line depending on whether a
+/// quota is known.
+fn paint_model_row(
+    canvas: &mut Canvas,
+    y: usize,
+    model: &ModelValues,
+    session: &SessionValues,
+    now: u64,
+    width: usize,
+    palette: &ColorConfig,
+) {
+    let mut name_part = model.short.clone();
+    if model.fast {
+        name_part.push('⚡');
+    }
+    if model.thinking {
+        name_part.push('💭');
+    }
+
+    if let Some(quota) = &model.quota {
+        let remaining = quota
+            .resets_at
+            .map(|r| (r.max(0) as u64).saturating_sub(now));
+        paint_model_quota_bar(canvas, y, &name_part, quota.pct, remaining, width, palette);
+    } else {
+        paint_model_line(
+            canvas,
+            y,
+            &name_part,
+            session.agent.as_deref(),
+            session.name.as_deref(),
+            model.effort.as_deref(),
+        );
     }
 }
 

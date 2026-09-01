@@ -80,7 +80,23 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
             session: values.session.clone(),
             now: values.now,
         })),
+        "scanline.context_bar" => Some(Box::new(context::ContextBarWidget {
+            context: values.context.clone(),
+        })),
+        "scanline.model" => Some(Box::new(context::ModelWidget {
+            model: values.model.clone(),
+            session: values.session.clone(),
+            now: values.now,
+        })),
         "scanline.rate" => Some(Box::new(rate::RateWidget {
+            rate: values.rate.clone(),
+            now: values.now,
+        })),
+        "scanline.rate_5h" => Some(Box::new(rate::Rate5hWidget {
+            rate: values.rate.clone(),
+            now: values.now,
+        })),
+        "scanline.rate_7d" => Some(Box::new(rate::Rate7dWidget {
             rate: values.rate.clone(),
             now: values.now,
         })),

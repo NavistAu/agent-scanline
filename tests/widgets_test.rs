@@ -15,16 +15,16 @@ use std::collections::HashMap;
 use claude_scanline::ansi::parse_fragment;
 use claude_scanline::color::{Rgb, visible_width};
 use claude_scanline::config::ColorConfig;
-use claude_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
+use claude_scanline::grid::{Canvas, Cell, CellGrid, CellStyle, Rect};
 use claude_scanline::style::cascade::PaintProps;
 use claude_scanline::style::value::{BorderStyle, TextAlign};
 use claude_scanline::values::*;
 use claude_scanline::widgets::api_status::ApiStatusWidget;
 use claude_scanline::widgets::bar::{BarSpec, paint_bar};
-use claude_scanline::widgets::context::ContextWidget;
+use claude_scanline::widgets::context::{ContextBarWidget, ContextWidget, ModelWidget};
 use claude_scanline::widgets::git::GitWidget;
 use claude_scanline::widgets::messages::MessagesWidget;
-use claude_scanline::widgets::rate::RateWidget;
+use claude_scanline::widgets::rate::{Rate5hWidget, Rate7dWidget, RateWidget};
 use claude_scanline::widgets::renderable::RenderableWidget;
 use claude_scanline::widgets::template::TemplateWidget;
 use claude_scanline::widgets::vim_mode::VimModeWidget;
@@ -74,6 +74,20 @@ fn paint_into(widget: &dyn Widget, w: usize, h: usize, palette: &ColorConfig) ->
         widget.paint(&mut canvas, &ctx);
     }
     grid
+}
+
+/// Paints `widget` into a fresh `w`x`h` grid and returns row `y` as owned
+/// cells. The decomposition contract's shared helper (Task 2): a
+/// primitive's 1-row paint must equal the corresponding row of its
+/// aggregate's paint, cell for cell, at the same width.
+fn painted_row(
+    widget: &dyn Widget,
+    w: usize,
+    h: usize,
+    y: usize,
+    palette: &ColorConfig,
+) -> Vec<Cell> {
+    paint_into(widget, w, h, palette).row_cells(y).to_vec()
 }
 
 // ─── vim_mode ───────────────────────────────────────────────────────────────
@@ -526,6 +540,125 @@ fn context_widget_quota_bar_zero_width_no_panic() {
     let widget = quota_widget("Fable5-200K", 42.0, Some(1), 0);
     let grid = paint_into(&widget, 0, 2, &palette);
     assert_eq!(row_text(&grid, 1), "");
+}
+
+// ─── context_bar / model primitives ────────────────────────────────────────
+// Task 2: scanline.context_bar / scanline.model decompose the scanline.context
+// aggregate's row 0 / row 1 into standalone 1-row widgets. Both share the
+// aggregate's own row-paint helpers (paint_context_bar / paint_model_row in
+// context.rs) rather than reimplementing them — these tests assert the
+// decomposition contract directly: primitive's 1-row paint equals the
+// aggregate's corresponding row, cell for cell, at more than one width.
+
+#[test]
+fn context_bar_widget_matches_aggregate_row0() {
+    let palette = ColorConfig::default();
+    let context = ContextValues {
+        used_pct: 63.0,
+        exceeds_200k: false,
+        ..Default::default()
+    };
+    for width in [28, 14] {
+        let aggregate = ContextWidget {
+            context: context.clone(),
+            model: ModelValues::default(),
+            session: SessionValues::default(),
+            now: 0,
+        };
+        let primitive = ContextBarWidget {
+            context: context.clone(),
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
+#[test]
+fn context_bar_widget_matches_aggregate_row0_exceeds_200k() {
+    let palette = ColorConfig::default();
+    let context = ContextValues {
+        used_pct: 12.0,
+        exceeds_200k: true,
+        ..Default::default()
+    };
+    for width in [28, 14] {
+        let aggregate = ContextWidget {
+            context: context.clone(),
+            model: ModelValues::default(),
+            session: SessionValues::default(),
+            now: 0,
+        };
+        let primitive = ContextBarWidget {
+            context: context.clone(),
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
+#[test]
+fn model_widget_matches_aggregate_row1_quota_bar() {
+    let palette = ColorConfig::default();
+    let model = ModelValues {
+        short: "Fable5-200K".to_string(),
+        fast: true,
+        thinking: true,
+        quota: Some(QuotaValues {
+            pct: 42.0,
+            resets_at: Some(302_400),
+        }),
+        ..Default::default()
+    };
+    let session = SessionValues::default();
+    for width in [28, 14] {
+        let aggregate = ContextWidget {
+            context: ContextValues::default(),
+            model: model.clone(),
+            session: session.clone(),
+            now: 0,
+        };
+        let primitive = ModelWidget {
+            model: model.clone(),
+            session: session.clone(),
+            now: 0,
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
+#[test]
+fn model_widget_matches_aggregate_row1_plain_line() {
+    let palette = ColorConfig::default();
+    let model = ModelValues {
+        short: "Sonnet4.6-200K".to_string(),
+        effort: Some("high".to_string()),
+        ..Default::default()
+    };
+    let session = SessionValues {
+        agent: Some("general-purpose".to_string()),
+        name: Some("myrun".to_string()),
+        ..Default::default()
+    };
+    for width in [40, 20] {
+        let aggregate = ContextWidget {
+            context: ContextValues::default(),
+            model: model.clone(),
+            session: session.clone(),
+            now: 0,
+        };
+        let primitive = ModelWidget {
+            model: model.clone(),
+            session: session.clone(),
+            now: 0,
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
 }
 
 // ─── git ────────────────────────────────────────────────────────────────────
@@ -1026,6 +1159,135 @@ fn rate_widget_overage_no_amount() {
     assert!(!row0.contains('$'));
 }
 
+// ─── rate_5h / rate_7d primitives ───────────────────────────────────────────
+// Task 2: scanline.rate_5h / scanline.rate_7d decompose the scanline.rate
+// aggregate's row 0 / row 1 into standalone 1-row widgets, sharing the
+// aggregate's own row-paint helpers (paint_rate_top_row / paint_rate_bottom_row
+// in rate.rs). Cross-row coupling: in normal mode both rows share ONE
+// consistent_text_align decision computed from BOTH windows; in overage mode
+// row 0 becomes the overage bar (no alignment) and row 1's alignment drops
+// the five-hour side. Each fixture below is checked at two widths chosen so
+// the alignment decision actually flips between them (verified independently
+// against consistent_text_align's own math), proving each primitive
+// re-derives alignment rather than assuming a fixed direction.
+
+fn rate_normal_fixture() -> RateValues {
+    RateValues {
+        five_hour: Some(WindowValues {
+            used_pct: 38.0,
+            resets_at: 8040,
+        }),
+        seven_day: Some(WindowValues {
+            used_pct: 82.0,
+            resets_at: 3600,
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn rate_5h_widget_matches_aggregate_row0_normal() {
+    let palette = ColorConfig::default();
+    let rate = rate_normal_fixture();
+    // width 40 -> Right align, width 20 -> Left align (marker collides with
+    // the 5H pct text once the bar narrows).
+    for width in [40, 20] {
+        let aggregate = RateWidget {
+            rate: rate.clone(),
+            now: 0,
+        };
+        let primitive = Rate5hWidget {
+            rate: rate.clone(),
+            now: 0,
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
+#[test]
+fn rate_7d_widget_matches_aggregate_row1_normal() {
+    let palette = ColorConfig::default();
+    let rate = rate_normal_fixture();
+    for width in [40, 20] {
+        let aggregate = RateWidget {
+            rate: rate.clone(),
+            now: 0,
+        };
+        let primitive = Rate7dWidget {
+            rate: rate.clone(),
+            now: 0,
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
+fn rate_overage_fixture() -> RateValues {
+    RateValues {
+        five_hour: Some(WindowValues {
+            used_pct: 100.0,
+            resets_at: 8040,
+        }),
+        // resets_at chosen so ~55.33% of the 7-day window has elapsed,
+        // matching the 5H fixture's marker-collision geometry at width 20.
+        seven_day: Some(WindowValues {
+            used_pct: 38.0,
+            resets_at: 270_164,
+        }),
+        overage: true,
+        overage_amount: Some(OverageValues {
+            kind: "balance".to_string(),
+            value: 49.37,
+            currency: "AUD".to_string(),
+        }),
+    }
+}
+
+#[test]
+fn rate_5h_widget_matches_aggregate_row0_overage_bar() {
+    let palette = ColorConfig::default();
+    let rate = rate_overage_fixture();
+    for width in [40, 20] {
+        let aggregate = RateWidget {
+            rate: rate.clone(),
+            now: 0,
+        };
+        let primitive = Rate5hWidget {
+            rate: rate.clone(),
+            now: 0,
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
+#[test]
+fn rate_7d_widget_matches_aggregate_row1_overage_coupling() {
+    let palette = ColorConfig::default();
+    let rate = rate_overage_fixture();
+    // width 40 -> Right align, width 20 -> Left align, derived from the
+    // 7D window alone (five_hour is absent from this decision in overage
+    // mode) — must match the aggregate exactly, not just the 5H primitive's
+    // (differently-derived) alignment.
+    for width in [40, 20] {
+        let aggregate = RateWidget {
+            rate: rate.clone(),
+            now: 0,
+        };
+        let primitive = Rate7dWidget {
+            rate: rate.clone(),
+            now: 0,
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
 // ─── api_status ─────────────────────────────────────────────────────────────
 // Ported from status_test.rs: severity_to_block_mapping (folded into
 // sparkline_with_incidents below), sparkline_all_clear/with_incident/
@@ -1274,7 +1536,11 @@ fn native_maps_known_sources() {
     let values = ScanlineValues::default();
     for src in [
         "scanline.context",
+        "scanline.context_bar",
+        "scanline.model",
         "scanline.rate",
+        "scanline.rate_5h",
+        "scanline.rate_7d",
         "scanline.git",
         "scanline.workspace",
         "scanline.api_status",
