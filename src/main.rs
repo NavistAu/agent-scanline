@@ -19,11 +19,16 @@ const USAGE: &str = "\
 Usage: claude-scanline [--verbose]
        claude-scanline refresh <source>
        claude-scanline eject [--force]
+       claude-scanline render bar|spark|span [flags]
        claude-scanline --help
 
 With no arguments, reads a Claude Code statusline JSON blob from stdin and
 renders an ANSI statusline to stdout. --verbose enables debug logging to
 stderr for a one-off run, without touching config.toml's debug setting.
+
+`render bar`/`render spark`/`render span` are generic SGR fragment
+renderers with no scanline-specific inputs (no stdin/config/cache) — run
+`claude-scanline render <cmd> --help` for a command's flags.
 ";
 
 /// The four paths the plugin subsystem needs; `None` if any can't be
@@ -84,6 +89,13 @@ fn main() {
         Some("--help") | Some("-h") | Some("help") => {
             print!("{USAGE}");
             return;
+        }
+        // Generic SGR fragment renderers: pure argv → stdout, no
+        // stdin/config/cache — dispatched immediately, before config load,
+        // same as --help above.
+        Some("render") => {
+            let code = claude_scanline::render_cli::run(&args[2..]);
+            std::process::exit(code);
         }
         Some("refresh") | Some("eject") | Some("--verbose") | None => {}
         Some(_) => {

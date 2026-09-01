@@ -90,13 +90,27 @@ fn paint_status_row(
     }
 }
 
-fn severity_block(severity: &str) -> char {
-    match severity {
-        "minor" => '▃',
-        "major" => '▅',
-        "critical" => '█',
-        _ => '▁',
+/// The four-level sparkline glyph ramp (0 = quietest .. 3 = most severe).
+/// Shared between this module's severity mapping ([`severity_block`]) and
+/// the generic `render spark` CLI command (`render_cli.rs`) — one place
+/// the glyph set is defined, so the two stay identical by construction
+/// rather than by convention.
+pub(crate) fn spark_glyph(level: u8) -> char {
+    match level {
+        0 => '▁',
+        1 => '▃',
+        2 => '▅',
+        _ => '█',
     }
+}
+
+fn severity_block(severity: &str) -> char {
+    spark_glyph(match severity {
+        "minor" => 1,
+        "major" => 2,
+        "critical" => 3,
+        _ => 0,
+    })
 }
 
 fn severity_color(severity: &str, palette: &ColorConfig) -> Rgb {

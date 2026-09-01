@@ -16,6 +16,7 @@ pub mod materialise;
 pub mod paint;
 pub mod plugins;
 pub mod render;
+pub mod render_cli;
 pub mod sources;
 pub mod stdin;
 pub mod style;
