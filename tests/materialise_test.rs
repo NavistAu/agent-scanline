@@ -490,8 +490,14 @@ struct CountingSource<'a> {
 }
 
 impl Source for CountingSource<'_> {
-    fn put(&mut self, key: &str, data: serde_json::Value, ttl: Option<&str>) -> bool {
-        self.inner.put(key, data, ttl)
+    fn put(
+        &mut self,
+        key: &str,
+        data: serde_json::Value,
+        ttl: Option<&str>,
+        path: Option<&str>,
+    ) -> bool {
+        self.inner.put(key, data, ttl, path)
     }
 
     fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch) {

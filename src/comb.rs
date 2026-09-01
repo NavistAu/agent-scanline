@@ -43,10 +43,20 @@ pub enum Fetch {
 
 /// A source of widget data, keyed by dotted path (`"provider.field.sub"`).
 pub trait Source {
-    /// Store `data` under `key`. `data` must be a JSON object; its
-    /// top-level keys become the provider's fields. Returns whether the
-    /// write succeeded.
-    fn put(&mut self, key: &str, data: serde_json::Value, ttl: Option<&str>) -> bool;
+    /// Store `data` under `key`, at cache coordinate `path` (`None` for the
+    /// pathless global slot; `Some(coordinate)` for a path-scoped slot, such
+    /// as the session-keyed slot `collect::publish_scanline` writes — spec
+    /// §3.4: beachcomber treats `put --path` as a verbatim cache coordinate,
+    /// not a filesystem lookup). `data` must be a JSON object; its top-level
+    /// keys become the provider's fields. Returns whether the write
+    /// succeeded.
+    fn put(
+        &mut self,
+        key: &str,
+        data: serde_json::Value,
+        ttl: Option<&str>,
+        path: Option<&str>,
+    ) -> bool;
     /// Look up `key`, returning the value (if any) and how the lookup went.
     fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch);
     /// Whether this source can currently serve requests at all.
@@ -86,8 +96,11 @@ pub fn fetch_of_error(e: &CombError) -> Fetch {
 /// root (the same root `git.rs` resolves; `None` when there is none) and is
 /// passed as the `path` argument of every `get` — a path-scoped provider
 /// (`git.*`, a user provider with `scope = "path"`) resolves against
-/// scanline's workspace, not the daemon's cwd or the global slot. `put`
-/// stays pathless: `scanline.*` is global by design (spec §6).
+/// scanline's workspace, not the daemon's cwd or the global slot. `put`'s
+/// path is unrelated to `self.path`: it is supplied explicitly per call by
+/// the caller (`Source::put`'s `path` argument), so `collect::publish_scanline`
+/// can put the same payload once under a session-keyed coordinate and once
+/// pathless (spec §3.4).
 pub struct CombSource {
     session: Option<Session>,
     path: Option<String>,
@@ -125,11 +138,17 @@ impl CombSource {
 }
 
 impl Source for CombSource {
-    fn put(&mut self, key: &str, data: serde_json::Value, ttl: Option<&str>) -> bool {
+    fn put(
+        &mut self,
+        key: &str,
+        data: serde_json::Value,
+        ttl: Option<&str>,
+        path: Option<&str>,
+    ) -> bool {
         let Some(session) = self.session.as_mut() else {
             return false;
         };
-        match session.put(key, data, ttl, None) {
+        match session.put(key, data, ttl, path) {
             Ok(()) => true,
             Err(e) => {
                 debug_log!("comb: put {key}: {e}");
@@ -177,6 +196,11 @@ impl Source for CombSource {
 #[derive(Default)]
 pub struct MapSource {
     pub data: serde_json::Map<String, serde_json::Value>,
+    /// Every `put` this source has received, in call order, as
+    /// `(key, data, path)` — lets a test assert both of
+    /// `collect::publish_scanline`'s puts happened with the identical
+    /// payload and only the path differing (spec §3.4, plan Task 7).
+    pub puts: Vec<(String, serde_json::Value, Option<String>)>,
 }
 
 impl MapSource {
@@ -184,7 +208,10 @@ impl MapSource {
     pub fn with(provider: &str, value: serde_json::Value) -> Self {
         let mut data = serde_json::Map::new();
         data.insert(provider.to_string(), value);
-        Self { data }
+        Self {
+            data,
+            puts: Vec::new(),
+        }
     }
 
     /// Replaces `provider`'s stored object.
@@ -194,7 +221,15 @@ impl MapSource {
 }
 
 impl Source for MapSource {
-    fn put(&mut self, key: &str, data: serde_json::Value, _ttl: Option<&str>) -> bool {
+    fn put(
+        &mut self,
+        key: &str,
+        data: serde_json::Value,
+        _ttl: Option<&str>,
+        path: Option<&str>,
+    ) -> bool {
+        self.puts
+            .push((key.to_string(), data.clone(), path.map(str::to_string)));
         self.insert(key, data);
         true
     }
@@ -265,8 +300,14 @@ impl<'a> CachedSource<'a> {
 }
 
 impl Source for CachedSource<'_> {
-    fn put(&mut self, key: &str, data: serde_json::Value, ttl: Option<&str>) -> bool {
-        self.inner.put(key, data, ttl)
+    fn put(
+        &mut self,
+        key: &str,
+        data: serde_json::Value,
+        ttl: Option<&str>,
+        path: Option<&str>,
+    ) -> bool {
+        self.inner.put(key, data, ttl, path)
     }
 
     fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch) {

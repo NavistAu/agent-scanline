@@ -8,7 +8,8 @@ use std::path::Path;
 use crate::bridge;
 use crate::cache::{self, read_or_refresh};
 use crate::color::{Rgb, named_session_color, session_color};
-use crate::config::{AppConfig, SessionColorMode};
+use crate::comb::Source;
+use crate::config::{AppConfig, SessionColorMode, Theme};
 use crate::git;
 use crate::sources::cache_path;
 use crate::stdin::StdinData;
@@ -642,16 +643,52 @@ fn extract_components(data: &serde_json::Value) -> Vec<(String, String)> {
 /// Builds the `scanline.*` put payload: `values` flattened to a JSON object,
 /// plus the raw stdin text under `"stdin"` as a string (spec §6 "Stdin is
 /// republished as a string, not an object" — templates get `scanline.stdin`
-/// as text, not a nested object of Claude Code's own stdin shape).
-pub fn put_payload(values: &ScanlineValues, raw_stdin: &str) -> serde_json::Value {
+/// as text, not a nested object of Claude Code's own stdin shape), plus
+/// `"theme"` (spec §3.3, plan Task 7): `config`'s `[colors]` palette and the
+/// resolved session colour pair, as `#rrggbb` strings — see
+/// [`Theme`](crate::config::Theme).
+pub fn put_payload(
+    values: &ScanlineValues,
+    raw_stdin: &str,
+    config: &AppConfig,
+) -> serde_json::Value {
     let mut payload = serde_json::to_value(values).unwrap_or(serde_json::Value::Null);
     if let Some(obj) = payload.as_object_mut() {
         obj.insert(
             "stdin".to_string(),
             serde_json::Value::String(raw_stdin.to_string()),
         );
+        let theme = Theme::new(&config.colors, values.session.color);
+        obj.insert(
+            "theme".to_string(),
+            serde_json::to_value(theme).unwrap_or(serde_json::Value::Null),
+        );
     }
     payload
+}
+
+/// Publishes `payload` under two comb coordinates in one render (spec §3.4,
+/// plan Task 7): a session-keyed slot (`"<project_root>#<session_id>"`) that
+/// separates concurrent sessions sharing one cwd, and a pathless "latest"
+/// mirror of the identical payload. The mirror exists because a path-keyed
+/// put writes only its own slot — the generated plugin providers exec
+/// daemon-side with no session context and read comb's pathless global slot
+/// (`comb eval '{{ scanline.stdin }}'`); without this second put they would
+/// see a stale/empty global slot forever once puts become session-keyed
+/// (spec §3.4's stated "plugin providers see the global slot" limit).
+/// Returns `(session_put_ok, latest_put_ok)`; a failed put degrades
+/// silently here, same as the pre-Task-7 single put — the caller is
+/// expected to debug-log, not abort the render, on `false`.
+pub fn publish_scanline(
+    source: &mut dyn Source,
+    payload: &serde_json::Value,
+    project_root: &str,
+    session_id: &str,
+) -> (bool, bool) {
+    let session_path = format!("{project_root}#{session_id}");
+    let session_ok = source.put("scanline", payload.clone(), Some("5s"), Some(&session_path));
+    let latest_ok = source.put("scanline", payload.clone(), Some("5s"), None);
+    (session_ok, latest_ok)
 }
 
 /// Shorten a path for display.

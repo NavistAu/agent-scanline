@@ -335,6 +335,59 @@ pub fn session_color_defaults(color: Rgb) -> Vec<(String, String)> {
     ]
 }
 
+// ─── scanline.theme (put payload) ────────────────────────────────────────────
+
+/// The `scanline.theme` object `collect::put_payload` publishes (spec §3.3's
+/// `scanline.theme.<colour>` refs, plan Task 7): the eleven `[colors]`
+/// palette values plus the session colour pair, each as a `#rrggbb` string.
+/// Field names are the same snake_case names [`ColorConfig`] and
+/// [`PALETTE_VAR_NAMES`] use (minus the `--` prefix and its dashes), so a
+/// generated expression can address them by plain dotted attribute access
+/// (`scanline.theme.bar_empty`) with no bracket syntax. Config-default only
+/// by design (spec §3.3): this is `[colors]` as loaded, not the cascade's
+/// resolved custom properties — a per-node CSS palette override deliberately
+/// does not flow in.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Theme {
+    pub green: String,
+    pub yellow: String,
+    pub orange: String,
+    pub red: String,
+    pub blue: String,
+    pub purple: String,
+    pub cyan: String,
+    pub dir: String,
+    pub bar_empty: String,
+    pub bar_dark_fg: String,
+    pub bar_label_fg: String,
+    pub session_color: String,
+    pub session_color_dim: String,
+}
+
+impl Theme {
+    /// Builds the theme object from `colors` (`[colors]`, [`ColorConfig`])
+    /// and the render's resolved session colour — the same [`dim_rgb`](crate::color::dim_rgb)
+    /// halving [`session_color_defaults`] uses for `--session-color-dim`.
+    pub fn new(colors: &ColorConfig, session_color: Rgb) -> Self {
+        let dim = crate::color::dim_rgb(session_color);
+        Self {
+            green: colors.green.to_hex(),
+            yellow: colors.yellow.to_hex(),
+            orange: colors.orange.to_hex(),
+            red: colors.red.to_hex(),
+            blue: colors.blue.to_hex(),
+            purple: colors.purple.to_hex(),
+            cyan: colors.cyan.to_hex(),
+            dir: colors.dir.to_hex(),
+            bar_empty: colors.bar_empty.to_hex(),
+            bar_dark_fg: colors.bar_dark_fg.to_hex(),
+            bar_label_fg: colors.bar_label_fg.to_hex(),
+            session_color: session_color.to_hex(),
+            session_color_dim: dim.to_hex(),
+        }
+    }
+}
+
 // ─── Config loading ──────────────────────────────────────────────────────────
 
 pub fn load_config_from_str(s: &str) -> Result<AppConfig, toml::de::Error> {

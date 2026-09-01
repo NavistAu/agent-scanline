@@ -6,7 +6,7 @@ use std::time::Instant;
 use claude_scanline::{
     bind::CombBinder,
     collect,
-    comb::{CachedSource, CombSource, Source},
+    comb::{CachedSource, CombSource},
     comb_config, config, debug_log,
     layout::{statusline_width, terminal_width},
     materialise, plugins,
@@ -186,11 +186,20 @@ fn main() {
         None => debug_log!("comb: connect ok"),
         Some(e) => debug_log!("comb: connect unavailable ({e})"),
     }
-    let local = collect::put_payload(&values, &input);
+    let local = collect::put_payload(&values, &input, &config);
     let t_put = Instant::now();
-    let put_ok = comb_source.put("scanline", local.clone(), Some("5s"));
+    let (put_session_ok, put_latest_ok) = collect::publish_scanline(
+        &mut comb_source,
+        &local,
+        &values.workspace.project_root,
+        &values.session.id,
+    );
     let put_us = t_put.elapsed().as_micros();
-    debug_log!("comb: put {}", if put_ok { "ok" } else { "failed" });
+    debug_log!(
+        "comb: put session={} latest={}",
+        if put_session_ok { "ok" } else { "failed" },
+        if put_latest_ok { "ok" } else { "failed" }
+    );
 
     let mut source = CachedSource::new(&mut comb_source);
 

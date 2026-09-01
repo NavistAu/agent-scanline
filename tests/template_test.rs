@@ -125,8 +125,14 @@ struct SpySource {
 }
 
 impl Source for SpySource {
-    fn put(&mut self, key: &str, data: serde_json::Value, ttl: Option<&str>) -> bool {
-        self.inner.put(key, data, ttl)
+    fn put(
+        &mut self,
+        key: &str,
+        data: serde_json::Value,
+        ttl: Option<&str>,
+        path: Option<&str>,
+    ) -> bool {
+        self.inner.put(key, data, ttl, path)
     }
 
     fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch) {
@@ -376,7 +382,13 @@ fn bare_scanline_is_not_a_ref_and_renders_empty() {
 struct UnavailableSource;
 
 impl Source for UnavailableSource {
-    fn put(&mut self, _key: &str, _data: serde_json::Value, _ttl: Option<&str>) -> bool {
+    fn put(
+        &mut self,
+        _key: &str,
+        _data: serde_json::Value,
+        _ttl: Option<&str>,
+        _path: Option<&str>,
+    ) -> bool {
         false
     }
 

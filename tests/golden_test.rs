@@ -460,7 +460,10 @@ fn comb_fixture_source() -> MapSource {
         .as_object()
         .unwrap_or_else(|| panic!("{path:?} must be a JSON object"))
         .clone();
-    MapSource { data }
+    MapSource {
+        data,
+        puts: Vec::new(),
+    }
 }
 
 /// The `<widgets-auto/>` candidates a real plugin resync (Task 9) would have
@@ -506,7 +509,7 @@ fn render_comb_rows(
     width: usize,
 ) -> Vec<String> {
     let values = fixture_values();
-    let local = collect::put_payload(&values, "raw-stdin-placeholder");
+    let local = collect::put_payload(&values, "raw-stdin-placeholder", &AppConfig::default());
     let templates = empty_templates();
     let defaults = default_defaults(values.session.color);
     let mut binder = CombBinder {
@@ -589,7 +592,7 @@ fn run_comb_pipeline(
     root_width: usize,
 ) -> CombPipeline {
     let values = fixture_values();
-    let local = collect::put_payload(&values, "raw-stdin-placeholder");
+    let local = collect::put_payload(&values, "raw-stdin-placeholder", &AppConfig::default());
     let templates = empty_templates();
     let defaults = default_defaults(values.session.color);
     let mut binder = CombBinder {

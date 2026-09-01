@@ -1,5 +1,6 @@
-use claude_scanline::collect::put_payload;
+use claude_scanline::collect::{publish_scanline, put_payload};
 use claude_scanline::comb::{CombSource, Fetch, MapSource, Source, fetch_of_error};
+use claude_scanline::config::AppConfig;
 use claude_scanline::values::ScanlineValues;
 use libbeachcomber::CombError;
 use serde_json::json;
@@ -25,11 +26,35 @@ fn map_source_walks_nested_path() {
 fn map_source_put_replaces_provider() {
     let mut src = MapSource::default();
     src.insert("clockplug", json!({"a": 1}));
-    assert!(src.put("clockplug", json!({"a": 2, "b": 3}), None));
+    assert!(src.put("clockplug", json!({"a": 2, "b": 3}), None, None));
     let (value, _) = src.get("clockplug.a");
     assert_eq!(value, Some(json!(2)));
     let (value, _) = src.get("clockplug.b");
     assert_eq!(value, Some(json!(3)));
+}
+
+#[test]
+fn map_source_put_records_key_data_and_path() {
+    let mut src = MapSource::default();
+    assert!(src.put(
+        "scanline",
+        json!({"a": 1}),
+        Some("5s"),
+        Some("/repo#sess-1")
+    ));
+    assert!(src.put("scanline", json!({"a": 1}), Some("5s"), None));
+
+    assert_eq!(
+        src.puts,
+        vec![
+            (
+                "scanline".to_string(),
+                json!({"a": 1}),
+                Some("/repo#sess-1".to_string())
+            ),
+            ("scanline".to_string(), json!({"a": 1}), None),
+        ]
+    );
 }
 
 #[test]
@@ -86,12 +111,65 @@ fn put_payload_has_stdin_string_and_nested_values() {
     let mut values = ScanlineValues::default();
     values.context.used_pct = 42.5;
     let raw_stdin = r#"{"session_id": "abc"}"#;
+    let config = AppConfig::default();
 
-    let payload = put_payload(&values, raw_stdin);
+    let payload = put_payload(&values, raw_stdin, &config);
 
     assert_eq!(payload["stdin"], json!(raw_stdin));
     assert!(payload["stdin"].is_string());
     assert_eq!(payload["context"]["used_pct"], json!(42.5));
+}
+
+/// spec §3.3 / plan Task 7: `theme` carries the `[colors]` palette plus the
+/// session colour pair, each as a `#rrggbb` string — config-default only,
+/// independent of any per-node CSS palette override.
+#[test]
+fn put_payload_theme_has_expected_hex_values() {
+    let mut values = ScanlineValues::default();
+    values.session.color = claude_scanline::color::Rgb(0x10, 0x20, 0x30);
+    let mut config = AppConfig::default();
+    config.colors.green = claude_scanline::color::Rgb(0x11, 0x22, 0x33);
+    config.colors.bar_label_fg = claude_scanline::color::Rgb(0x44, 0x55, 0x66);
+
+    let payload = put_payload(&values, "{}", &config);
+
+    assert_eq!(payload["theme"]["green"], json!("#112233"));
+    assert_eq!(payload["theme"]["yellow"], json!("#e6db74"));
+    assert_eq!(payload["theme"]["bar_label_fg"], json!("#445566"));
+    assert_eq!(payload["theme"]["session_color"], json!("#102030"));
+    assert_eq!(payload["theme"]["session_color_dim"], json!("#081018"));
+}
+
+// ─── publish_scanline (dual put, session-keyed) ─────────────────────────────
+
+/// spec §3.4 / plan Task 7: one render publishes the identical payload
+/// twice — once under the session-keyed path, once pathless — so the
+/// session slot separates concurrent sessions while the pathless mirror
+/// keeps comb's global slot (what the generated plugin providers read)
+/// current.
+#[test]
+fn publish_scanline_puts_same_payload_session_keyed_and_pathless() {
+    let mut values = ScanlineValues::default();
+    values.context.used_pct = 42.5;
+    let config = AppConfig::default();
+    let payload = put_payload(&values, "{}", &config);
+
+    let mut src = MapSource::default();
+    let (session_ok, latest_ok) = publish_scanline(&mut src, &payload, "/repo/root", "sess-42");
+
+    assert!(session_ok);
+    assert!(latest_ok);
+    assert_eq!(
+        src.puts,
+        vec![
+            (
+                "scanline".to_string(),
+                payload.clone(),
+                Some("/repo/root#sess-42".to_string())
+            ),
+            ("scanline".to_string(), payload, None),
+        ]
+    );
 }
 
 // ─── CombSource ─────────────────────────────────────────────────────────────
