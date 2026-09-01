@@ -1,7 +1,7 @@
-//! The workspace widget: `+N -N`, spinner + tool, running-agent count (row
-//! 0) and the project path with the activity subdir (row 1) — ported
-//! cell-for-cell from the legacy `workspace` column. Content-sized like
-//! `git`.
+//! The workspace primitives: `scanline.claude_changes` (`+N -N`, spinner +
+//! tool, running-agent count) and `scanline.cwd` (the project path with the
+//! activity subdir) — ported cell-for-cell from the legacy `workspace`
+//! column's two rows.
 
 use crate::color::visible_width;
 use crate::config::ColorConfig;
@@ -9,41 +9,13 @@ use crate::grid::{Canvas, CellStyle};
 use crate::values::WorkspaceValues;
 use crate::widgets::{Avail, PaintCtx, Size2, Widget};
 
-pub struct WorkspaceWidget {
-    pub workspace: WorkspaceValues,
-    pub now: u64,
-}
-
 type Run = (String, CellStyle);
 
 const SPINNER_CHARS: [char; 4] = ['◐', '◓', '◑', '◒'];
 
-impl Widget for WorkspaceWidget {
-    fn measure(&self, _avail: Avail) -> Size2 {
-        // The palette only affects which Rgb each run is painted with, never
-        // its text or char count, so any palette gives the correct width —
-        // the real one (from PaintCtx) isn't available at measure time.
-        let palette = ColorConfig::default();
-        let top = top_runs(&self.workspace, self.now, &palette);
-        let bottom = bottom_runs(&self.workspace, &palette);
-        Size2 {
-            w: runs_width(&top).max(runs_width(&bottom)),
-            h: 2,
-        }
-    }
-
-    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
-        let top = top_runs(&self.workspace, self.now, ctx.palette);
-        let bottom = bottom_runs(&self.workspace, ctx.palette);
-        paint_runs(canvas, 0, &top);
-        paint_runs(canvas, 1, &bottom);
-    }
-}
-
-/// `scanline.claude_changes`: row 0 of [`WorkspaceWidget`] (`+N -N`,
-/// spinner + tool, running-agent count) as a standalone 1-row widget.
-/// Shares [`top_runs`] with the aggregate — this is a thin wrapper, not a
-/// reimplementation.
+/// `scanline.claude_changes`: `+N -N`, spinner + tool, running-agent count,
+/// as a standalone 1-row widget. Shares [`top_runs`] with [`CwdWidget`] —
+/// this is a thin wrapper, not a reimplementation.
 pub struct ClaudeChangesWidget {
     pub workspace: WorkspaceValues,
     pub now: u64,
@@ -65,9 +37,9 @@ impl Widget for ClaudeChangesWidget {
     }
 }
 
-/// `scanline.cwd`: row 1 of [`WorkspaceWidget`] (the project path with the
-/// activity subdir) as a standalone 1-row widget. Shares [`bottom_runs`]
-/// with the aggregate — this is a thin wrapper, not a reimplementation.
+/// `scanline.cwd`: the project path with the activity subdir, as a
+/// standalone 1-row widget. Shares [`bottom_runs`] with
+/// [`ClaudeChangesWidget`] — this is a thin wrapper, not a reimplementation.
 pub struct CwdWidget {
     pub workspace: WorkspaceValues,
 }

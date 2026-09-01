@@ -75,22 +75,12 @@ pub type WidgetMap = HashMap<usize, Box<dyn Widget>>;
 /// of `values` it needs.
 pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
     match src {
-        "scanline.context" => Some(Box::new(context::ContextWidget {
-            context: values.context.clone(),
-            model: values.model.clone(),
-            session: values.session.clone(),
-            now: values.now,
-        })),
         "scanline.context_bar" => Some(Box::new(context::ContextBarWidget {
             context: values.context.clone(),
         })),
         "scanline.model" => Some(Box::new(context::ModelWidget {
             model: values.model.clone(),
             session: values.session.clone(),
-            now: values.now,
-        })),
-        "scanline.rate" => Some(Box::new(rate::RateWidget {
-            rate: values.rate.clone(),
             now: values.now,
         })),
         "scanline.rate_5h" => Some(Box::new(rate::Rate5hWidget {
@@ -101,18 +91,11 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
             rate: values.rate.clone(),
             now: values.now,
         })),
-        "scanline.git" => Some(Box::new(git::GitWidget {
-            git: values.git.clone(),
-        })),
         "scanline.git_changes" => Some(Box::new(git::GitChangesWidget {
             git: values.git.clone(),
         })),
         "scanline.git_branch" => Some(Box::new(git::GitBranchWidget {
             git: values.git.clone(),
-        })),
-        "scanline.workspace" => Some(Box::new(workspace::WorkspaceWidget {
-            workspace: values.workspace.clone(),
-            now: values.now,
         })),
         "scanline.claude_changes" => Some(Box::new(workspace::ClaudeChangesWidget {
             workspace: values.workspace.clone(),
@@ -121,18 +104,11 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
         "scanline.cwd" => Some(Box::new(workspace::CwdWidget {
             workspace: values.workspace.clone(),
         })),
-        "scanline.api_status" => Some(Box::new(api_status::ApiStatusAggregateWidget {
-            components: values.api_status.components.clone(),
-            incidents: values.api_status.incidents.clone(),
-            now: values.now,
-        })),
         "scanline.api_sparkline" => Some(Box::new(api_status::ApiSparklineWidget {
             incidents: values.api_status.incidents.clone(),
             now: values.now,
         })),
-        // TODO(Task 5): rename this arm's src to "scanline.api_status" once
-        // `ApiStatusAggregateWidget` (and the arm above) is deleted.
-        "scanline.api_status_row" => Some(Box::new(api_status::ApiStatusWidget {
+        "scanline.api_status" => Some(Box::new(api_status::ApiStatusWidget {
             components: values.api_status.components.clone(),
         })),
         "scanline.vim_mode" => Some(Box::new(vim_mode::VimModeWidget {

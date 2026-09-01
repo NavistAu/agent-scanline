@@ -157,7 +157,7 @@ fn text_template_error_is_positioned() {
 
 #[test]
 fn native_src_resolves_without_source() {
-    let layout = r#"<statusline><widget src="scanline.context"/></statusline>"#;
+    let layout = r#"<statusline><widget src="scanline.context_bar"/></statusline>"#;
     let mut root = parse_layout(layout).unwrap();
     let values = ScanlineValues::default();
     let mut binder = NativeBinder { values: &values };

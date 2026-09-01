@@ -15,23 +15,21 @@ use std::collections::HashMap;
 use claude_scanline::ansi::parse_fragment;
 use claude_scanline::color::{Rgb, visible_width};
 use claude_scanline::config::ColorConfig;
-use claude_scanline::grid::{Canvas, Cell, CellGrid, CellStyle, Rect};
+use claude_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
 use claude_scanline::style::cascade::PaintProps;
 use claude_scanline::style::value::{BorderStyle, TextAlign};
 use claude_scanline::values::*;
-use claude_scanline::widgets::api_status::{
-    ApiSparklineWidget, ApiStatusAggregateWidget, ApiStatusWidget,
-};
+use claude_scanline::widgets::api_status::{ApiSparklineWidget, ApiStatusWidget};
 use claude_scanline::widgets::bar::{BarSpec, paint_bar};
-use claude_scanline::widgets::context::{ContextBarWidget, ContextWidget, ModelWidget};
-use claude_scanline::widgets::git::{GitBranchWidget, GitChangesWidget, GitWidget};
+use claude_scanline::widgets::context::{ContextBarWidget, ModelWidget};
+use claude_scanline::widgets::git::{GitBranchWidget, GitChangesWidget};
 use claude_scanline::widgets::messages::MessagesWidget;
-use claude_scanline::widgets::rate::{Rate5hWidget, Rate7dWidget, RateWidget};
+use claude_scanline::widgets::rate::{Rate5hWidget, Rate7dWidget};
 use claude_scanline::widgets::renderable::RenderableWidget;
 use claude_scanline::widgets::session_bar::SessionBarWidget;
 use claude_scanline::widgets::template::TemplateWidget;
 use claude_scanline::widgets::vim_mode::VimModeWidget;
-use claude_scanline::widgets::workspace::{ClaudeChangesWidget, CwdWidget, WorkspaceWidget};
+use claude_scanline::widgets::workspace::{ClaudeChangesWidget, CwdWidget};
 use claude_scanline::widgets::{Avail, PaintCtx, Size2, Widget, native};
 
 // ─── test helpers ───────────────────────────────────────────────────────────
@@ -77,20 +75,6 @@ fn paint_into(widget: &dyn Widget, w: usize, h: usize, palette: &ColorConfig) ->
         widget.paint(&mut canvas, &ctx);
     }
     grid
-}
-
-/// Paints `widget` into a fresh `w`x`h` grid and returns row `y` as owned
-/// cells. The decomposition contract's shared helper (Task 2): a
-/// primitive's 1-row paint must equal the corresponding row of its
-/// aggregate's paint, cell for cell, at the same width.
-fn painted_row(
-    widget: &dyn Widget,
-    w: usize,
-    h: usize,
-    y: usize,
-    palette: &ColorConfig,
-) -> Vec<Cell> {
-    paint_into(widget, w, h, palette).row_cells(y).to_vec()
 }
 
 // ─── vim_mode ───────────────────────────────────────────────────────────────
@@ -206,29 +190,26 @@ fn vim_mode_measure_widens_for_overage() {
 // Ported from columns_test.rs: context_bar_low_usage/high_usage/
 // narrow_width_100pct/narrow_width_75pct/wide_no_regression/zero_pct_no_panic.
 
-fn context_widget(used_pct: f64) -> ContextWidget {
-    ContextWidget {
+fn context_bar_widget(used_pct: f64) -> ContextBarWidget {
+    ContextBarWidget {
         context: ContextValues {
             used_pct,
             ..Default::default()
         },
-        model: ModelValues::default(),
-        session: SessionValues::default(),
-        now: 0,
     }
 }
 
 #[test]
 fn context_widget_low_usage_shows_pct() {
     let palette = ColorConfig::default();
-    let grid = paint_into(&context_widget(20.0), 10, 2, &palette);
+    let grid = paint_into(&context_bar_widget(20.0), 10, 1, &palette);
     assert!(row_text(&grid, 0).contains("20%"));
 }
 
 #[test]
 fn context_bar_high_usage_fills_red() {
     let palette = ColorConfig::default();
-    let grid = paint_into(&context_widget(85.0), 10, 2, &palette);
+    let grid = paint_into(&context_bar_widget(85.0), 10, 1, &palette);
     assert!(row_text(&grid, 0).contains("85%"));
     // The filled cells' bg must be palette.red (threshold(85) > 80).
     for x in 0..9 {
@@ -243,21 +224,21 @@ fn context_bar_high_usage_fills_red() {
 #[test]
 fn context_widget_narrow_width_100pct_exact_width() {
     let palette = ColorConfig::default();
-    let grid = paint_into(&context_widget(100.0), 3, 2, &palette);
+    let grid = paint_into(&context_bar_widget(100.0), 3, 1, &palette);
     assert_eq!(row_text(&grid, 0).chars().count(), 3);
 }
 
 #[test]
 fn context_widget_narrow_width_75pct_shows_percent() {
     let palette = ColorConfig::default();
-    let grid = paint_into(&context_widget(75.0), 5, 2, &palette);
+    let grid = paint_into(&context_bar_widget(75.0), 5, 1, &palette);
     assert!(row_text(&grid, 0).contains('%'));
 }
 
 #[test]
 fn context_widget_wide_no_regression() {
     let palette = ColorConfig::default();
-    let grid = paint_into(&context_widget(75.0), 20, 2, &palette);
+    let grid = paint_into(&context_bar_widget(75.0), 20, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("75%"));
     assert_eq!(row0.chars().count(), 20);
@@ -266,7 +247,7 @@ fn context_widget_wide_no_regression() {
 #[test]
 fn context_widget_zero_pct_no_panic() {
     let palette = ColorConfig::default();
-    let grid = paint_into(&context_widget(0.0), 10, 2, &palette);
+    let grid = paint_into(&context_bar_widget(0.0), 10, 1, &palette);
     assert_eq!(row_text(&grid, 0).chars().count(), 10);
 }
 
@@ -280,8 +261,7 @@ fn context_widget_zero_pct_no_panic() {
 #[test]
 fn context_widget_model_line_with_agent_and_session() {
     let palette = ColorConfig::default();
-    let widget = ContextWidget {
-        context: ContextValues::default(),
+    let widget = ModelWidget {
         model: ModelValues {
             short: "Sonnet4.6-200K".to_string(),
             ..Default::default()
@@ -293,8 +273,8 @@ fn context_widget_model_line_with_agent_and_session() {
         },
         now: 0,
     };
-    let grid = paint_into(&widget, 40, 2, &palette);
-    let row1 = row_text(&grid, 1);
+    let grid = paint_into(&widget, 40, 1, &palette);
+    let row1 = row_text(&grid, 0);
     assert!(row1.starts_with("Sonnet4.6-200K"));
     // agent name >8 bytes truncates to 7 chars + …
     assert!(
@@ -303,14 +283,13 @@ fn context_widget_model_line_with_agent_and_session() {
     );
     assert!(row1.contains("myrun"));
     let session_start = row1.find("myrun").unwrap();
-    assert!(grid.get(session_start, 1).unwrap().style.bold);
+    assert!(grid.get(session_start, 0).unwrap().style.bold);
 }
 
 #[test]
 fn model_line_shows_fast_and_thinking_glyphs() {
     let palette = ColorConfig::default();
-    let widget = ContextWidget {
-        context: ContextValues::default(),
+    let widget = ModelWidget {
         model: ModelValues {
             short: "Sonnet4.6-200K".to_string(),
             fast: true,
@@ -320,8 +299,8 @@ fn model_line_shows_fast_and_thinking_glyphs() {
         session: SessionValues::default(),
         now: 0,
     };
-    let grid = paint_into(&widget, 40, 2, &palette);
-    let row1 = row_text(&grid, 1);
+    let grid = paint_into(&widget, 40, 1, &palette);
+    let row1 = row_text(&grid, 0);
     assert!(
         row1.starts_with("Sonnet4.6-200K⚡💭"),
         "expected name+glyphs, got {row1:?}"
@@ -331,8 +310,7 @@ fn model_line_shows_fast_and_thinking_glyphs() {
 #[test]
 fn model_line_shows_effort_except_medium() {
     let palette = ColorConfig::default();
-    let make = |effort: Option<&str>| ContextWidget {
-        context: ContextValues::default(),
+    let make = |effort: Option<&str>| ModelWidget {
         model: ModelValues {
             short: "Sonnet4.6-200K".to_string(),
             effort: effort.map(str::to_string),
@@ -342,14 +320,14 @@ fn model_line_shows_effort_except_medium() {
         now: 0,
     };
 
-    let grid_high = paint_into(&make(Some("high")), 40, 2, &palette);
-    let row1_high = row_text(&grid_high, 1);
+    let grid_high = paint_into(&make(Some("high")), 40, 1, &palette);
+    let row1_high = row_text(&grid_high, 0);
     assert!(row1_high.contains("·high"), "got {row1_high:?}");
     let tag_start = row1_high.find("·high").unwrap();
-    assert!(grid_high.get(tag_start, 1).unwrap().style.dim);
+    assert!(grid_high.get(tag_start, 0).unwrap().style.dim);
 
-    let grid_medium = paint_into(&make(Some("medium")), 40, 2, &palette);
-    let row1_medium = row_text(&grid_medium, 1);
+    let grid_medium = paint_into(&make(Some("medium")), 40, 1, &palette);
+    let row1_medium = row_text(&grid_medium, 0);
     assert!(
         !row1_medium.contains('·'),
         "medium is the default level and should carry no tag: {row1_medium:?}"
@@ -359,8 +337,7 @@ fn model_line_shows_effort_except_medium() {
 #[test]
 fn quota_bar_keeps_fast_and_thinking_glyphs() {
     let palette = ColorConfig::default();
-    let widget = ContextWidget {
-        context: ContextValues::default(),
+    let widget = ModelWidget {
         model: ModelValues {
             short: "Fable5-200K".to_string(),
             fast: true,
@@ -375,8 +352,8 @@ fn quota_bar_keeps_fast_and_thinking_glyphs() {
         now: 0,
     };
     assert!(widget.model.quota.is_some());
-    let grid = paint_into(&widget, 28, 2, &palette);
-    let row1 = row_text(&grid, 1);
+    let grid = paint_into(&widget, 28, 1, &palette);
+    let row1 = row_text(&grid, 0);
     assert!(row1.contains('⚡'), "got {row1:?}");
     assert!(row1.contains('💭'), "got {row1:?}");
     // The full percentage text (including the trailing '%') must survive —
@@ -393,7 +370,7 @@ fn quota_bar_keeps_fast_and_thinking_glyphs() {
     // 12-13 — all still "filled" — and the boundary falls before 💭).
     let fill_color = palette.threshold(50.0);
     let filled_cols = (0..28)
-        .filter(|&x| grid.get(x, 1).unwrap().style.bg == Some(fill_color))
+        .filter(|&x| grid.get(x, 0).unwrap().style.bg == Some(fill_color))
         .count();
     assert_eq!(
         filled_cols, 14,
@@ -404,8 +381,7 @@ fn quota_bar_keeps_fast_and_thinking_glyphs() {
 #[test]
 fn quota_bar_marker_after_wide_glyph_lands_at_correct_column() {
     let palette = ColorConfig::default();
-    let widget = ContextWidget {
-        context: ContextValues::default(),
+    let widget = ModelWidget {
         model: ModelValues {
             short: "Fable5-200K".to_string(),
             fast: true,
@@ -420,14 +396,14 @@ fn quota_bar_marker_after_wide_glyph_lands_at_correct_column() {
         session: SessionValues::default(),
         now: 0,
     };
-    let grid = paint_into(&widget, 28, 2, &palette);
-    let row1 = row_text(&grid, 1);
+    let grid = paint_into(&widget, 28, 1, &palette);
+    let row1 = row_text(&grid, 0);
     assert!(row1.contains('⚡'), "got {row1:?}");
     // "Fable5-200K" (11 cols) + leading space (col 0) = cols 0-11; ⚡ spans
     // cols 12-13 (width-2) — the marker must land at column 14, not
     // wherever a char-index-based bug would misplace it.
     assert_eq!(
-        grid.get(14, 1).unwrap().ch,
+        grid.get(14, 0).unwrap().ch,
         '▏',
         "marker should land at column 14: {row1:?}"
     );
@@ -436,8 +412,7 @@ fn quota_bar_marker_after_wide_glyph_lands_at_correct_column() {
 #[test]
 fn quota_bar_omits_effort() {
     let palette = ColorConfig::default();
-    let widget = ContextWidget {
-        context: ContextValues::default(),
+    let widget = ModelWidget {
         model: ModelValues {
             short: "Fable5-200K".to_string(),
             effort: Some("high".to_string()),
@@ -450,8 +425,8 @@ fn quota_bar_omits_effort() {
         session: SessionValues::default(),
         now: 0,
     };
-    let grid = paint_into(&widget, 28, 2, &palette);
-    let row1 = row_text(&grid, 1);
+    let grid = paint_into(&widget, 28, 1, &palette);
+    let row1 = row_text(&grid, 0);
     assert!(
         !row1.contains('·'),
         "quota bar should omit the effort tag: {row1:?}"
@@ -461,17 +436,14 @@ fn quota_bar_omits_effort() {
 #[test]
 fn context_bar_marks_exceeds_200k_red() {
     let palette = ColorConfig::default();
-    let widget = ContextWidget {
+    let widget = ContextBarWidget {
         context: ContextValues {
             used_pct: 10.0,
             exceeds_200k: true,
             ..Default::default()
         },
-        model: ModelValues::default(),
-        session: SessionValues::default(),
-        now: 0,
     };
-    let grid = paint_into(&widget, 20, 2, &palette);
+    let grid = paint_into(&widget, 20, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(row0.contains('⚠'), "got {row0:?}");
     // used_pct=10% of width 20 -> filled = round(0.10*20) = 2 cells.
@@ -479,14 +451,8 @@ fn context_bar_marks_exceeds_200k_red() {
     assert_eq!(grid.get(1, 0).unwrap().style.bg, Some(palette.red));
 }
 
-fn quota_widget(
-    model_name: &str,
-    usage_pct: f64,
-    resets_at: Option<i64>,
-    now: u64,
-) -> ContextWidget {
-    ContextWidget {
-        context: ContextValues::default(),
+fn quota_widget(model_name: &str, usage_pct: f64, resets_at: Option<i64>, now: u64) -> ModelWidget {
+    ModelWidget {
         model: ModelValues {
             short: model_name.to_string(),
             quota: Some(QuotaValues {
@@ -504,8 +470,8 @@ fn quota_widget(
 fn context_widget_quota_bar_shows_name_pct_and_marker() {
     let palette = ColorConfig::default();
     let widget = quota_widget("Fable5-200K", 42.0, Some(302_400), 0);
-    let grid = paint_into(&widget, 28, 2, &palette);
-    let row1 = row_text(&grid, 1);
+    let grid = paint_into(&widget, 28, 1, &palette);
+    let row1 = row_text(&grid, 0);
     assert!(row1.contains("Fable5-200K"));
     assert!(row1.contains("42%"));
     assert!(row1.contains('▏'));
@@ -515,8 +481,8 @@ fn context_widget_quota_bar_shows_name_pct_and_marker() {
 fn context_widget_quota_bar_no_marker_without_reset() {
     let palette = ColorConfig::default();
     let widget = quota_widget("Fable5-200K", 42.0, None, 0);
-    let grid = paint_into(&widget, 28, 2, &palette);
-    let row1 = row_text(&grid, 1);
+    let grid = paint_into(&widget, 28, 1, &palette);
+    let row1 = row_text(&grid, 0);
     assert!(!row1.contains('▏'));
     assert!(row1.contains("42%"));
 }
@@ -527,8 +493,8 @@ fn context_widget_quota_bar_marker_collision_moves_pct() {
     // ~89% of the window elapsed: marker lands inside the right-aligned pct
     // region, so the pct must move next to the name.
     let widget = quota_widget("Fable5-200K", 42.0, Some(64_700), 0);
-    let grid = paint_into(&widget, 28, 2, &palette);
-    let row1 = row_text(&grid, 1);
+    let grid = paint_into(&widget, 28, 1, &palette);
+    let row1 = row_text(&grid, 0);
     let name_end = row1.find("Fable5-200K").unwrap() + "Fable5-200K".len();
     let pct_pos = row1.find("42%").unwrap();
     assert!(
@@ -541,127 +507,8 @@ fn context_widget_quota_bar_marker_collision_moves_pct() {
 fn context_widget_quota_bar_zero_width_no_panic() {
     let palette = ColorConfig::default();
     let widget = quota_widget("Fable5-200K", 42.0, Some(1), 0);
-    let grid = paint_into(&widget, 0, 2, &palette);
-    assert_eq!(row_text(&grid, 1), "");
-}
-
-// ─── context_bar / model primitives ────────────────────────────────────────
-// Task 2: scanline.context_bar / scanline.model decompose the scanline.context
-// aggregate's row 0 / row 1 into standalone 1-row widgets. Both share the
-// aggregate's own row-paint helpers (paint_context_bar / paint_model_row in
-// context.rs) rather than reimplementing them — these tests assert the
-// decomposition contract directly: primitive's 1-row paint equals the
-// aggregate's corresponding row, cell for cell, at more than one width.
-
-#[test]
-fn context_bar_widget_matches_aggregate_row0() {
-    let palette = ColorConfig::default();
-    let context = ContextValues {
-        used_pct: 63.0,
-        exceeds_200k: false,
-        ..Default::default()
-    };
-    for width in [28, 14] {
-        let aggregate = ContextWidget {
-            context: context.clone(),
-            model: ModelValues::default(),
-            session: SessionValues::default(),
-            now: 0,
-        };
-        let primitive = ContextBarWidget {
-            context: context.clone(),
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
-}
-
-#[test]
-fn context_bar_widget_matches_aggregate_row0_exceeds_200k() {
-    let palette = ColorConfig::default();
-    let context = ContextValues {
-        used_pct: 12.0,
-        exceeds_200k: true,
-        ..Default::default()
-    };
-    for width in [28, 14] {
-        let aggregate = ContextWidget {
-            context: context.clone(),
-            model: ModelValues::default(),
-            session: SessionValues::default(),
-            now: 0,
-        };
-        let primitive = ContextBarWidget {
-            context: context.clone(),
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
-}
-
-#[test]
-fn model_widget_matches_aggregate_row1_quota_bar() {
-    let palette = ColorConfig::default();
-    let model = ModelValues {
-        short: "Fable5-200K".to_string(),
-        fast: true,
-        thinking: true,
-        quota: Some(QuotaValues {
-            pct: 42.0,
-            resets_at: Some(302_400),
-        }),
-        ..Default::default()
-    };
-    let session = SessionValues::default();
-    for width in [28, 14] {
-        let aggregate = ContextWidget {
-            context: ContextValues::default(),
-            model: model.clone(),
-            session: session.clone(),
-            now: 0,
-        };
-        let primitive = ModelWidget {
-            model: model.clone(),
-            session: session.clone(),
-            now: 0,
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
-}
-
-#[test]
-fn model_widget_matches_aggregate_row1_plain_line() {
-    let palette = ColorConfig::default();
-    let model = ModelValues {
-        short: "Sonnet4.6-200K".to_string(),
-        effort: Some("high".to_string()),
-        ..Default::default()
-    };
-    let session = SessionValues {
-        agent: Some("general-purpose".to_string()),
-        name: Some("myrun".to_string()),
-        ..Default::default()
-    };
-    for width in [40, 20] {
-        let aggregate = ContextWidget {
-            context: ContextValues::default(),
-            model: model.clone(),
-            session: session.clone(),
-            now: 0,
-        };
-        let primitive = ModelWidget {
-            model: model.clone(),
-            session: session.clone(),
-            now: 0,
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
+    let grid = paint_into(&widget, 0, 1, &palette);
+    assert_eq!(row_text(&grid, 0), "");
 }
 
 // ─── git ────────────────────────────────────────────────────────────────────
@@ -680,9 +527,9 @@ fn git_widget_bottom_shows_worktree_name() {
         worktree: Some("feat-x".to_string()),
         ..Default::default()
     };
-    let grid = paint_into(&GitWidget { git }, 20, 2, &palette);
+    let grid = paint_into(&GitBranchWidget { git }, 20, 1, &palette);
     assert_eq!(
-        row_text(&grid, 1).trim_end(),
+        row_text(&grid, 0).trim_end(),
         "\u{e0a0}\u{2325}feat/x feat-x"
     );
 }
@@ -695,8 +542,8 @@ fn git_widget_bottom_no_worktree_reserves_icon_slot() {
         worktree: None,
         ..Default::default()
     };
-    let grid = paint_into(&GitWidget { git }, 20, 2, &palette);
-    assert_eq!(row_text(&grid, 1).trim_end(), "\u{e0a0} feat/x");
+    let grid = paint_into(&GitBranchWidget { git }, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "\u{e0a0} feat/x");
 }
 
 #[test]
@@ -707,14 +554,14 @@ fn git_widget_bottom_recolors_worktree_substring() {
         worktree: Some("worktree-display".to_string()),
         ..Default::default()
     };
-    let grid = paint_into(&GitWidget { git }, 30, 2, &palette);
+    let grid = paint_into(&GitBranchWidget { git }, 30, 1, &palette);
     assert_eq!(
-        row_text(&grid, 1).trim_end(),
+        row_text(&grid, 0).trim_end(),
         "\u{e0a0}\u{2325}feat/worktree-display"
     );
     let name_start = 2 + "feat/".chars().count();
     assert_eq!(
-        grid.get(name_start, 1).unwrap().style.fg,
+        grid.get(name_start, 0).unwrap().style.fg,
         Some(palette.cyan)
     );
 }
@@ -727,8 +574,8 @@ fn git_widget_bottom_worktree_without_branch() {
         worktree: Some("demo".to_string()),
         ..Default::default()
     };
-    let grid = paint_into(&GitWidget { git }, 20, 2, &palette);
-    assert_eq!(row_text(&grid, 1).trim_end(), "\u{2325}demo");
+    let grid = paint_into(&GitBranchWidget { git }, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "\u{2325}demo");
 }
 
 #[test]
@@ -741,7 +588,7 @@ fn git_widget_top_shows_diff_stats_and_dirty_dot() {
         dirty: true,
         ..Default::default()
     };
-    let grid = paint_into(&GitWidget { git }, 20, 2, &palette);
+    let grid = paint_into(&GitChangesWidget { git }, 20, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("+5/1"));
     assert!(row0.contains("-2/1"));
@@ -752,11 +599,11 @@ fn git_widget_top_shows_diff_stats_and_dirty_dot() {
 fn git_widget_top_clean_no_diff_is_blank() {
     let palette = ColorConfig::default();
     let grid = paint_into(
-        &GitWidget {
+        &GitChangesWidget {
             git: GitValues::default(),
         },
         20,
-        2,
+        1,
         &palette,
     );
     assert_eq!(row_text(&grid, 0).trim_end(), "");
@@ -770,7 +617,7 @@ fn git_measure_is_content_width() {
         worktree: None,
         ..Default::default()
     };
-    let widget = GitWidget { git };
+    let widget = GitBranchWidget { git };
     // avail is ignored — measure is content-sized.
     let size = widget.measure(Avail {
         width: Some(5),
@@ -778,7 +625,25 @@ fn git_measure_is_content_width() {
     });
     let expected_bottom = "\u{e0a0} feat/some-long-worktree-branch +2\u{2191}";
     assert_eq!(size.w, visible_width(expected_bottom));
-    assert_eq!(size.h, 2);
+    assert_eq!(size.h, 1);
+}
+
+/// Task 5: `GitChangesWidget`/`GitBranchWidget` both measure
+/// `top.max(bottom)`, not just their own row's content — this is what lets
+/// the default layout's `#git_changes, #git_branch` CSS rule clamp both
+/// primitives to the same width even though each row's own content differs
+/// (row 0 here is empty, row 1 carries the whole branch name). Without this
+/// agreement the git column would misalign between the two body rows.
+#[test]
+fn git_changes_and_branch_measure_agree() {
+    let git = git_dirty_ahead_behind_worktree_fixture();
+    let changes = GitChangesWidget { git: git.clone() };
+    let branch = GitBranchWidget { git };
+    let avail = Avail {
+        width: None,
+        height: None,
+    };
+    assert_eq!(changes.measure(avail).w, branch.measure(avail).w);
 }
 
 #[test]
@@ -789,31 +654,26 @@ fn git_widget_bottom_survives_narrow_clip() {
         worktree: Some("some-long-worktree-branch".to_string()),
         ..Default::default()
     };
-    let widget = GitWidget { git };
+    let widget = GitBranchWidget { git };
     let full = widget.measure(Avail {
         width: None,
         height: None,
     });
     assert!(full.w > 18, "fixture must actually overflow 18 cells");
-    let grid = paint_into(&widget, 18, 2, &palette);
-    assert_eq!(grid.get(0, 1).unwrap().style.fg, Some(palette.purple));
-    assert_eq!(grid.get(1, 1).unwrap().style.fg, Some(palette.cyan));
+    let grid = paint_into(&widget, 18, 1, &palette);
+    assert_eq!(grid.get(0, 0).unwrap().style.fg, Some(palette.purple));
+    assert_eq!(grid.get(1, 0).unwrap().style.fg, Some(palette.cyan));
     let name_start = 2 + "feat/".chars().count();
     assert_eq!(
-        grid.get(name_start, 1).unwrap().style.fg,
+        grid.get(name_start, 0).unwrap().style.fg,
         Some(palette.cyan),
         "worktree cyan must survive the clip"
     );
 }
 
-// ─── git_changes / git_branch primitives ───────────────────────────────────
-// Task 3: scanline.git_changes / scanline.git_branch decompose the
-// scanline.git aggregate's row 0 / row 1 into standalone 1-row widgets.
-// Both share the aggregate's own row-run helpers (top_runs / bottom_runs in
-// git.rs) rather than reimplementing them — these tests assert the
-// decomposition contract directly: primitive's 1-row paint equals the
-// aggregate's corresponding row, cell for cell, at more than one width.
-
+/// Used by `git_changes_and_branch_measure_agree` above: dirty, ahead/
+/// behind, in a worktree — so both `top_runs` and `bottom_runs` produce
+/// non-trivial, differently-sized content.
 fn git_dirty_ahead_behind_worktree_fixture() -> GitValues {
     GitValues {
         branch: Some("feat/x".to_string()),
@@ -825,32 +685,6 @@ fn git_dirty_ahead_behind_worktree_fixture() -> GitValues {
         lines_removed: 4,
         files_changed: 2,
         ..Default::default()
-    }
-}
-
-#[test]
-fn git_changes_widget_matches_aggregate_row0() {
-    let palette = ColorConfig::default();
-    let git = git_dirty_ahead_behind_worktree_fixture();
-    for width in [24, 10] {
-        let aggregate = GitWidget { git: git.clone() };
-        let primitive = GitChangesWidget { git: git.clone() };
-        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
-}
-
-#[test]
-fn git_branch_widget_matches_aggregate_row1_ahead_behind_worktree() {
-    let palette = ColorConfig::default();
-    let git = git_dirty_ahead_behind_worktree_fixture();
-    for width in [24, 10] {
-        let aggregate = GitWidget { git: git.clone() };
-        let primitive = GitBranchWidget { git: git.clone() };
-        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
     }
 }
 
@@ -870,7 +704,7 @@ fn workspace_widget_top_lines_and_tool() {
         running_agents: 3,
         ..Default::default()
     };
-    let grid = paint_into(&WorkspaceWidget { workspace, now: 0 }, 40, 2, &palette);
+    let grid = paint_into(&ClaudeChangesWidget { workspace, now: 0 }, 40, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("+42"));
     assert!(row0.contains("-7"));
@@ -887,7 +721,7 @@ fn workspace_widget_top_no_agents_no_hourglass() {
         lines_removed: 5,
         ..Default::default()
     };
-    let grid = paint_into(&WorkspaceWidget { workspace, now: 0 }, 40, 2, &palette);
+    let grid = paint_into(&ClaudeChangesWidget { workspace, now: 0 }, 40, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(!row0.contains('\u{23f3}'));
     assert!(row0.contains("+10"));
@@ -904,17 +738,17 @@ fn workspace_widget_top_spinner_cycles_with_now_mod_4() {
         ..Default::default()
     };
     let grid0 = paint_into(
-        &WorkspaceWidget {
+        &ClaudeChangesWidget {
             workspace: workspace.clone(),
             now: 0,
         },
         40,
-        2,
+        1,
         &palette,
     );
     assert!(row_text(&grid0, 0).starts_with('◐'));
 
-    let grid3 = paint_into(&WorkspaceWidget { workspace, now: 3 }, 40, 2, &palette);
+    let grid3 = paint_into(&ClaudeChangesWidget { workspace, now: 3 }, 40, 1, &palette);
     assert!(row_text(&grid3, 0).starts_with('◒'));
 }
 
@@ -925,8 +759,8 @@ fn workspace_widget_bottom_shows_dir() {
         path: "~/ws/myproject".to_string(),
         ..Default::default()
     };
-    let grid = paint_into(&WorkspaceWidget { workspace, now: 0 }, 30, 2, &palette);
-    assert!(row_text(&grid, 1).contains("~/ws/myproject"));
+    let grid = paint_into(&CwdWidget { workspace }, 30, 1, &palette);
+    assert!(row_text(&grid, 0).contains("~/ws/myproject"));
 }
 
 #[test]
@@ -937,8 +771,8 @@ fn workspace_widget_bottom_appends_subdir() {
         subdir: "src/columns".to_string(),
         ..Default::default()
     };
-    let grid = paint_into(&WorkspaceWidget { workspace, now: 0 }, 30, 2, &palette);
-    assert_eq!(row_text(&grid, 1).trim_end(), "~/ws/myproject/src/columns");
+    let grid = paint_into(&CwdWidget { workspace }, 30, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "~/ws/myproject/src/columns");
 }
 
 #[test]
@@ -950,8 +784,8 @@ fn workspace_widget_bottom_empty_subdir_is_plain() {
         in_worktree: true,
         ..Default::default()
     };
-    let grid = paint_into(&WorkspaceWidget { workspace, now: 0 }, 30, 2, &palette);
-    assert_eq!(row_text(&grid, 1).trim_end(), "~/ws/myproject");
+    let grid = paint_into(&CwdWidget { workspace }, 30, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "~/ws/myproject");
 }
 
 #[test]
@@ -963,10 +797,10 @@ fn workspace_widget_bottom_worktree_subdir_is_cyan() {
         in_worktree: true,
         ..Default::default()
     };
-    let grid = paint_into(&WorkspaceWidget { workspace, now: 0 }, 30, 2, &palette);
-    assert_eq!(row_text(&grid, 1).trim_end(), "~/ws/myproject/src");
+    let grid = paint_into(&CwdWidget { workspace }, 30, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "~/ws/myproject/src");
     let slash_pos = "~/ws/myproject".chars().count();
-    assert_eq!(grid.get(slash_pos, 1).unwrap().style.fg, Some(palette.cyan));
+    assert_eq!(grid.get(slash_pos, 0).unwrap().style.fg, Some(palette.cyan));
 }
 
 #[test]
@@ -977,8 +811,8 @@ fn workspace_widget_bottom_long_subdir_shortened() {
         subdir: "a/b/c/d".to_string(),
         ..Default::default()
     };
-    let grid = paint_into(&WorkspaceWidget { workspace, now: 0 }, 30, 2, &palette);
-    assert_eq!(row_text(&grid, 1).trim_end(), "~/p/\u{2026}/c/d");
+    let grid = paint_into(&CwdWidget { workspace }, 30, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "~/p/\u{2026}/c/d");
 }
 
 #[test]
@@ -990,76 +824,9 @@ fn workspace_widget_bottom_survives_narrow_clip() {
         in_worktree: true,
         ..Default::default()
     };
-    let grid = paint_into(&WorkspaceWidget { workspace, now: 0 }, 20, 2, &palette);
-    assert_eq!(grid.get(0, 1).unwrap().style.fg, Some(palette.dir));
-    assert_eq!(row_text(&grid, 1).trim_end(), "~/ws/some/longish/pr");
-}
-
-// ─── claude_changes / cwd primitives ───────────────────────────────────────
-// Task 3: scanline.claude_changes / scanline.cwd decompose the
-// scanline.workspace aggregate's row 0 / row 1 into standalone 1-row
-// widgets. Both share the aggregate's own row-run helpers (top_runs /
-// bottom_runs in workspace.rs) rather than reimplementing them — these
-// tests assert the decomposition contract directly: primitive's 1-row
-// paint equals the aggregate's corresponding row, cell for cell, at more
-// than one width.
-
-fn workspace_spinner_active_fixture() -> WorkspaceValues {
-    WorkspaceValues {
-        lines_added: 42,
-        lines_removed: 7,
-        active_tool: Some("bash".to_string()),
-        running_agents: 3,
-        ..Default::default()
-    }
-}
-
-#[test]
-fn claude_changes_widget_matches_aggregate_row0_spinner_active() {
-    let palette = ColorConfig::default();
-    let workspace = workspace_spinner_active_fixture();
-    // now=3 (nonzero) exercises the spinner frame (`now % 4`), not just the
-    // now=0 default.
-    for width in [40, 20] {
-        let aggregate = WorkspaceWidget {
-            workspace: workspace.clone(),
-            now: 3,
-        };
-        let primitive = ClaudeChangesWidget {
-            workspace: workspace.clone(),
-            now: 3,
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
-}
-
-fn workspace_worktree_subdir_fixture() -> WorkspaceValues {
-    WorkspaceValues {
-        path: "~/ws/myproject".to_string(),
-        subdir: "src/columns".to_string(),
-        in_worktree: true,
-        ..Default::default()
-    }
-}
-
-#[test]
-fn cwd_widget_matches_aggregate_row1_worktree_subdir() {
-    let palette = ColorConfig::default();
-    let workspace = workspace_worktree_subdir_fixture();
-    for width in [40, 20] {
-        let aggregate = WorkspaceWidget {
-            workspace: workspace.clone(),
-            now: 0,
-        };
-        let primitive = CwdWidget {
-            workspace: workspace.clone(),
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
+    let grid = paint_into(&CwdWidget { workspace }, 20, 1, &palette);
+    assert_eq!(grid.get(0, 0).unwrap().style.fg, Some(palette.dir));
+    assert_eq!(row_text(&grid, 0).trim_end(), "~/ws/some/longish/pr");
 }
 
 // ─── messages ───────────────────────────────────────────────────────────────
@@ -1154,7 +921,7 @@ fn rate_widget_dual_bar_five_hour_normal() {
         }),
         ..Default::default()
     };
-    let grid = paint_into(&RateWidget { rate, now: 0 }, 40, 2, &palette);
+    let grid = paint_into(&Rate5hWidget { rate, now: 0 }, 40, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("5H"));
     assert!(row0.contains("38%"));
@@ -1173,7 +940,7 @@ fn rate_widget_dual_bar_left_half_fills_from_right() {
         }),
         ..Default::default()
     };
-    let grid = paint_into(&RateWidget { rate, now: 0 }, 40, 2, &palette);
+    let grid = paint_into(&Rate5hWidget { rate, now: 0 }, 40, 1, &palette);
 
     // Mirrors paint_dual_bar's own math for the "5H" row's left (usage) half.
     let center_len = "  5H  ".chars().count();
@@ -1206,8 +973,8 @@ fn rate_widget_dual_bar_seven_day_high_usage() {
         }),
         ..Default::default()
     };
-    let grid = paint_into(&RateWidget { rate, now: 0 }, 40, 2, &palette);
-    let row1 = row_text(&grid, 1);
+    let grid = paint_into(&Rate7dWidget { rate, now: 0 }, 40, 1, &palette);
+    let row1 = row_text(&grid, 0);
     assert!(row1.contains("7D"));
     assert!(row1.contains("82%"));
 }
@@ -1222,7 +989,7 @@ fn rate_widget_dual_bar_zero_usage() {
         }),
         ..Default::default()
     };
-    let grid = paint_into(&RateWidget { rate, now: 0 }, 40, 2, &palette);
+    let grid = paint_into(&Rate5hWidget { rate, now: 0 }, 40, 1, &palette);
     assert!(row_text(&grid, 0).contains("0%"));
 }
 
@@ -1238,7 +1005,7 @@ fn rate_widget_overage_balance() {
         }),
         ..Default::default()
     };
-    let grid = paint_into(&RateWidget { rate, now: 0 }, 40, 2, &palette);
+    let grid = paint_into(&Rate5hWidget { rate, now: 0 }, 40, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("OVER"));
     assert!(row0.contains("$49.37"));
@@ -1257,7 +1024,7 @@ fn rate_widget_overage_spent() {
         }),
         ..Default::default()
     };
-    let grid = paint_into(&RateWidget { rate, now: 0 }, 40, 2, &palette);
+    let grid = paint_into(&Rate5hWidget { rate, now: 0 }, 40, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("OVER"));
     assert!(row0.contains("$12.50"));
@@ -1271,139 +1038,10 @@ fn rate_widget_overage_no_amount() {
         overage: true,
         ..Default::default()
     };
-    let grid = paint_into(&RateWidget { rate, now: 0 }, 40, 2, &palette);
+    let grid = paint_into(&Rate5hWidget { rate, now: 0 }, 40, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("OVER"));
     assert!(!row0.contains('$'));
-}
-
-// ─── rate_5h / rate_7d primitives ───────────────────────────────────────────
-// Task 2: scanline.rate_5h / scanline.rate_7d decompose the scanline.rate
-// aggregate's row 0 / row 1 into standalone 1-row widgets, sharing the
-// aggregate's own row-paint helpers (paint_rate_top_row / paint_rate_bottom_row
-// in rate.rs). Cross-row coupling: in normal mode both rows share ONE
-// consistent_text_align decision computed from BOTH windows; in overage mode
-// row 0 becomes the overage bar (no alignment) and row 1's alignment drops
-// the five-hour side. Each fixture below is checked at two widths chosen so
-// the alignment decision actually flips between them (verified independently
-// against consistent_text_align's own math), proving each primitive
-// re-derives alignment rather than assuming a fixed direction.
-
-fn rate_normal_fixture() -> RateValues {
-    RateValues {
-        five_hour: Some(WindowValues {
-            used_pct: 38.0,
-            resets_at: 8040,
-        }),
-        seven_day: Some(WindowValues {
-            used_pct: 82.0,
-            resets_at: 3600,
-        }),
-        ..Default::default()
-    }
-}
-
-#[test]
-fn rate_5h_widget_matches_aggregate_row0_normal() {
-    let palette = ColorConfig::default();
-    let rate = rate_normal_fixture();
-    // width 40 -> Right align, width 20 -> Left align (marker collides with
-    // the 5H pct text once the bar narrows).
-    for width in [40, 20] {
-        let aggregate = RateWidget {
-            rate: rate.clone(),
-            now: 0,
-        };
-        let primitive = Rate5hWidget {
-            rate: rate.clone(),
-            now: 0,
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
-}
-
-#[test]
-fn rate_7d_widget_matches_aggregate_row1_normal() {
-    let palette = ColorConfig::default();
-    let rate = rate_normal_fixture();
-    for width in [40, 20] {
-        let aggregate = RateWidget {
-            rate: rate.clone(),
-            now: 0,
-        };
-        let primitive = Rate7dWidget {
-            rate: rate.clone(),
-            now: 0,
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
-}
-
-fn rate_overage_fixture() -> RateValues {
-    RateValues {
-        five_hour: Some(WindowValues {
-            used_pct: 100.0,
-            resets_at: 8040,
-        }),
-        // resets_at chosen so ~55.33% of the 7-day window has elapsed,
-        // matching the 5H fixture's marker-collision geometry at width 20.
-        seven_day: Some(WindowValues {
-            used_pct: 38.0,
-            resets_at: 270_164,
-        }),
-        overage: true,
-        overage_amount: Some(OverageValues {
-            kind: "balance".to_string(),
-            value: 49.37,
-            currency: "AUD".to_string(),
-        }),
-    }
-}
-
-#[test]
-fn rate_5h_widget_matches_aggregate_row0_overage_bar() {
-    let palette = ColorConfig::default();
-    let rate = rate_overage_fixture();
-    for width in [40, 20] {
-        let aggregate = RateWidget {
-            rate: rate.clone(),
-            now: 0,
-        };
-        let primitive = Rate5hWidget {
-            rate: rate.clone(),
-            now: 0,
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
-}
-
-#[test]
-fn rate_7d_widget_matches_aggregate_row1_overage_coupling() {
-    let palette = ColorConfig::default();
-    let rate = rate_overage_fixture();
-    // width 40 -> Right align, width 20 -> Left align, derived from the
-    // 7D window alone (five_hour is absent from this decision in overage
-    // mode) — must match the aggregate exactly, not just the 5H primitive's
-    // (differently-derived) alignment.
-    for width in [40, 20] {
-        let aggregate = RateWidget {
-            rate: rate.clone(),
-            now: 0,
-        };
-        let primitive = Rate7dWidget {
-            rate: rate.clone(),
-            now: 0,
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
 }
 
 // ─── api_status ─────────────────────────────────────────────────────────────
@@ -1417,12 +1055,11 @@ fn rate_7d_widget_matches_aggregate_row1_overage_coupling() {
 #[test]
 fn api_status_widget_sparkline_all_clear() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusAggregateWidget {
-        components: vec![],
+    let widget = ApiSparklineWidget {
         incidents: vec![],
         now: 1_000_000,
     };
-    let grid = paint_into(&widget, 24, 2, &palette);
+    let grid = paint_into(&widget, 24, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert_eq!(row0.chars().count(), 24);
     assert!(row0.chars().all(|c| c == '▁'));
@@ -1436,36 +1073,33 @@ fn api_status_widget_sparkline_with_incidents() {
         serde_json::json!({"impact": "major", "created_at": "1970-01-01T02:30:00Z", "resolved_at": "1970-01-01T02:30:00Z"}),
         serde_json::json!({"impact": "critical", "created_at": "1970-01-01T03:30:00Z", "resolved_at": "1970-01-01T03:30:00Z"}),
     ];
-    let widget = ApiStatusAggregateWidget {
-        components: vec![],
+    let widget = ApiSparklineWidget {
         incidents,
         now: 18_000,
     };
-    let grid = paint_into(&widget, 5, 2, &palette);
+    let grid = paint_into(&widget, 5, 1, &palette);
     assert_eq!(row_text(&grid, 0), "▁▃▅█▁");
 }
 
 #[test]
 fn api_status_widget_sparkline_is_exact_bucket_count() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusAggregateWidget {
-        components: vec![],
+    let widget = ApiSparklineWidget {
         incidents: vec![],
         now: 1_000,
     };
-    let grid = paint_into(&widget, 12, 2, &palette);
+    let grid = paint_into(&widget, 12, 1, &palette);
     assert_eq!(row_text(&grid, 0).chars().count(), 12);
 }
 
 #[test]
 fn api_status_widget_empty_incidents_all_none() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusAggregateWidget {
-        components: vec![],
+    let widget = ApiSparklineWidget {
         incidents: vec![],
         now: 100_000,
     };
-    let grid = paint_into(&widget, 24, 2, &palette);
+    let grid = paint_into(&widget, 24, 1, &palette);
     assert_eq!(row_text(&grid, 0), "▁".repeat(24));
 }
 
@@ -1477,12 +1111,11 @@ fn api_status_widget_zero_width_no_panic() {
         "created_at": "2026-01-01T00:00:00Z",
         "resolved_at": null
     })];
-    let widget = ApiStatusAggregateWidget {
-        components: vec![],
+    let widget = ApiSparklineWidget {
         incidents,
         now: 1_800_000_000,
     };
-    let grid = paint_into(&widget, 0, 2, &palette);
+    let grid = paint_into(&widget, 0, 1, &palette);
     assert_eq!(row_text(&grid, 0), "");
 }
 
@@ -1497,13 +1130,11 @@ fn operational_components() -> Vec<(String, String)> {
 #[test]
 fn api_status_widget_sections_all_operational() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusAggregateWidget {
+    let widget = ApiStatusWidget {
         components: operational_components(),
-        incidents: vec![],
-        now: 1_000,
     };
-    let grid = paint_into(&widget, 24, 2, &palette);
-    let row1 = row_text(&grid, 1);
+    let grid = paint_into(&widget, 24, 1, &palette);
+    let row1 = row_text(&grid, 0);
     assert!(row1.contains("WEB"));
     assert!(row1.contains("API"));
     assert!(row1.contains("CLI"));
@@ -1517,18 +1148,14 @@ fn api_status_widget_sections_degraded_colors_by_status() {
         ("API".to_string(), "degraded_performance".to_string()),
         ("CC".to_string(), "operational".to_string()),
     ];
-    let widget = ApiStatusAggregateWidget {
-        components,
-        incidents: vec![],
-        now: 1_000,
-    };
-    let grid = paint_into(&widget, 24, 2, &palette);
-    let row1 = row_text(&grid, 1);
+    let widget = ApiStatusWidget { components };
+    let grid = paint_into(&widget, 24, 1, &palette);
+    let row1 = row_text(&grid, 0);
     assert!(row1.contains("WEB"));
     assert!(row1.contains("API"));
     assert!(row1.contains("CLI"));
     // Second section (API, degraded) starts at cell 8.
-    assert_eq!(grid.get(8, 1).unwrap().style.bg, Some(palette.yellow));
+    assert_eq!(grid.get(8, 0).unwrap().style.bg, Some(palette.yellow));
 }
 
 fn compact_components() -> Vec<(String, String)> {
@@ -1542,69 +1169,62 @@ fn compact_components() -> Vec<(String, String)> {
 #[test]
 fn api_status_widget_compact_is_seven_cols() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusAggregateWidget {
+    let widget = ApiStatusWidget {
         components: compact_components(),
-        incidents: vec![],
-        now: 1_000,
     };
-    let grid = paint_into(&widget, 7, 2, &palette);
-    assert_eq!(row_text(&grid, 1), " W A C ");
+    let grid = paint_into(&widget, 7, 1, &palette);
+    assert_eq!(row_text(&grid, 0), " W A C ");
 }
 
 #[test]
 fn api_status_widget_compact_colors_by_component_state() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusAggregateWidget {
+    let widget = ApiStatusWidget {
         components: compact_components(),
-        incidents: vec![],
-        now: 1_000,
     };
-    let grid = paint_into(&widget, 7, 2, &palette);
-    assert_eq!(grid.get(1, 1).unwrap().style.bg, Some(palette.green));
-    assert_eq!(grid.get(3, 1).unwrap().style.bg, Some(palette.red));
+    let grid = paint_into(&widget, 7, 1, &palette);
+    assert_eq!(grid.get(1, 0).unwrap().style.bg, Some(palette.green));
+    assert_eq!(grid.get(3, 0).unwrap().style.bg, Some(palette.red));
 }
 
 #[test]
 fn api_status_widget_compact_background_covers_leading_space() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusAggregateWidget {
+    let widget = ApiStatusWidget {
         components: compact_components(),
-        incidents: vec![],
-        now: 1_000,
     };
-    let grid = paint_into(&widget, 7, 2, &palette);
-    assert_eq!(grid.get(0, 1).unwrap().style.bg, Some(palette.green));
+    let grid = paint_into(&widget, 7, 1, &palette);
+    assert_eq!(grid.get(0, 0).unwrap().style.bg, Some(palette.green));
 }
 
 #[test]
 fn api_status_widget_compact_empty_components_blank() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusAggregateWidget {
-        components: vec![],
-        incidents: vec![],
-        now: 1_000,
-    };
-    let grid = paint_into(&widget, 7, 2, &palette);
-    assert_eq!(row_text(&grid, 1).trim_end(), "");
+    let widget = ApiStatusWidget { components: vec![] };
+    let grid = paint_into(&widget, 7, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "");
 }
 
 #[test]
 fn api_status_widget_sparkline_and_sections_both_span_24() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusAggregateWidget {
-        components: operational_components(),
+    let sparkline = ApiSparklineWidget {
         incidents: vec![],
         now: 100_000,
     };
-    let grid = paint_into(&widget, 24, 2, &palette);
+    let sections = ApiStatusWidget {
+        components: operational_components(),
+    };
+    let sparkline_grid = paint_into(&sparkline, 24, 1, &palette);
+    let sections_grid = paint_into(&sections, 24, 1, &palette);
     for x in 0..24 {
         assert_ne!(
-            grid.get(x, 0).unwrap().style,
+            sparkline_grid.get(x, 0).unwrap().style,
             CellStyle::default(),
             "sparkline cell {x} unstyled"
         );
         assert_ne!(
-            grid.get(x, 1).unwrap().style,
+            sections_grid.get(x, 0).unwrap().style,
             CellStyle::default(),
             "sections cell {x} unstyled"
         );
@@ -1613,11 +1233,7 @@ fn api_status_widget_sparkline_and_sections_both_span_24() {
 
 #[test]
 fn api_status_is_compact_below_24() {
-    let widget = ApiStatusAggregateWidget {
-        components: vec![],
-        incidents: vec![],
-        now: 1_000,
-    };
+    let widget = ApiStatusWidget { components: vec![] };
     assert_eq!(
         widget
             .measure(Avail {
@@ -1645,73 +1261,6 @@ fn api_status_is_compact_below_24() {
             .w,
         24
     );
-}
-
-// ─── api_sparkline / api_status_row primitives ─────────────────────────────
-// Task 3: scanline.api_sparkline / scanline.api_status_row (TEMPORARY src —
-// see the TODO on its `native()` arm in mod.rs) decompose the
-// scanline.api_status aggregate's row 0 / row 1 into standalone 1-row
-// widgets. Both share the aggregate's own row-paint helpers
-// (paint_sparkline_row / paint_status_row in api_status.rs) rather than
-// reimplementing them — these tests assert the decomposition contract
-// directly: primitive's 1-row paint equals the aggregate's corresponding
-// row, cell for cell, at more than one width.
-
-fn incidents_bucket_fixture() -> Vec<serde_json::Value> {
-    vec![
-        serde_json::json!({"impact": "minor", "created_at": "1970-01-01T01:30:00Z", "resolved_at": "1970-01-01T01:30:00Z"}),
-        serde_json::json!({"impact": "major", "created_at": "1970-01-01T02:30:00Z", "resolved_at": "1970-01-01T02:30:00Z"}),
-        serde_json::json!({"impact": "critical", "created_at": "1970-01-01T03:30:00Z", "resolved_at": "1970-01-01T03:30:00Z"}),
-    ]
-}
-
-#[test]
-fn api_sparkline_widget_matches_aggregate_row0_bucket_placement() {
-    let palette = ColorConfig::default();
-    let incidents = incidents_bucket_fixture();
-    // now=18_000 (5h) places each incident in a distinct hourly bucket —
-    // the primitive must land them identically to the aggregate.
-    for width in [24, 5] {
-        let aggregate = ApiStatusAggregateWidget {
-            components: vec![],
-            incidents: incidents.clone(),
-            now: 18_000,
-        };
-        let primitive = ApiSparklineWidget {
-            incidents: incidents.clone(),
-            now: 18_000,
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
-}
-
-fn degraded_components() -> Vec<(String, String)> {
-    vec![
-        ("claude.ai".to_string(), "operational".to_string()),
-        ("API".to_string(), "degraded_performance".to_string()),
-        ("CC".to_string(), "operational".to_string()),
-    ]
-}
-
-#[test]
-fn api_status_row_widget_matches_aggregate_row1_degraded() {
-    let palette = ColorConfig::default();
-    let components = degraded_components();
-    for width in [24, 7] {
-        let aggregate = ApiStatusAggregateWidget {
-            components: components.clone(),
-            incidents: vec![],
-            now: 1_000,
-        };
-        let primitive = ApiStatusWidget {
-            components: components.clone(),
-        };
-        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
-        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
-        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
-    }
 }
 
 // ─── session_bar ────────────────────────────────────────────────────────────
@@ -1765,21 +1314,16 @@ fn session_bar_fills_every_row_in_session_color() {
 fn native_maps_known_sources() {
     let values = ScanlineValues::default();
     for src in [
-        "scanline.context",
         "scanline.context_bar",
         "scanline.model",
-        "scanline.rate",
         "scanline.rate_5h",
         "scanline.rate_7d",
-        "scanline.git",
         "scanline.git_changes",
         "scanline.git_branch",
-        "scanline.workspace",
         "scanline.claude_changes",
         "scanline.cwd",
         "scanline.api_status",
         "scanline.api_sparkline",
-        "scanline.api_status_row",
         "scanline.vim_mode",
         "scanline.messages",
         "scanline.session_bar",

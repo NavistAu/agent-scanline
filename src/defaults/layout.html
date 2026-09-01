@@ -1,15 +1,28 @@
 <!--
-  Available widget src values: scanline.context, scanline.rate,
-  scanline.git, scanline.workspace, scanline.api_status, scanline.vim_mode,
-  scanline.messages. Reorder, drop, or duplicate <widget> elements below,
-  or start new rows, to rearrange them; style.css controls their sizing.
+  Available widget src values: scanline.context_bar, scanline.model,
+  scanline.rate_5h, scanline.rate_7d, scanline.git_changes,
+  scanline.git_branch, scanline.claude_changes, scanline.cwd,
+  scanline.api_sparkline, scanline.api_status, scanline.vim_mode,
+  scanline.messages, scanline.session_bar. Reorder, drop, or duplicate
+  <widget> elements below, or start new rows, to rearrange them; style.css
+  controls their sizing.
 -->
 <statusline>
-  <row id="main">
-    <widget id="context" src="scanline.context"/>
-    <widget id="rate" src="scanline.rate"/>
-    <widget id="git" src="scanline.git"/>
-    <widget id="workspace" src="scanline.workspace"/>
-    <widget id="status" src="scanline.api_status"/>
-  </row>
+  <widget id="session_bar" src="scanline.session_bar"/>
+  <box id="body">
+    <row>
+      <widget id="context_bar" src="scanline.context_bar"/>
+      <widget id="rate_5h" src="scanline.rate_5h"/>
+      <widget id="git_changes" src="scanline.git_changes"/>
+      <widget id="claude_changes" src="scanline.claude_changes"/>
+      <widget id="api_sparkline" src="scanline.api_sparkline"/>
+    </row>
+    <row>
+      <widget id="model" src="scanline.model"/>
+      <widget id="rate_7d" src="scanline.rate_7d"/>
+      <widget id="git_branch" src="scanline.git_branch"/>
+      <widget id="cwd" src="scanline.cwd"/>
+      <widget id="api_status" src="scanline.api_status"/>
+    </row>
+  </box>
 </statusline>

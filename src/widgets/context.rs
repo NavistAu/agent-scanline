@@ -1,7 +1,7 @@
-//! The context widget: context-window usage bar (row 0) plus, on row 1,
-//! either a per-model quota bar (`render_model_quota_bar`) or the plain
-//! model line (`render_model_line`) — ported cell-for-cell from the legacy
-//! `context` column.
+//! The context primitives: `scanline.context_bar` (context-window usage
+//! bar) and `scanline.model` (either a per-model quota bar,
+//! `render_model_quota_bar`, or the plain model line, `render_model_line`)
+//! — ported cell-for-cell from the legacy `context` column's two rows.
 
 use unicode_width::UnicodeWidthChar;
 
@@ -11,46 +11,9 @@ use crate::values::{ContextValues, ModelValues, SessionValues};
 use crate::widgets::bar::{BarSpec, paint_bar};
 use crate::widgets::{Avail, PaintCtx, Size2, Widget};
 
-pub struct ContextWidget {
-    pub context: ContextValues,
-    pub model: ModelValues,
-    pub session: SessionValues,
-    pub now: u64,
-}
-
-impl Widget for ContextWidget {
-    fn measure(&self, avail: Avail) -> Size2 {
-        Size2 {
-            w: avail.width.unwrap_or(28),
-            h: 2,
-        }
-    }
-
-    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
-        let width = canvas.width();
-        paint_context_bar(
-            canvas,
-            0,
-            self.context.used_pct,
-            self.context.exceeds_200k,
-            width,
-            ctx.palette,
-        );
-        paint_model_row(
-            canvas,
-            1,
-            &self.model,
-            &self.session,
-            self.now,
-            width,
-            ctx.palette,
-        );
-    }
-}
-
-/// `scanline.context_bar`: row 0 of [`ContextWidget`] (the context-window
-/// usage bar) as a standalone 1-row widget. Shares [`paint_context_bar`]
-/// with the aggregate — this is a thin wrapper, not a reimplementation.
+/// `scanline.context_bar`: the context-window usage bar, as a standalone
+/// 1-row widget. Shares [`paint_context_bar`] with [`ModelWidget`]'s row —
+/// this is a thin wrapper, not a reimplementation.
 pub struct ContextBarWidget {
     pub context: ContextValues,
 }
@@ -76,9 +39,9 @@ impl Widget for ContextBarWidget {
     }
 }
 
-/// `scanline.model`: row 1 of [`ContextWidget`] (the model name plus, when
-/// a quota is known, its usage bar) as a standalone 1-row widget. Shares
-/// [`paint_model_row`] with the aggregate — this is a thin wrapper, not a
+/// `scanline.model`: the model name plus, when a quota is known, its usage
+/// bar, as a standalone 1-row widget. Shares [`paint_model_row`] with
+/// [`ContextBarWidget`]'s row — this is a thin wrapper, not a
 /// reimplementation.
 pub struct ModelWidget {
     pub model: ModelValues,
@@ -108,11 +71,10 @@ impl Widget for ModelWidget {
     }
 }
 
-/// Row logic shared by [`ContextWidget`]'s row 1 and the standalone
-/// [`ModelWidget`] primitive: builds the name part (fast/thinking glyphs,
-/// shared by both row-1 variants so a quota meter never hides that state),
-/// then picks the quota bar or the plain model line depending on whether a
-/// quota is known.
+/// Row logic backing the standalone [`ModelWidget`] primitive: builds the
+/// name part (fast/thinking glyphs, shared so a quota meter never hides
+/// that state), then picks the quota bar or the plain model line depending
+/// on whether a quota is known.
 fn paint_model_row(
     canvas: &mut Canvas,
     y: usize,

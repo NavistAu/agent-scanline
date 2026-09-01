@@ -496,7 +496,9 @@ fn default_style_long_workspace_path_never_displaces_status() {
     let widget_map = widget_map_for(&tree, &values);
     let solved = solve(&tree, &widget_map, width).unwrap();
 
-    let status_idx = find_by_id(&tree, "status");
+    // "status" is now two row primitives (api_sparkline / api_status); both
+    // get the same width rule, so either stands in for "the status column".
+    let status_idx = find_by_id(&tree, "api_status");
     let status_rect = solved.rects[status_idx];
     assert!(
         status_rect.w > 0,
@@ -508,7 +510,9 @@ fn default_style_long_workspace_path_never_displaces_status() {
         "status should end exactly at the root edge, got {status_rect:?}"
     );
 
-    let workspace_idx = find_by_id(&tree, "workspace");
+    // "workspace" is now claude_changes (row 0) / cwd (row 1) — cwd is the
+    // one that actually paints the long path, so it's the relevant column.
+    let workspace_idx = find_by_id(&tree, "cwd");
     let workspace_rect = solved.rects[workspace_idx];
     assert!(
         workspace_rect.w < long_path.len(),
@@ -531,24 +535,27 @@ fn default_style_never_overflows_for_any_git_width() {
     let sheet = parse_stylesheet(DEFAULT_STYLE).unwrap();
     let defaults = default_defaults(Rgb(0x7a, 0xa2, 0xf7));
 
-    // The floor below which no stylesheet choice can help: #context and
-    // #rate are `flex-shrink: 0` at 28 cells each (matching legacy's
-    // never-shrinks fixed columns), and #workspace can't go below its
-    // 20-cell `min-width` even with both #git and #status dropped. That's
-    // 28 + 28 + 20 = 76 content cells plus two 5-cell gaps (status and git
-    // already display:none below this floor, so only 2 gaps remain among
-    // 3 visible items) = 86, plus the 4-cell border+padding inset = 90. A
-    // terminal narrower than that can't show this layout without overflow
-    // no matter what the breakpoints say — same as legacy, which never
-    // renders anything sensible that narrow either.
+    // The floor below which no stylesheet choice can help: context_bar/
+    // model and rate_5h/rate_7d are `flex-shrink: 0` at 28 cells each
+    // (matching legacy's never-shrinks fixed columns), and claude_changes/
+    // cwd can't go below their 20-cell `min-width` even with both the git
+    // and status columns dropped. That's 28 + 28 + 20 = 76 content cells
+    // plus two 5-cell gaps (status and git already display:none below this
+    // floor, so only 2 gaps remain among 3 visible items) = 86, plus the
+    // 4-cell session_bar+padding inset = 90. A terminal narrower than that
+    // can't show this layout without overflow no matter what the
+    // breakpoints say — same as legacy, which never renders anything
+    // sensible that narrow either.
     const MIN_VIABLE_WIDTH: usize = 90;
 
     for width in MIN_VIABLE_WIDTH..=300usize {
         let cascade = compute(&root, &sheet, &defaults, &root_widths(width)).unwrap();
         assert!(!cascade.needs_tier2);
         let tree = &cascade.tree;
-        let status_idx = find_by_id(tree, "status");
-        let git_idx = find_by_id(tree, "git");
+        // Both git/status row primitives share the same width/display rule
+        // as their column partner, so either id stands in for its column.
+        let status_idx = find_by_id(tree, "api_status");
+        let git_idx = find_by_id(tree, "git_branch");
 
         // G = branch.len() + 2 (branch glyph + reserved icon slot), swept
         // over the full clamp range the default stylesheet allows (18..=36).

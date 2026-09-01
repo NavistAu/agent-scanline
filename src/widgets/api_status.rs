@@ -1,7 +1,8 @@
-//! The api_status widget: hourly incident sparkline (row 0) and component
-//! status — full sections at width >= 24, compact letters below — ported
-//! cell-for-cell from the legacy `status` column. The widget picks its
-//! variant from its own painted width, not from a fixed layout column.
+//! The api_status primitives: `scanline.api_sparkline` (hourly incident
+//! sparkline) and `scanline.api_status` (component status — full sections
+//! at width >= 24, compact letters below) — ported cell-for-cell from the
+//! legacy `status` column's two rows. Each widget picks its status variant
+//! from its own painted width, not from a fixed layout column.
 
 use crate::color::Rgb;
 use crate::config::ColorConfig;
@@ -9,34 +10,9 @@ use crate::grid::{Canvas, CellStyle};
 use crate::timeutil::parse_iso_to_unix_secs;
 use crate::widgets::{Avail, PaintCtx, Size2, Widget};
 
-/// The `scanline.api_status` aggregate (both rows). Renamed from
-/// `ApiStatusWidget` when Task 3 introduced the row-1 primitive of that
-/// spec name — see [`ApiStatusWidget`] below. Deleted in Task 5 once the
-/// primitives replace it in the default layout.
-pub struct ApiStatusAggregateWidget {
-    pub components: Vec<(String, String)>,
-    pub incidents: Vec<serde_json::Value>,
-    pub now: u64,
-}
-
-impl Widget for ApiStatusAggregateWidget {
-    fn measure(&self, avail: Avail) -> Size2 {
-        let requested = avail.width.unwrap_or(24);
-        let w = if requested < 24 { 7 } else { 24 };
-        Size2 { w, h: 2 }
-    }
-
-    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
-        let width = canvas.width();
-        paint_sparkline_row(canvas, 0, &self.incidents, self.now, width, ctx.palette);
-        paint_status_row(canvas, 1, &self.components, width, ctx.palette);
-    }
-}
-
-/// `scanline.api_sparkline`: row 0 of [`ApiStatusAggregateWidget`] (the
-/// hourly incident sparkline) as a standalone 1-row widget. Shares
-/// [`paint_sparkline_row`] with the aggregate — this is a thin wrapper, not
-/// a reimplementation.
+/// `scanline.api_sparkline`: the hourly incident sparkline, as a standalone
+/// 1-row widget. Shares [`paint_sparkline_row`] with [`ApiStatusWidget`] —
+/// this is a thin wrapper, not a reimplementation.
 pub struct ApiSparklineWidget {
     pub incidents: Vec<serde_json::Value>,
     pub now: u64,
@@ -55,16 +31,10 @@ impl Widget for ApiSparklineWidget {
     }
 }
 
-/// Row 1 of [`ApiStatusAggregateWidget`] (component status: full sections
-/// at width >= 24, compact letters below) as a standalone 1-row widget.
-/// Shares [`paint_status_row`] with the aggregate — this is a thin wrapper,
-/// not a reimplementation.
-///
-/// Named for its eventual spec src (`scanline.api_status`), but registered
-/// this task under the TEMPORARY src `scanline.api_status_row` — Task 5's
-/// swap renames the registry entry to `scanline.api_status` once
-/// [`ApiStatusAggregateWidget`] (which keeps that name until then) is
-/// deleted. See the TODO on its `native()` match arm in `mod.rs`.
+/// `scanline.api_status`: component status (full sections at width >= 24,
+/// compact letters below), as a standalone 1-row widget. Shares
+/// [`paint_status_row`] with [`ApiSparklineWidget`] — this is a thin
+/// wrapper, not a reimplementation.
 pub struct ApiStatusWidget {
     pub components: Vec<(String, String)>,
 }
@@ -82,10 +52,9 @@ impl Widget for ApiStatusWidget {
     }
 }
 
-/// Row logic shared by [`ApiStatusAggregateWidget`]'s row 0 and the
-/// standalone [`ApiSparklineWidget`] primitive: buckets `incidents` into
-/// `width` hourly cells ending at `now` and paints each as a severity
-/// block.
+/// Row logic backing the standalone [`ApiSparklineWidget`] primitive:
+/// buckets `incidents` into `width` hourly cells ending at `now` and paints
+/// each as a severity block.
 fn paint_sparkline_row(
     canvas: &mut Canvas,
     y: usize,
@@ -105,9 +74,8 @@ fn paint_sparkline_row(
     }
 }
 
-/// Row logic shared by [`ApiStatusAggregateWidget`]'s row 1 and the
-/// standalone [`ApiStatusWidget`] primitive: full bg-colored sections at
-/// `width >= 24`, compact letters below.
+/// Row logic backing the standalone [`ApiStatusWidget`] primitive: full
+/// bg-colored sections at `width >= 24`, compact letters below.
 fn paint_status_row(
     canvas: &mut Canvas,
     y: usize,

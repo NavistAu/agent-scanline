@@ -1,8 +1,9 @@
-//! The git widget: diff stats + dirty dot (row 0) and branch/worktree/
-//! ahead-behind (row 1) — ported cell-for-cell from the legacy `git_col` column.
-//! Content-sized: `measure` returns the natural width of the wider row so
-//! CSS min/max on the node does the clamping the old fixed-column layout
-//! used to do.
+//! The git primitives: `scanline.git_changes` (diff stats + dirty dot) and
+//! `scanline.git_branch` (branch/worktree/ahead-behind), ported cell-for-cell
+//! from the legacy `git_col` column's two rows. Content-sized: each
+//! primitive's `measure` returns the natural width of the wider of the two
+//! rows (not just its own) so CSS min/max on the node clamps both to the
+//! same width — see the cross-row coupling note on [`GitChangesWidget`].
 
 use crate::color::visible_width;
 use crate::config::ColorConfig;
@@ -10,38 +11,22 @@ use crate::grid::{Canvas, CellStyle};
 use crate::values::GitValues;
 use crate::widgets::{Avail, PaintCtx, Size2, Widget};
 
-pub struct GitWidget {
-    pub git: GitValues,
-}
-
 /// A run of same-styled text, in paint order.
 type Run = (String, CellStyle);
 
-impl Widget for GitWidget {
-    fn measure(&self, _avail: Avail) -> Size2 {
-        // The palette only affects which Rgb each run is painted with, never
-        // its text or char count, so any palette gives the correct width —
-        // the real one (from PaintCtx) isn't available at measure time.
-        let palette = ColorConfig::default();
-        let top = top_runs(&self.git, &palette);
-        let bottom = bottom_runs(&self.git, &palette);
-        Size2 {
-            w: runs_width(&top).max(runs_width(&bottom)),
-            h: 2,
-        }
-    }
-
-    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
-        let top = top_runs(&self.git, ctx.palette);
-        let bottom = bottom_runs(&self.git, ctx.palette);
-        paint_runs(canvas, 0, &top);
-        paint_runs(canvas, 1, &bottom);
-    }
-}
-
-/// `scanline.git_changes`: row 0 of [`GitWidget`] (diff stats + dirty dot)
-/// as a standalone 1-row widget. Shares [`top_runs`] with the aggregate —
-/// this is a thin wrapper, not a reimplementation.
+/// `scanline.git_changes`: diff stats + dirty dot, as a standalone 1-row
+/// widget. Shares [`top_runs`] with [`GitBranchWidget`] — this is a thin
+/// wrapper, not a reimplementation.
+///
+/// **Cross-row coupling** (Task 5): `measure` returns `top.max(bottom)` —
+/// both rows' content width, not just this row's own — so it clamps
+/// through `#git_changes`'s CSS identically to [`GitBranchWidget`]'s
+/// measure. The default layout gives both primitives the same min/max-width
+/// rule; without matching measure formulas the two rows could solve to
+/// different widths (row 0's content is often shorter than row 1's branch
+/// text) and the git column would misalign between the two body rows,
+/// unlike the old aggregate, which measured `top.max(bottom)` once for the
+/// whole two-row unit.
 pub struct GitChangesWidget {
     pub git: GitValues,
 }
@@ -50,8 +35,9 @@ impl Widget for GitChangesWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
         let palette = ColorConfig::default();
         let top = top_runs(&self.git, &palette);
+        let bottom = bottom_runs(&self.git, &palette);
         Size2 {
-            w: runs_width(&top),
+            w: runs_width(&top).max(runs_width(&bottom)),
             h: 1,
         }
     }
@@ -62,9 +48,12 @@ impl Widget for GitChangesWidget {
     }
 }
 
-/// `scanline.git_branch`: row 1 of [`GitWidget`] (branch/worktree/
-/// ahead-behind) as a standalone 1-row widget. Shares [`bottom_runs`] with
-/// the aggregate — this is a thin wrapper, not a reimplementation.
+/// `scanline.git_branch`: branch/worktree/ahead-behind, as a standalone
+/// 1-row widget. Shares [`bottom_runs`] with [`GitChangesWidget`] — this is
+/// a thin wrapper, not a reimplementation.
+///
+/// **Cross-row coupling** (Task 5): see [`GitChangesWidget`]'s doc — this
+/// measures `top.max(bottom)` too, for the same reason.
 pub struct GitBranchWidget {
     pub git: GitValues,
 }
@@ -72,9 +61,10 @@ pub struct GitBranchWidget {
 impl Widget for GitBranchWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
         let palette = ColorConfig::default();
+        let top = top_runs(&self.git, &palette);
         let bottom = bottom_runs(&self.git, &palette);
         Size2 {
-            w: runs_width(&bottom),
+            w: runs_width(&top).max(runs_width(&bottom)),
             h: 1,
         }
     }
