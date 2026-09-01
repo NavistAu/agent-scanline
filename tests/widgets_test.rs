@@ -19,16 +19,18 @@ use claude_scanline::grid::{Canvas, Cell, CellGrid, CellStyle, Rect};
 use claude_scanline::style::cascade::PaintProps;
 use claude_scanline::style::value::{BorderStyle, TextAlign};
 use claude_scanline::values::*;
-use claude_scanline::widgets::api_status::ApiStatusWidget;
+use claude_scanline::widgets::api_status::{
+    ApiSparklineWidget, ApiStatusAggregateWidget, ApiStatusWidget,
+};
 use claude_scanline::widgets::bar::{BarSpec, paint_bar};
 use claude_scanline::widgets::context::{ContextBarWidget, ContextWidget, ModelWidget};
-use claude_scanline::widgets::git::GitWidget;
+use claude_scanline::widgets::git::{GitBranchWidget, GitChangesWidget, GitWidget};
 use claude_scanline::widgets::messages::MessagesWidget;
 use claude_scanline::widgets::rate::{Rate5hWidget, Rate7dWidget, RateWidget};
 use claude_scanline::widgets::renderable::RenderableWidget;
 use claude_scanline::widgets::template::TemplateWidget;
 use claude_scanline::widgets::vim_mode::VimModeWidget;
-use claude_scanline::widgets::workspace::WorkspaceWidget;
+use claude_scanline::widgets::workspace::{ClaudeChangesWidget, CwdWidget, WorkspaceWidget};
 use claude_scanline::widgets::{Avail, PaintCtx, Size2, Widget, native};
 
 // ─── test helpers ───────────────────────────────────────────────────────────
@@ -803,6 +805,54 @@ fn git_widget_bottom_survives_narrow_clip() {
     );
 }
 
+// ─── git_changes / git_branch primitives ───────────────────────────────────
+// Task 3: scanline.git_changes / scanline.git_branch decompose the
+// scanline.git aggregate's row 0 / row 1 into standalone 1-row widgets.
+// Both share the aggregate's own row-run helpers (top_runs / bottom_runs in
+// git.rs) rather than reimplementing them — these tests assert the
+// decomposition contract directly: primitive's 1-row paint equals the
+// aggregate's corresponding row, cell for cell, at more than one width.
+
+fn git_dirty_ahead_behind_worktree_fixture() -> GitValues {
+    GitValues {
+        branch: Some("feat/x".to_string()),
+        worktree: Some("feat-x".to_string()),
+        ahead: 3,
+        behind: 1,
+        dirty: true,
+        lines_added: 12,
+        lines_removed: 4,
+        files_changed: 2,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn git_changes_widget_matches_aggregate_row0() {
+    let palette = ColorConfig::default();
+    let git = git_dirty_ahead_behind_worktree_fixture();
+    for width in [24, 10] {
+        let aggregate = GitWidget { git: git.clone() };
+        let primitive = GitChangesWidget { git: git.clone() };
+        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
+#[test]
+fn git_branch_widget_matches_aggregate_row1_ahead_behind_worktree() {
+    let palette = ColorConfig::default();
+    let git = git_dirty_ahead_behind_worktree_fixture();
+    for width in [24, 10] {
+        let aggregate = GitWidget { git: git.clone() };
+        let primitive = GitBranchWidget { git: git.clone() };
+        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
 // ─── workspace ──────────────────────────────────────────────────────────────
 // Ported from workspace_test.rs: workspace_top_lines_and_tools/
 // workspace_top_no_agents, workspace_bottom_shows_dir/appends_subdir/
@@ -942,6 +992,73 @@ fn workspace_widget_bottom_survives_narrow_clip() {
     let grid = paint_into(&WorkspaceWidget { workspace, now: 0 }, 20, 2, &palette);
     assert_eq!(grid.get(0, 1).unwrap().style.fg, Some(palette.dir));
     assert_eq!(row_text(&grid, 1).trim_end(), "~/ws/some/longish/pr");
+}
+
+// ─── claude_changes / cwd primitives ───────────────────────────────────────
+// Task 3: scanline.claude_changes / scanline.cwd decompose the
+// scanline.workspace aggregate's row 0 / row 1 into standalone 1-row
+// widgets. Both share the aggregate's own row-run helpers (top_runs /
+// bottom_runs in workspace.rs) rather than reimplementing them — these
+// tests assert the decomposition contract directly: primitive's 1-row
+// paint equals the aggregate's corresponding row, cell for cell, at more
+// than one width.
+
+fn workspace_spinner_active_fixture() -> WorkspaceValues {
+    WorkspaceValues {
+        lines_added: 42,
+        lines_removed: 7,
+        active_tool: Some("bash".to_string()),
+        running_agents: 3,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn claude_changes_widget_matches_aggregate_row0_spinner_active() {
+    let palette = ColorConfig::default();
+    let workspace = workspace_spinner_active_fixture();
+    // now=3 (nonzero) exercises the spinner frame (`now % 4`), not just the
+    // now=0 default.
+    for width in [40, 20] {
+        let aggregate = WorkspaceWidget {
+            workspace: workspace.clone(),
+            now: 3,
+        };
+        let primitive = ClaudeChangesWidget {
+            workspace: workspace.clone(),
+            now: 3,
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
+fn workspace_worktree_subdir_fixture() -> WorkspaceValues {
+    WorkspaceValues {
+        path: "~/ws/myproject".to_string(),
+        subdir: "src/columns".to_string(),
+        in_worktree: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn cwd_widget_matches_aggregate_row1_worktree_subdir() {
+    let palette = ColorConfig::default();
+    let workspace = workspace_worktree_subdir_fixture();
+    for width in [40, 20] {
+        let aggregate = WorkspaceWidget {
+            workspace: workspace.clone(),
+            now: 0,
+        };
+        let primitive = CwdWidget {
+            workspace: workspace.clone(),
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
 }
 
 // ─── messages ───────────────────────────────────────────────────────────────
@@ -1299,7 +1416,7 @@ fn rate_7d_widget_matches_aggregate_row1_overage_coupling() {
 #[test]
 fn api_status_widget_sparkline_all_clear() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: vec![],
         incidents: vec![],
         now: 1_000_000,
@@ -1318,7 +1435,7 @@ fn api_status_widget_sparkline_with_incidents() {
         serde_json::json!({"impact": "major", "created_at": "1970-01-01T02:30:00Z", "resolved_at": "1970-01-01T02:30:00Z"}),
         serde_json::json!({"impact": "critical", "created_at": "1970-01-01T03:30:00Z", "resolved_at": "1970-01-01T03:30:00Z"}),
     ];
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: vec![],
         incidents,
         now: 18_000,
@@ -1330,7 +1447,7 @@ fn api_status_widget_sparkline_with_incidents() {
 #[test]
 fn api_status_widget_sparkline_is_exact_bucket_count() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: vec![],
         incidents: vec![],
         now: 1_000,
@@ -1342,7 +1459,7 @@ fn api_status_widget_sparkline_is_exact_bucket_count() {
 #[test]
 fn api_status_widget_empty_incidents_all_none() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: vec![],
         incidents: vec![],
         now: 100_000,
@@ -1359,7 +1476,7 @@ fn api_status_widget_zero_width_no_panic() {
         "created_at": "2026-01-01T00:00:00Z",
         "resolved_at": null
     })];
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: vec![],
         incidents,
         now: 1_800_000_000,
@@ -1379,7 +1496,7 @@ fn operational_components() -> Vec<(String, String)> {
 #[test]
 fn api_status_widget_sections_all_operational() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: operational_components(),
         incidents: vec![],
         now: 1_000,
@@ -1399,7 +1516,7 @@ fn api_status_widget_sections_degraded_colors_by_status() {
         ("API".to_string(), "degraded_performance".to_string()),
         ("CC".to_string(), "operational".to_string()),
     ];
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components,
         incidents: vec![],
         now: 1_000,
@@ -1424,7 +1541,7 @@ fn compact_components() -> Vec<(String, String)> {
 #[test]
 fn api_status_widget_compact_is_seven_cols() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: compact_components(),
         incidents: vec![],
         now: 1_000,
@@ -1436,7 +1553,7 @@ fn api_status_widget_compact_is_seven_cols() {
 #[test]
 fn api_status_widget_compact_colors_by_component_state() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: compact_components(),
         incidents: vec![],
         now: 1_000,
@@ -1449,7 +1566,7 @@ fn api_status_widget_compact_colors_by_component_state() {
 #[test]
 fn api_status_widget_compact_background_covers_leading_space() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: compact_components(),
         incidents: vec![],
         now: 1_000,
@@ -1461,7 +1578,7 @@ fn api_status_widget_compact_background_covers_leading_space() {
 #[test]
 fn api_status_widget_compact_empty_components_blank() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: vec![],
         incidents: vec![],
         now: 1_000,
@@ -1473,7 +1590,7 @@ fn api_status_widget_compact_empty_components_blank() {
 #[test]
 fn api_status_widget_sparkline_and_sections_both_span_24() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: operational_components(),
         incidents: vec![],
         now: 100_000,
@@ -1495,7 +1612,7 @@ fn api_status_widget_sparkline_and_sections_both_span_24() {
 
 #[test]
 fn api_status_is_compact_below_24() {
-    let widget = ApiStatusWidget {
+    let widget = ApiStatusAggregateWidget {
         components: vec![],
         incidents: vec![],
         now: 1_000,
@@ -1529,6 +1646,73 @@ fn api_status_is_compact_below_24() {
     );
 }
 
+// ─── api_sparkline / api_status_row primitives ─────────────────────────────
+// Task 3: scanline.api_sparkline / scanline.api_status_row (TEMPORARY src —
+// see the TODO on its `native()` arm in mod.rs) decompose the
+// scanline.api_status aggregate's row 0 / row 1 into standalone 1-row
+// widgets. Both share the aggregate's own row-paint helpers
+// (paint_sparkline_row / paint_status_row in api_status.rs) rather than
+// reimplementing them — these tests assert the decomposition contract
+// directly: primitive's 1-row paint equals the aggregate's corresponding
+// row, cell for cell, at more than one width.
+
+fn incidents_bucket_fixture() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({"impact": "minor", "created_at": "1970-01-01T01:30:00Z", "resolved_at": "1970-01-01T01:30:00Z"}),
+        serde_json::json!({"impact": "major", "created_at": "1970-01-01T02:30:00Z", "resolved_at": "1970-01-01T02:30:00Z"}),
+        serde_json::json!({"impact": "critical", "created_at": "1970-01-01T03:30:00Z", "resolved_at": "1970-01-01T03:30:00Z"}),
+    ]
+}
+
+#[test]
+fn api_sparkline_widget_matches_aggregate_row0_bucket_placement() {
+    let palette = ColorConfig::default();
+    let incidents = incidents_bucket_fixture();
+    // now=18_000 (5h) places each incident in a distinct hourly bucket —
+    // the primitive must land them identically to the aggregate.
+    for width in [24, 5] {
+        let aggregate = ApiStatusAggregateWidget {
+            components: vec![],
+            incidents: incidents.clone(),
+            now: 18_000,
+        };
+        let primitive = ApiSparklineWidget {
+            incidents: incidents.clone(),
+            now: 18_000,
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 0, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
+fn degraded_components() -> Vec<(String, String)> {
+    vec![
+        ("claude.ai".to_string(), "operational".to_string()),
+        ("API".to_string(), "degraded_performance".to_string()),
+        ("CC".to_string(), "operational".to_string()),
+    ]
+}
+
+#[test]
+fn api_status_row_widget_matches_aggregate_row1_degraded() {
+    let palette = ColorConfig::default();
+    let components = degraded_components();
+    for width in [24, 7] {
+        let aggregate = ApiStatusAggregateWidget {
+            components: components.clone(),
+            incidents: vec![],
+            now: 1_000,
+        };
+        let primitive = ApiStatusWidget {
+            components: components.clone(),
+        };
+        let agg_row = painted_row(&aggregate, width, 2, 1, &palette);
+        let prim_row = painted_row(&primitive, width, 1, 0, &palette);
+        assert_eq!(prim_row, agg_row, "mismatch at width {width}");
+    }
+}
+
 // ─── native registry ────────────────────────────────────────────────────────
 
 #[test]
@@ -1542,8 +1726,14 @@ fn native_maps_known_sources() {
         "scanline.rate_5h",
         "scanline.rate_7d",
         "scanline.git",
+        "scanline.git_changes",
+        "scanline.git_branch",
         "scanline.workspace",
+        "scanline.claude_changes",
+        "scanline.cwd",
         "scanline.api_status",
+        "scanline.api_sparkline",
+        "scanline.api_status_row",
         "scanline.vim_mode",
         "scanline.messages",
     ] {

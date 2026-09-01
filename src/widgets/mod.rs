@@ -3,8 +3,8 @@
 //! solve (`layout::solve`, Task 7); [`Widget::paint`] draws it into its
 //! solved rect. This module defines the trait, the small value types it
 //! trades in, the map that looks a widget instance up by node index, and
-//! [`native`], the registry that builds the seven built-in widgets from a
-//! `src` string and a [`ScanlineValues`] snapshot.
+//! [`native`], the registry that builds the built-in widgets from a `src`
+//! string and a [`ScanlineValues`] snapshot.
 
 use std::collections::HashMap;
 
@@ -103,14 +103,36 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
         "scanline.git" => Some(Box::new(git::GitWidget {
             git: values.git.clone(),
         })),
+        "scanline.git_changes" => Some(Box::new(git::GitChangesWidget {
+            git: values.git.clone(),
+        })),
+        "scanline.git_branch" => Some(Box::new(git::GitBranchWidget {
+            git: values.git.clone(),
+        })),
         "scanline.workspace" => Some(Box::new(workspace::WorkspaceWidget {
             workspace: values.workspace.clone(),
             now: values.now,
         })),
-        "scanline.api_status" => Some(Box::new(api_status::ApiStatusWidget {
+        "scanline.claude_changes" => Some(Box::new(workspace::ClaudeChangesWidget {
+            workspace: values.workspace.clone(),
+            now: values.now,
+        })),
+        "scanline.cwd" => Some(Box::new(workspace::CwdWidget {
+            workspace: values.workspace.clone(),
+        })),
+        "scanline.api_status" => Some(Box::new(api_status::ApiStatusAggregateWidget {
             components: values.api_status.components.clone(),
             incidents: values.api_status.incidents.clone(),
             now: values.now,
+        })),
+        "scanline.api_sparkline" => Some(Box::new(api_status::ApiSparklineWidget {
+            incidents: values.api_status.incidents.clone(),
+            now: values.now,
+        })),
+        // TODO(Task 5): rename this arm's src to "scanline.api_status" once
+        // `ApiStatusAggregateWidget` (and the arm above) is deleted.
+        "scanline.api_status_row" => Some(Box::new(api_status::ApiStatusWidget {
+            components: values.api_status.components.clone(),
         })),
         "scanline.vim_mode" => Some(Box::new(vim_mode::VimModeWidget {
             mode: values.vim_mode.clone(),

@@ -39,6 +39,52 @@ impl Widget for GitWidget {
     }
 }
 
+/// `scanline.git_changes`: row 0 of [`GitWidget`] (diff stats + dirty dot)
+/// as a standalone 1-row widget. Shares [`top_runs`] with the aggregate —
+/// this is a thin wrapper, not a reimplementation.
+pub struct GitChangesWidget {
+    pub git: GitValues,
+}
+
+impl Widget for GitChangesWidget {
+    fn measure(&self, _avail: Avail) -> Size2 {
+        let palette = ColorConfig::default();
+        let top = top_runs(&self.git, &palette);
+        Size2 {
+            w: runs_width(&top),
+            h: 1,
+        }
+    }
+
+    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        let top = top_runs(&self.git, ctx.palette);
+        paint_runs(canvas, 0, &top);
+    }
+}
+
+/// `scanline.git_branch`: row 1 of [`GitWidget`] (branch/worktree/
+/// ahead-behind) as a standalone 1-row widget. Shares [`bottom_runs`] with
+/// the aggregate — this is a thin wrapper, not a reimplementation.
+pub struct GitBranchWidget {
+    pub git: GitValues,
+}
+
+impl Widget for GitBranchWidget {
+    fn measure(&self, _avail: Avail) -> Size2 {
+        let palette = ColorConfig::default();
+        let bottom = bottom_runs(&self.git, &palette);
+        Size2 {
+            w: runs_width(&bottom),
+            h: 1,
+        }
+    }
+
+    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        let bottom = bottom_runs(&self.git, ctx.palette);
+        paint_runs(canvas, 0, &bottom);
+    }
+}
+
 fn style_fg(fg: crate::color::Rgb) -> CellStyle {
     CellStyle {
         fg: Some(fg),
