@@ -206,10 +206,11 @@ fn generate_virtual_block(exe: &Path, user_defined_virtual: &BTreeSet<(String, S
 
 // ─── generated virtual fields (Task 8) ──────────────────────────────────────
 
-/// Basename of the generated conf.d file — shared between [`generated_path`]
-/// and the `comb_config` `_excluding` reader the skip decision uses, so the
-/// two can never drift apart on what "the generated file" means.
-const GENERATED_FILENAME: &str = "10-scanline.toml";
+/// Basename of the generated conf.d file — shared between [`generated_path`],
+/// the `comb_config` `_excluding` reader the skip decision uses, and Task 9's
+/// carve-out provenance check (`TemplateEngine::from_config`), so none of
+/// them can drift apart on what "the generated file" means.
+pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 
 /// Bumped whenever any primitive's expression text below changes.
 /// `resync_if_needed` compares this against the persisted value and treats a

@@ -13,15 +13,17 @@
 //! resolves everything through a beachcomber [`Source`] (Task 9 wires this
 //! into `main.rs`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ansi;
 use crate::comb::{Fetch, Source};
 use crate::markup::{MarkupError, Node, NodeKind};
+use crate::materialise;
 use crate::style::parse::{DeclTarget, Declaration};
 use crate::style::value::Property;
 use crate::template::TemplateEngine;
 use crate::values::ScanlineValues;
+use crate::widgets::deferred::DeferredWidget;
 use crate::widgets::renderable::RenderableWidget;
 use crate::widgets::template::TemplateWidget;
 use crate::widgets::{self, Widget};
@@ -58,11 +60,13 @@ pub struct ResolvedWidget {
     pub kind: WidgetKind,
     pub origin: Origin,
     pub fetch: Fetch,
-    /// The debug-only native probe result (spec §6): `Some` only when
-    /// [`CombBinder::resolve`] actually asked `source` about a native `src`
-    /// (which it only does when [`crate::debug::is_enabled`]); `None` for
-    /// every non-native widget, and for a native resolved by
-    /// [`NativeBinder`], which never probes at all.
+    /// The native probe result (spec §6): what comb said about a `src` that
+    /// ended up resolving to a native anyway. Since the revision moved
+    /// natives to step 3, comb is asked for *every* src on the way past step
+    /// 2, so this is free rather than an extra round trip — it is still only
+    /// recorded when [`crate::debug::is_enabled`], since nothing but the
+    /// debug line reads it. `None` for every non-native widget, and for a
+    /// native resolved by [`NativeBinder`], which never touches comb at all.
     pub probe: Option<Fetch>,
     pub min_width: Option<u32>,
     pub widget: Box<dyn Widget>,
@@ -73,7 +77,20 @@ pub struct ResolvedWidget {
 /// `plugin-miss` vs. `comb-miss` — see `render.rs`'s per-widget line.
 pub enum Resolution {
     Found(ResolvedWidget),
-    Miss { origin: Origin, fetch: Fetch },
+    /// A virtual field whose expression references `widget.width` (spec
+    /// §3.1): there is no width to evaluate against until the solve has run,
+    /// so the node binds a [`crate::widgets::deferred::DeferredWidget`]
+    /// placeholder now and `render::render` evaluates
+    /// `(provider, field)` between the final solve and paint, via
+    /// [`Binder::resolve_deferred`].
+    Deferred {
+        provider: String,
+        field: String,
+    },
+    Miss {
+        origin: Origin,
+        fetch: Fetch,
+    },
 }
 
 /// [`ResolvedWidget`] minus the widget box: the slot-indexed metadata
@@ -93,8 +110,37 @@ pub struct WidgetMeta {
 
 /// Everything [`bind`] needs from outside the markup tree.
 pub trait Binder {
-    /// Resolves one `<widget src="...">`.
-    fn resolve(&mut self, src: &str) -> Resolution;
+    /// Resolves one `<widget src="...">`. `line`/`col` are the node's
+    /// position, threaded in so an implementation that can fail — a
+    /// user-authored virtual field that doesn't evaluate (spec §3.1's
+    /// loud-failure rule) — returns an error already pointing at the
+    /// offending `layout.html` node, the same shape a broken `<text>`
+    /// template surfaces as.
+    fn resolve(&mut self, src: &str, line: u32, col: u32) -> Result<Resolution, MarkupError>;
+    /// Evaluates a node that [`Self::resolve`] answered
+    /// [`Resolution::Deferred`] for, with `width` (its solved *content*
+    /// width) bound as `widget.width`. Called once per deferred node by
+    /// `render::render`, after the final solve and before paint.
+    ///
+    /// `Ok(None)` is spec §3.1's carve-out at the deferred stage: a
+    /// generated, unmodified default failed for environmental reasons and
+    /// the caller should keep whatever the implementation hands back instead
+    /// — in practice the native, which a `CombBinder` returns as
+    /// `Ok(Some(native))`. `Ok(None)` therefore means "nothing to paint
+    /// here", and the placeholder stays.
+    ///
+    /// Defaulted to `Ok(None)`: only a binder that actually returns
+    /// [`Resolution::Deferred`] ever has this called.
+    fn resolve_deferred(
+        &mut self,
+        _provider: &str,
+        _field: &str,
+        _width: usize,
+        _line: u32,
+        _col: u32,
+    ) -> Result<Option<Box<dyn Widget>>, MarkupError> {
+        Ok(None)
+    }
     /// `(id, src)` pairs for every widget a `<widgets-auto/>` may place.
     /// `bind` filters out any `src` already placed explicitly elsewhere in
     /// the document.
@@ -107,6 +153,11 @@ pub trait Binder {
 /// One collapsed (missed) widget's debug info: `(node index, src, origin,
 /// fetch)` — see [`Bound::misses`].
 pub type MissRecord = (usize, String, Origin, Fetch);
+
+/// One width-deferred widget: `(node index, provider, field)` — see
+/// [`Bound::deferred`]. Node-indexed on the same contract as
+/// [`Bound::misses`].
+pub type DeferredRecord = (usize, String, String);
 
 // ─── Bound ───────────────────────────────────────────────────────────────
 
@@ -122,14 +173,21 @@ pub struct Bound {
     /// Keyed by node index, not `src`, because the same missing `src` may
     /// legally appear on several nodes.
     pub misses: Vec<MissRecord>,
+    /// Every width-deferred widget (spec §3.1), node-indexed on the same
+    /// contract as [`Self::misses`]. Each one already holds a placeholder in
+    /// `widgets` (so it measures and lays out); `render::render` replaces
+    /// that entry after the final solve.
+    pub deferred: Vec<DeferredRecord>,
 }
 
 /// [`Bound::into_parts`]'s split: the widget boxes (slot-indexed), their
-/// metadata (slot-indexed), and the miss records (node-indexed).
+/// metadata (slot-indexed), the miss records and the deferred records (both
+/// node-indexed).
 pub type BoundParts = (
     Vec<Option<Box<dyn Widget>>>,
     Vec<WidgetMeta>,
     Vec<MissRecord>,
+    Vec<DeferredRecord>,
 );
 
 impl Bound {
@@ -149,7 +207,7 @@ impl Bound {
             });
             boxes.push(Some(w.widget));
         }
-        (boxes, metas, self.misses)
+        (boxes, metas, self.misses, self.deferred)
     }
 }
 
@@ -160,6 +218,7 @@ struct BindCtx<'a> {
     binder: &'a mut dyn Binder,
     widgets: Vec<ResolvedWidget>,
     misses: Vec<MissRecord>,
+    deferred: Vec<DeferredRecord>,
     /// Preorder node-index counter — see [`Bound::misses`]'s doc for why
     /// this must match the index `style::cascade::compute` will later
     /// assign to the same (post-expansion) tree.
@@ -187,6 +246,7 @@ pub fn bind(root: &mut Node, binder: &mut dyn Binder) -> Result<Bound, MarkupErr
         binder,
         widgets: Vec::new(),
         misses: Vec::new(),
+        deferred: Vec::new(),
         node_index: 0,
         placed_srcs,
         used_ids,
@@ -195,6 +255,7 @@ pub fn bind(root: &mut Node, binder: &mut dyn Binder) -> Result<Bound, MarkupErr
     Ok(Bound {
         widgets: ctx.widgets,
         misses: ctx.misses,
+        deferred: ctx.deferred,
     })
 }
 
@@ -224,7 +285,7 @@ fn bind_node(node: &mut Node, ctx: &mut BindCtx) -> Result<(), MarkupError> {
 
     match node.kind {
         NodeKind::Text => bind_text(node, ctx)?,
-        NodeKind::Widget => bind_widget(node, this_index, ctx),
+        NodeKind::Widget => bind_widget(node, this_index, ctx)?,
         // Unreachable in practice: a `WidgetsAuto` node is always consumed
         // by `expand_auto_children` on its *parent* before `bind_node` ever
         // visits it directly.
@@ -263,10 +324,12 @@ fn bind_text(node: &mut Node, ctx: &mut BindCtx) -> Result<(), MarkupError> {
     }
 }
 
-/// Step 3 of the plan: resolve one `<widget>`'s `src`.
-fn bind_widget(node: &mut Node, node_index: usize, ctx: &mut BindCtx) {
+/// Step 3 of the plan: resolve one `<widget>`'s `src`. Fallible since the
+/// revision: spec §3.1 makes a user-authored virtual field that fails to
+/// evaluate a positioned load error, not a silent collapse.
+fn bind_widget(node: &mut Node, node_index: usize, ctx: &mut BindCtx) -> Result<(), MarkupError> {
     let src = node.src.as_deref().unwrap_or("").to_string();
-    match ctx.binder.resolve(&src) {
+    match ctx.binder.resolve(&src, node.line, node.col)? {
         Resolution::Found(resolved) => {
             let min_width = resolved.min_width;
             let slot = ctx.widgets.len();
@@ -281,11 +344,31 @@ fn bind_widget(node: &mut Node, node_index: usize, ctx: &mut BindCtx) {
                 });
             }
         }
+        Resolution::Deferred { provider, field } => {
+            // Bound with a flexible placeholder so the solve sizes this node
+            // exactly like the native bar it stands in for; `render::render`
+            // swaps in the evaluated widget once the width is known.
+            let slot = ctx.widgets.len();
+            ctx.widgets.push(ResolvedWidget {
+                kind: WidgetKind::Renderable,
+                origin: Origin::Comb,
+                fetch: Fetch::Hit {
+                    stale: false,
+                    age_ms: 0,
+                },
+                probe: None,
+                min_width: None,
+                widget: Box::new(DeferredWidget),
+            });
+            node.slot = Some(slot);
+            ctx.deferred.push((node_index, provider, field));
+        }
         Resolution::Miss { origin, fetch } => {
             node.collapsed = true;
             ctx.misses.push((node_index, src, origin, fetch));
         }
     }
+    Ok(())
 }
 
 /// Step 1 of the plan: replaces every `<widgets-auto/>` among `node`'s
@@ -360,8 +443,9 @@ pub struct NativeBinder<'a> {
 }
 
 impl Binder for NativeBinder<'_> {
-    fn resolve(&mut self, src: &str) -> Resolution {
-        match widgets::native(src, self.values) {
+    fn resolve(&mut self, src: &str, _line: u32, _col: u32) -> Result<Resolution, MarkupError> {
+        // Natives only: nothing here can fail, and nothing ever defers.
+        Ok(match widgets::native(src, self.values) {
             Some(widget) => Resolution::Found(ResolvedWidget {
                 kind: WidgetKind::Native,
                 origin: Origin::Fallback,
@@ -374,7 +458,7 @@ impl Binder for NativeBinder<'_> {
                 origin: Origin::Comb,
                 fetch: Fetch::Unavailable,
             },
-        }
+        })
     }
 
     fn auto_sources(&mut self) -> Vec<(String, String)> {
@@ -388,10 +472,16 @@ impl Binder for NativeBinder<'_> {
 
 // ─── CombBinder ──────────────────────────────────────────────────────────
 
-/// Resolves every `<widget>` through comb (spec §6 "Binding"): a native
-/// `src` still answers from `values` first (natives never round-trip
-/// through comb — spec §3's native rule); everything else goes through
-/// `source`.
+/// Resolves every `<widget>` through comb, in the revision's spec §3.1
+/// order: (1) a comb **virtual field** of that exact name — user `conf.d`
+/// definitions layered over builtins — evaluated widget-grade, so an
+/// override renders a *coloured* widget and can replace any built-in;
+/// (2) the shipped comb-data shape ladder over a daemon `get`; (3) the Rust
+/// **native**, which is the floor, not the ceiling; (4) collapse.
+///
+/// Natives moved from first check to third with the revision (divergence
+/// D2): a native `src` with no virtual field and no comb data still renders
+/// byte-identically, but a virtual field of the same name now wins.
 pub struct CombBinder<'a> {
     pub values: &'a ScanlineValues,
     pub local: serde_json::Value,
@@ -405,24 +495,40 @@ pub struct CombBinder<'a> {
 }
 
 impl Binder for CombBinder<'_> {
-    fn resolve(&mut self, src: &str) -> Resolution {
-        if let Some(widget) = widgets::native(src, self.values) {
-            // Debug-only probe: `source=` stays `fallback` regardless (a
-            // native's value came from memory, not comb), but render.rs's
-            // extra `comb_probe=` field reports whether comb would also
-            // have answered. With debug off, no probe runs and `probe`
-            // stays `None` — never a stale/misleading `Fetch::Unavailable`.
-            let probe = crate::debug::is_enabled().then(|| self.source.get(src).1);
-            return Resolution::Found(ResolvedWidget {
-                kind: WidgetKind::Native,
-                origin: Origin::Fallback,
-                fetch: Fetch::Unavailable,
-                probe,
-                min_width: None,
-                widget,
-            });
+    fn resolve(&mut self, src: &str, line: u32, col: u32) -> Result<Resolution, MarkupError> {
+        // ── Step 1: virtual field (spec §3.1). Only a two-segment src has
+        // an expressible virtual name — a Complex plugin's `p.widgets.clock`
+        // skips straight to step 2.
+        if let Some((provider, field)) = materialise::split_virtual_key(src) {
+            match self.templates.widget_defers(provider, field) {
+                Some(true) => {
+                    return Ok(Resolution::Deferred {
+                        provider: provider.to_string(),
+                        field: field.to_string(),
+                    });
+                }
+                Some(false) => {
+                    match self.templates.render_widget(
+                        provider,
+                        field,
+                        &self.local,
+                        self.source,
+                        &HashMap::new(),
+                    ) {
+                        Some(Ok(widget)) => {
+                            return Ok(found_virtual(Box::new(widget)));
+                        }
+                        Some(Err(e)) => return Err(virtual_error(src, &e, line, col)),
+                        // The generated-default carve-out fired: fall
+                        // through to steps 2/3 as if nothing were defined.
+                        None => {}
+                    }
+                }
+                None => {}
+            }
         }
 
+        // ── Step 2: the shipped comb-data shape ladder.
         let provider = src.split('.').next().unwrap_or("");
         let origin = if self.plugin_names.contains(provider) {
             Origin::Plugin
@@ -430,11 +536,54 @@ impl Binder for CombBinder<'_> {
             Origin::Comb
         };
         let (value, fetch) = self.source.get(src);
-        let Some(value) = value else {
-            return Resolution::Miss { origin, fetch };
-        };
+        if let Some(value) = value
+            && let Resolution::Found(resolved) = resolve_value(value, origin, fetch.clone())
+        {
+            return Ok(Resolution::Found(resolved));
+        }
 
-        resolve_value(value, origin, fetch)
+        // ── Step 3: the native fallback. `source=` stays `fallback` (a
+        // native's value came from memory, not comb); render.rs's extra
+        // `comb_probe=` field reports what step 2's `get` said, which is now
+        // the same question the old debug-only probe used to ask — and free,
+        // since step 2 already asked it.
+        if let Some(widget) = widgets::native(src, self.values) {
+            return Ok(Resolution::Found(ResolvedWidget {
+                kind: WidgetKind::Native,
+                origin: Origin::Fallback,
+                fetch: Fetch::Unavailable,
+                probe: crate::debug::is_enabled().then(|| fetch.clone()),
+                min_width: None,
+                widget,
+            }));
+        }
+
+        // ── Step 4: collapse.
+        Ok(Resolution::Miss { origin, fetch })
+    }
+
+    fn resolve_deferred(
+        &mut self,
+        provider: &str,
+        field: &str,
+        width: usize,
+        line: u32,
+        col: u32,
+    ) -> Result<Option<Box<dyn Widget>>, MarkupError> {
+        let mut extra = HashMap::new();
+        extra.insert("widget.width".to_string(), serde_json::json!(width));
+        match self
+            .templates
+            .render_widget(provider, field, &self.local, self.source, &extra)
+        {
+            Some(Ok(widget)) => Ok(Some(Box::new(widget))),
+            Some(Err(e)) => Err(virtual_error(&format!("{provider}.{field}"), &e, line, col)),
+            // Carve-out at the deferred stage: the generated default failed
+            // for environmental reasons, so this node falls back to its
+            // native — sound here because the node was never collapsed, its
+            // rect exists, and a native paints by rect.
+            None => Ok(widgets::native(&format!("{provider}.{field}"), self.values)),
+        }
     }
 
     fn auto_sources(&mut self) -> Vec<(String, String)> {
@@ -443,6 +592,33 @@ impl Binder for CombBinder<'_> {
 
     fn render_text(&mut self, template: &str) -> Result<String, String> {
         self.templates.render(template, &self.local, self.source)
+    }
+}
+
+/// A step-1 hit: freshly evaluated from comb *config*, so `origin` is
+/// [`Origin::Comb`] and `fetch` a zero-age hit — the debug line reads
+/// `comb-hit`, which is what a virtual field is.
+fn found_virtual(widget: Box<dyn Widget>) -> Resolution {
+    Resolution::Found(ResolvedWidget {
+        kind: WidgetKind::Renderable,
+        origin: Origin::Comb,
+        fetch: Fetch::Hit {
+            stale: false,
+            age_ms: 0,
+        },
+        probe: None,
+        min_width: None,
+        widget,
+    })
+}
+
+/// Positions a widget-grade eval failure at the `<widget>` node that named
+/// it — spec §3.1's loud-failure rule, same shape as a broken `<text>`.
+fn virtual_error(src: &str, message: &str, line: u32, col: u32) -> MarkupError {
+    MarkupError {
+        line,
+        col,
+        message: format!("widget {src}: {message}"),
     }
 }
 

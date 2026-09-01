@@ -16,6 +16,7 @@ use crate::values::ScanlineValues;
 pub mod api_status;
 pub mod bar;
 pub mod context;
+pub mod deferred;
 pub mod git;
 pub mod messages;
 pub mod rate;

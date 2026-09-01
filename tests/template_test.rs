@@ -492,6 +492,136 @@ fn bool_rendering_differs_between_single_tag_and_multi_tag_paths() {
     assert_eq!(multi_tag, "[True]");
 }
 
+// ─── Task 9: widget-grade eval (`render_widget`) ────────────────────────────
+
+fn widget_engine(provider: &str, field: &str, expr: &str) -> TemplateEngine {
+    TemplateEngine::new(
+        vec![((provider.to_string(), field.to_string()), expr.to_string())],
+        HashMap::new(),
+    )
+}
+
+fn cells_text(cells: &[claude_scanline::grid::Cell]) -> String {
+    cells.iter().map(|c| c.ch).collect()
+}
+
+#[test]
+fn render_widget_is_none_when_no_virtual_field_exists() {
+    let eng = engine();
+    let mut source = MapSource::default();
+    assert!(
+        eng.render_widget("p", "nope", &json!({}), &mut source, &HashMap::new())
+            .is_none()
+    );
+}
+
+#[test]
+fn render_widget_keeps_sgr_where_render_strips_it() {
+    // Fragment grade vs. text grade (spec §3.1): the same expression through
+    // the widget path keeps its colour, through the `<text>` path loses it.
+    let expr = r"{{ '\x1b[38;2;255;0;0mRED' }}";
+    let eng = widget_engine("scanline", "git_branch", expr);
+    let mut source = MapSource::default();
+
+    let widget = eng
+        .render_widget(
+            "scanline",
+            "git_branch",
+            &json!({}),
+            &mut source,
+            &HashMap::new(),
+        )
+        .expect("the virtual field exists")
+        .expect("it evaluates");
+    assert_eq!(cells_text(&widget.cells), "RED");
+    assert_eq!(
+        widget.cells[0].style.fg,
+        Some(claude_scanline::color::Rgb(255, 0, 0)),
+        "the SGR colour must survive fragment-grade parsing"
+    );
+
+    // Same expression rendered as `<text>`: text grade strips the ESC, so
+    // the escape's visible remnant is all that is left and no colour lands.
+    let text = eng.render(expr, &json!({}), &mut source).unwrap();
+    assert_eq!(text, "[38;2;255;0;0mRED");
+}
+
+#[test]
+fn render_widget_coerces_a_typed_result_through_render_data() {
+    // A non-string evaluation result goes through `render_data` and has its
+    // newlines joined to spaces before fragment parsing (spec §3.1 "Typed
+    // results").
+    let eng = widget_engine("p", "obj", r#"{{ cache.x }}"#);
+    let mut source = MapSource::with("x", json!({"a": 1, "b": 2}));
+    let widget = eng
+        .render_widget("p", "obj", &json!({}), &mut source, &HashMap::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!(cells_text(&widget.cells), "a=1 b=2");
+}
+
+#[test]
+fn render_widget_resolves_scanline_refs_from_local_without_a_fetch() {
+    let eng = widget_engine("scanline", "branch", "{{ scanline.git.branch }}");
+    let mut spy = SpySource::default();
+    let local = json!({"git": {"branch": "main"}});
+    let widget = eng
+        .render_widget("scanline", "branch", &local, &mut spy, &HashMap::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!(cells_text(&widget.cells), "main");
+    assert!(spy.calls.is_empty(), "scanline.* must never round-trip");
+}
+
+#[test]
+fn render_widget_never_fetches_widget_keys_from_the_daemon() {
+    let eng = widget_engine("p", "w", "{{ '<' ~ widget.width ~ '>' }}");
+    let mut spy = SpySource::default();
+    let mut extra = HashMap::new();
+    extra.insert("widget.width".to_string(), json!(12));
+    let widget = eng
+        .render_widget("p", "w", &json!({}), &mut spy, &extra)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cells_text(&widget.cells), "<12>");
+    assert!(
+        !spy.calls.iter().any(|k| k.starts_with("widget")),
+        "widget.* is an eval-context binding, never a daemon key: {:?}",
+        spy.calls
+    );
+}
+
+#[test]
+fn widget_defers_reports_the_width_reference() {
+    let eng = TemplateEngine::new(
+        vec![
+            (
+                ("p".to_string(), "bar".to_string()),
+                "{{ widget.width }}".to_string(),
+            ),
+            (
+                ("p".to_string(), "text".to_string()),
+                "{{ 'hi' }}".to_string(),
+            ),
+        ],
+        HashMap::new(),
+    );
+    assert_eq!(eng.widget_defers("p", "bar"), Some(true));
+    assert_eq!(eng.widget_defers("p", "text"), Some(false));
+    assert_eq!(eng.widget_defers("p", "absent"), None);
+}
+
+#[test]
+fn render_widget_eval_error_is_loud_for_a_user_definition() {
+    let eng = widget_engine("p", "broken", "{{ x + }}");
+    let mut source = MapSource::default();
+    let err = match eng.render_widget("p", "broken", &json!({}), &mut source, &HashMap::new()) {
+        Some(Err(e)) => e,
+        _ => panic!("a broken expression must not be swallowed"),
+    };
+    assert!(err.contains("compile error"), "got {err:?}");
+}
+
 #[test]
 fn cached_source_memoises_repeated_gets() {
     let mut spy = SpySource {

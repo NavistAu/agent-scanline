@@ -13,21 +13,44 @@
 //! The whole payload is `{{ cache.scanline }}` (a `cache.P` provider ref); a
 //! bare `{{ scanline }}` is not dotted, so it is not a ref at all — it
 //! renders as an ordinary undefined top-level variable, i.e. empty.
+//!
+//! [`TemplateEngine::render_widget`] is the *widget*-grade sibling of
+//! [`TemplateEngine::render`] (spec §3.1 step 1): same data pathway, but
+//! exec-enabled, `widget.*` supplied by the caller instead of fetched, and
+//! the result fragment-parsed rather than text-sanitised — so a virtual
+//! field renders a coloured widget while a `<text>` template stays plain.
 
 use crate::ansi;
 use crate::comb::Source;
+use crate::comb_config::SourcedVirtualField;
+use crate::materialise;
+use crate::widgets::renderable::RenderableWidget;
 use libbeachcomber::eval::{self, Form};
 use libbeachcomber::render::render_data;
-use libbeachcomber::virtual_fields::{EvalContext, VirtualFields};
-use std::collections::HashMap;
+use libbeachcomber::virtual_fields::{EvalContext, Ref, VirtualFields};
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::path::PathBuf;
 
 // ─── TemplateEngine ─────────────────────────────────────────────────────────
 
-/// Evaluates value expressions and templates for `<text>` nodes.
+/// Evaluates value expressions and templates for `<text>` nodes, and — via
+/// [`Self::render_widget`] — the widget-grade path every `<widget src>` goes
+/// through first (spec §3.1 step 1).
 pub struct TemplateEngine {
     vf: VirtualFields,
     env_vars: HashMap<String, String>,
+    /// The `(provider, field)` pairs whose *effective* definition came from
+    /// the generated `10-scanline.toml`. Half of the loud-failure carve-out
+    /// (spec §3.1): the other half is byte equality against
+    /// [`materialise::generated_virtual_stanza`].
+    generated: HashSet<(String, String)>,
+    /// The executable path the generated expressions are expected to embed —
+    /// `std::env::current_exe()` in production, since that is what
+    /// `materialise::resync_if_needed` writes into the file (and a moved
+    /// binary is itself a regeneration trigger). Overridable via
+    /// [`Self::with_exe`] so a test can pin a path without moving a binary.
+    exe: PathBuf,
 }
 
 impl TemplateEngine {
@@ -39,6 +62,10 @@ impl TemplateEngine {
     /// per-render in [`Self::render`] — so `{{ env.X | truncate(n) }}`
     /// counts visible characters for an env value exactly like it does for
     /// a provider field.
+    ///
+    /// No definition built this way carries provenance, so none of them is
+    /// treated as a generated default — every eval failure is loud. Use
+    /// [`Self::from_config`] for the real config-dir read.
     pub fn new(
         user_virtual: Vec<((String, String), String)>,
         env_vars: HashMap<String, String>,
@@ -50,7 +77,42 @@ impl TemplateEngine {
         Self {
             vf: VirtualFields::with_config_overrides(user_virtual),
             env_vars,
+            generated: HashSet::new(),
+            exe: std::env::current_exe().unwrap_or_default(),
         }
+    }
+
+    /// [`Self::new`] from `comb_config`'s provenance-carrying reader: every
+    /// definition whose winning file is the generated
+    /// [`materialise::GENERATED_FILENAME`] is recorded as generated, which is
+    /// the provenance half of spec §3.1's loud-failure carve-out.
+    pub fn from_config(
+        user_virtual: Vec<SourcedVirtualField>,
+        env_vars: HashMap<String, String>,
+    ) -> Self {
+        let generated: HashSet<(String, String)> = user_virtual
+            .iter()
+            .filter(|(_key, (_expr, file))| {
+                file.file_name().and_then(|n| n.to_str()) == Some(materialise::GENERATED_FILENAME)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let fields = user_virtual
+            .into_iter()
+            .map(|(key, (expr, _file))| (key, expr))
+            .collect();
+        Self {
+            generated,
+            ..Self::new(fields, env_vars)
+        }
+    }
+
+    /// Pins the executable path the carve-out's byte comparison splices into
+    /// [`materialise::generated_virtual_stanza`]. Defaults to
+    /// `std::env::current_exe()`.
+    pub fn with_exe(mut self, exe: PathBuf) -> Self {
+        self.exe = exe;
+        self
     }
 
     /// Whether `text` is a template that needs evaluation, as opposed to
@@ -115,6 +177,141 @@ impl TemplateEngine {
         text = text.replace('\n', " ");
         Ok(ansi::sanitize_text(&text))
     }
+
+    // ─── widget grade (spec §3.1 step 1) ────────────────────────────────
+
+    /// Whether `(provider, field)` is a virtual field, and if so whether its
+    /// expression references `widget.width` — i.e. whether the node must
+    /// defer to the post-solve pass (spec §3.1 "Width-dependent widgets
+    /// defer to post-solve"). `None` when no such virtual field exists.
+    ///
+    /// Detection is [`eval::discover_refs`] over *this* expression only, per
+    /// the plan: a width reference reached indirectly, through another
+    /// virtual field this one calls, is not detected and evaluates at bind
+    /// time with `widget.width` unbound (falsy). Every generated default
+    /// names `widget.width` directly.
+    pub fn widget_defers(&self, provider: &str, field: &str) -> Option<bool> {
+        let expr = self.vf.expression(provider, field)?;
+        Some(
+            eval::discover_refs(expr)
+                .iter()
+                .any(|r| matches!(r, Ref::Resolved(p, f) if p == "widget" && f == "width")),
+        )
+    }
+
+    /// Renders the `(provider, field)` virtual field as a *widget* — spec
+    /// §3.1 step 1's widget-grade eval, the coloured sibling of
+    /// [`Self::render`].
+    ///
+    /// Shares `render`'s whole data pathway (`daemon_refs` →
+    /// `fetch_daemon_data` → `evaluate`, `scanline.*` answered in-process
+    /// from `local`, every other ref sanitised text-grade on the way in),
+    /// and differs from it in exactly four ways:
+    ///
+    /// - `extra` is pre-seeded into the eval data, keyed the way daemon data
+    ///   is (`"widget.width"` → a number). Every `widget.*` key is filtered
+    ///   *out* of the fetch closure: `widget.*` is an eval-context binding
+    ///   scanline supplies, never a daemon provider (spec §3.1's namespace
+    ///   rule), so it is never forwarded.
+    /// - the context is exec-enabled ([`EvalContext::with_exec`]) — the
+    ///   generated defaults compose `claude-scanline render …` through
+    ///   `exec()`, and a virtual field is trusted config, the same surface
+    ///   `comb eval` gives a shell.
+    /// - the result is parsed by [`ansi::parse_fragment`] (fragment grade:
+    ///   SGR kept, everything else dropped) instead of `sanitize_text`, so a
+    ///   virtual field renders a *coloured* widget.
+    /// - a non-string result is coerced through
+    ///   [`render_data`] first, newlines joined to spaces as in the text
+    ///   path (spec §3.1 "Typed results"). No type is an error.
+    ///
+    /// `None` means "no widget here, fall through": either `(provider,
+    /// field)` names no virtual field at all, or it named a *generated,
+    /// unmodified* default that failed to evaluate — spec §3.1's carve-out,
+    /// which requires both generated provenance and byte equality with
+    /// [`materialise::generated_virtual_stanza`]. `Some(Err(msg))` is a
+    /// user-authored definition that failed: loud, positioned by the caller.
+    pub fn render_widget(
+        &self,
+        provider: &str,
+        field: &str,
+        local: &serde_json::Value,
+        source: &mut dyn Source,
+        extra: &HashMap<String, serde_json::Value>,
+    ) -> Option<Result<RenderableWidget, String>> {
+        let expr = self.vf.expression(provider, field)?.to_string();
+        match self.eval_widget(&expr, local, source, extra) {
+            Ok(cells) => Some(Ok(RenderableWidget { cells })),
+            Err(e) if self.is_generated_default(provider, field, &expr) => {
+                crate::debug_log!(
+                    "bind: generated default {provider}.{field} failed to evaluate ({e}) — \
+                     falling through to the native"
+                );
+                None
+            }
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    /// The eval half of [`Self::render_widget`], split out so the carve-out
+    /// decision sits in one place above.
+    fn eval_widget(
+        &self,
+        expr: &str,
+        local: &serde_json::Value,
+        source: &mut dyn Source,
+        extra: &HashMap<String, serde_json::Value>,
+    ) -> Result<Vec<crate::grid::Cell>, String> {
+        let refs = eval::daemon_refs(expr, &self.vf)?;
+
+        // Same `Infallible` closure contract as `render`: every miss is
+        // `Ok(None)`, so the `unwrap` can't panic.
+        let mut daemon_data = eval::fetch_daemon_data::<Infallible>(&refs, |key| {
+            Ok(if is_widget_key(key) {
+                // Supplied by `extra` below, never fetched.
+                None
+            } else if is_scanline_key(key) {
+                scanline_local(local, key).map(sanitize_value)
+            } else {
+                let (value, _fetch) = source.get(key);
+                value.map(sanitize_value)
+            })
+        })
+        .unwrap();
+        for (key, value) in extra {
+            daemon_data.insert(key.clone(), value.clone());
+        }
+
+        let ctx = EvalContext::new(&self.env_vars, &daemon_data).with_exec();
+        let value = eval::evaluate(expr, &self.vf, &ctx)?;
+
+        let text = match value {
+            serde_json::Value::String(s) => s,
+            other => render_data(Some(&other)),
+        };
+        // Same one-row constraint as the text path — see `render`.
+        Ok(ansi::parse_fragment(&text.replace('\n', " ")))
+    }
+
+    /// Spec §3.1's carve-out predicate: provenance AND bytes. The effective
+    /// definition must have come from the generated `10-scanline.toml`
+    /// *and* byte-equal the stanza this binary would generate for the same
+    /// pair. A copy the user layered from their own file fails the first
+    /// test even when byte-identical; an edited copy still sitting in the
+    /// generated file fails the second.
+    fn is_generated_default(&self, provider: &str, field: &str, expr: &str) -> bool {
+        self.generated
+            .contains(&(provider.to_string(), field.to_string()))
+            && materialise::generated_virtual_stanza(provider, field, &self.exe).as_deref()
+                == Some(expr)
+    }
+}
+
+/// Whether `key` names the `widget` eval-context namespace scanline supplies
+/// itself (spec §3.1: `widget.*` shadows any provider of that name and is
+/// never a daemon fetch — `widget` is a reserved provider name for exactly
+/// this reason).
+fn is_widget_key(key: &str) -> bool {
+    key == "widget" || key.starts_with("widget.")
 }
 
 /// Whether `key` (as `fetch_daemon_data` spells it — `"p"` or `"p.f"`)

@@ -7,8 +7,12 @@ use serde_json::json;
 use claude_scanline::bind::{
     Binder, CombBinder, NativeBinder, Origin, Resolution, WidgetKind, bind,
 };
+use claude_scanline::collect;
+use claude_scanline::color::Rgb;
 use claude_scanline::comb::{Fetch, MapSource, Source};
-use claude_scanline::markup::{NodeKind, parse_layout};
+use claude_scanline::config::AppConfig;
+use claude_scanline::markup::{MarkupError, NodeKind, parse_layout};
+use claude_scanline::materialise;
 use claude_scanline::render::{RenderInput, render};
 use claude_scanline::style::cascade::{StyledTree, compute};
 use claude_scanline::style::parse::parse_stylesheet;
@@ -25,11 +29,11 @@ struct StubBinder {
 }
 
 impl Binder for StubBinder {
-    fn resolve(&mut self, _src: &str) -> Resolution {
-        Resolution::Miss {
+    fn resolve(&mut self, _src: &str, _line: u32, _col: u32) -> Result<Resolution, MarkupError> {
+        Ok(Resolution::Miss {
             origin: Origin::Comb,
             fetch: Fetch::Unavailable,
-        }
+        })
     }
 
     fn auto_sources(&mut self) -> Vec<(String, String)> {
@@ -193,12 +197,12 @@ fn plugin_string_value_is_renderable() {
         plugin_names,
     };
 
-    match binder.resolve("chronoclaude.value") {
+    match binder.resolve("chronoclaude.value", 1, 1).unwrap() {
         Resolution::Found(w) => {
             assert_eq!(w.kind, WidgetKind::Renderable);
             assert_eq!(w.origin, Origin::Plugin);
         }
-        Resolution::Miss { .. } => panic!("expected a hit"),
+        _ => panic!("expected a hit"),
     }
 }
 
@@ -216,12 +220,12 @@ fn non_plugin_string_value_is_template() {
         plugin_names: HashSet::new(),
     };
 
-    match binder.resolve("virtualp.label") {
+    match binder.resolve("virtualp.label", 1, 1).unwrap() {
         Resolution::Found(w) => {
             assert_eq!(w.kind, WidgetKind::Template);
             assert_eq!(w.origin, Origin::Comb);
         }
-        Resolution::Miss { .. } => panic!("expected a hit"),
+        _ => panic!("expected a hit"),
     }
 }
 
@@ -242,12 +246,12 @@ fn object_kind_template_and_min_width_default() {
         plugin_names: HashSet::new(),
     };
 
-    match binder.resolve("p.widgets.clock") {
+    match binder.resolve("p.widgets.clock", 1, 1).unwrap() {
         Resolution::Found(w) => {
             assert_eq!(w.kind, WidgetKind::Template);
             assert_eq!(w.min_width, Some(5));
         }
-        Resolution::Miss { .. } => panic!("expected a hit"),
+        _ => panic!("expected a hit"),
     }
 }
 
@@ -363,7 +367,7 @@ fn resolve_value_decision_table() {
         };
 
         let src = format!("{}.field", case.provider);
-        match binder.resolve(&src) {
+        match binder.resolve(&src, 1, 1).unwrap() {
             Resolution::Found(w) => {
                 assert_eq!(
                     Some(w.kind),
@@ -372,7 +376,7 @@ fn resolve_value_decision_table() {
                     case.name
                 );
             }
-            Resolution::Miss { .. } => {
+            _ => {
                 assert_eq!(None, case.expect, "case {:?}: expected a hit", case.name);
             }
         }
@@ -404,6 +408,297 @@ fn collapsed_plugin_miss_carries_plugin_origin() {
     assert_eq!(src, "chronoclaude.widgets.missing");
     assert_eq!(*origin, Origin::Plugin);
     assert_eq!(*fetch, Fetch::Miss);
+}
+
+// ─── Task 9: virtual-field-first resolution ──────────────────────────────
+
+/// A `TemplateEngine` reading `dir` as beachcomber's config directory —
+/// `config.toml` + `conf.d/*.toml`, with provenance, exactly as `main.rs`
+/// builds it from the real config dir.
+fn engine_for(dir: &std::path::Path) -> TemplateEngine {
+    TemplateEngine::from_config(
+        claude_scanline::comb_config::user_virtual_fields_in_sourced(dir),
+        HashMap::new(),
+    )
+}
+
+fn comb_binder<'a>(
+    values: &'a ScanlineValues,
+    source: &'a mut dyn Source,
+    templates: &'a TemplateEngine,
+) -> CombBinder<'a> {
+    CombBinder {
+        values,
+        local: json!({}),
+        source,
+        templates,
+        auto: Vec::new(),
+        plugin_names: HashSet::new(),
+    }
+}
+
+/// Renders `layout` at `width` through a `CombBinder` over `source`.
+fn render_with(
+    values: &ScanlineValues,
+    source: &mut dyn Source,
+    templates: &TemplateEngine,
+    local: serde_json::Value,
+    layout: &str,
+    width: usize,
+) -> claude_scanline::render::RenderOutput {
+    let mut binder = CombBinder {
+        values,
+        local,
+        source,
+        templates,
+        auto: Vec::new(),
+        plugin_names: HashSet::new(),
+    };
+    let mut input = RenderInput {
+        layout_src: layout,
+        style_src: "",
+        defaults: &[],
+        width,
+        binder: &mut binder,
+    };
+    render(&mut input).expect("render")
+}
+
+#[test]
+fn virtual_field_overrides_a_native_as_a_coloured_renderable() {
+    let dir = tempfile::TempDir::new().unwrap();
+    // `\\x1b` in this raw string reaches TOML as `\\x1b`, which unescapes to
+    // the jinja escape `\x1b` — no literal control byte in the config file.
+    std::fs::write(
+        dir.path().join("config.toml"),
+        r#"[providers.scanline.virtual]
+git_branch = "{{ '\\x1b[38;2;255;0;0mRED' }}"
+"#,
+    )
+    .unwrap();
+
+    let values = ScanlineValues::default();
+    let mut source = MapSource::default();
+    let templates = engine_for(dir.path());
+
+    let mut binder = comb_binder(&values, &mut source, &templates);
+    match binder.resolve("scanline.git_branch", 1, 1).unwrap() {
+        Resolution::Found(w) => assert_eq!(w.kind, WidgetKind::Renderable),
+        _ => panic!("a virtual field must win over the native"),
+    }
+
+    let out = render_with(
+        &values,
+        &mut source,
+        &templates,
+        json!({}),
+        r#"<statusline><widget id="b" src="scanline.git_branch"/></statusline>"#,
+        40,
+    );
+    let red = (0..out.grid.width())
+        .filter_map(|x| out.grid.get(x, 0))
+        .any(|c| c.ch == 'R' && c.style.fg == Some(Rgb(255, 0, 0)));
+    assert!(red, "the fragment's SGR colour must land in the cells");
+}
+
+#[test]
+fn broken_user_override_aborts_with_a_positioned_error() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[providers.scanline.virtual]\ngit_branch = \"{{ x + }}\"\n",
+    )
+    .unwrap();
+
+    let layout = "<statusline>\n  <widget id=\"b\" src=\"scanline.git_branch\"/>\n</statusline>";
+    let mut root = parse_layout(layout).unwrap();
+    let expected_line = root.children[0].line;
+    let expected_col = root.children[0].col;
+
+    let values = ScanlineValues::default();
+    let mut source = MapSource::default();
+    let templates = engine_for(dir.path());
+    let mut binder = comb_binder(&values, &mut source, &templates);
+
+    let err = match bind(&mut root, &mut binder) {
+        Ok(_) => panic!("a broken override must be loud"),
+        Err(e) => e,
+    };
+    assert_eq!(err.line, expected_line);
+    assert_eq!(err.col, expected_col);
+    assert!(
+        err.message.contains("scanline.git_branch"),
+        "the error should name the src, got {:?}",
+        err.message
+    );
+}
+
+#[test]
+fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
+    // The real generated file, written for an exe path that doesn't exist:
+    // every expression's `exec()` fails to spawn. Provenance (the generated
+    // filename) plus byte equality against `generated_virtual_stanza` is the
+    // carve-out — the statusline must fall back to the native silently.
+    let dir = tempfile::TempDir::new().unwrap();
+    let conf_d = dir.path().join("conf.d");
+    std::fs::create_dir_all(&conf_d).unwrap();
+    let bogus = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
+    let content = materialise::generate(
+        &[],
+        &HashMap::new(),
+        &std::collections::BTreeSet::new(),
+        &bogus,
+        &std::collections::BTreeSet::new(),
+    );
+    std::fs::write(conf_d.join("10-scanline.toml"), content).unwrap();
+
+    let values = ScanlineValues::default();
+    let local = collect::put_payload(&values, "", &AppConfig::default());
+    let mut source = MapSource::default();
+    let templates = engine_for(dir.path()).with_exe(bogus);
+
+    let mut binder = CombBinder {
+        values: &values,
+        local: local.clone(),
+        source: &mut source,
+        templates: &templates,
+        auto: Vec::new(),
+        plugin_names: HashSet::new(),
+    };
+    match binder.resolve("scanline.git_branch", 1, 1).unwrap() {
+        Resolution::Found(w) => assert_eq!(
+            w.kind,
+            WidgetKind::Native,
+            "a failing generated default falls through to the native"
+        ),
+        _ => panic!("expected the native fallback, not a collapse"),
+    }
+
+    // And the whole statusline still renders, natives included.
+    let out = render_with(
+        &values,
+        &mut source,
+        &templates,
+        local.clone(),
+        r#"<statusline><widget id="b" src="scanline.git_branch"/></statusline>"#,
+        40,
+    );
+    assert_eq!(out.rows.len(), 1);
+
+    // The other half of the carve-out, and the proof the definition above is
+    // really being found and evaluated rather than silently absent: pin a
+    // *different* exe, so the same generated file no longer byte-equals what
+    // this binary would generate, and the identical failure becomes loud.
+    let mismatched =
+        engine_for(dir.path()).with_exe(std::path::PathBuf::from("/nonexistent/other"));
+    let mut binder = CombBinder {
+        values: &values,
+        local,
+        source: &mut source,
+        templates: &mismatched,
+        auto: Vec::new(),
+        plugin_names: HashSet::new(),
+    };
+    assert!(
+        binder.resolve("scanline.git_branch", 1, 1).is_err(),
+        "an expression that doesn't byte-equal the generated stanza is an edit, and loud"
+    );
+}
+
+#[test]
+fn user_authored_copy_of_a_generated_default_is_loud() {
+    // Byte-identical to the generated stanza, but layered from the user's
+    // own config.toml: provenance makes it user-authored, so it fails loud.
+    let dir = tempfile::TempDir::new().unwrap();
+    let bogus = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
+    let expr = materialise::generated_virtual_stanza("scanline", "git_branch", &bogus).unwrap();
+    let mut table = toml::value::Table::new();
+    let mut virt = toml::value::Table::new();
+    virt.insert("git_branch".to_string(), toml::Value::String(expr));
+    let mut scanline = toml::value::Table::new();
+    scanline.insert("virtual".to_string(), toml::Value::Table(virt));
+    let mut providers = toml::value::Table::new();
+    providers.insert("scanline".to_string(), toml::Value::Table(scanline));
+    table.insert("providers".to_string(), toml::Value::Table(providers));
+    std::fs::write(
+        dir.path().join("config.toml"),
+        toml::to_string(&toml::Value::Table(table)).unwrap(),
+    )
+    .unwrap();
+
+    let values = ScanlineValues::default();
+    let local = collect::put_payload(&values, "", &AppConfig::default());
+    let mut source = MapSource::default();
+    let templates = engine_for(dir.path()).with_exe(bogus);
+    let mut binder = CombBinder {
+        values: &values,
+        local,
+        source: &mut source,
+        templates: &templates,
+        auto: Vec::new(),
+        plugin_names: HashSet::new(),
+    };
+    assert!(
+        binder.resolve("scanline.git_branch", 3, 5).is_err(),
+        "a user-file copy of the generated default is an override like any other"
+    );
+}
+
+#[test]
+fn width_referencing_virtual_field_defers_and_receives_the_solved_width() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[providers.scanline.virtual]\ngit_branch = \"{{ '<' ~ widget.width ~ '>' }}\"\n",
+    )
+    .unwrap();
+
+    let values = ScanlineValues::default();
+    let mut source = MapSource::default();
+    let templates = engine_for(dir.path());
+
+    // Bind alone reports the node as deferred, with no widget resolved yet.
+    let layout =
+        r#"<statusline><widget id="b" src="scanline.git_branch" style="width: 12"/></statusline>"#;
+    let mut root = parse_layout(layout).unwrap();
+    {
+        let mut binder = comb_binder(&values, &mut source, &templates);
+        let bound = bind(&mut root, &mut binder).unwrap();
+        assert_eq!(bound.deferred.len(), 1);
+        assert_eq!(
+            bound.deferred[0],
+            (1, "scanline".to_string(), "git_branch".to_string())
+        );
+    }
+
+    // The full pipeline evaluates it after the solve, at the solved width.
+    let out = render_with(&values, &mut source, &templates, json!({}), layout, 40);
+    assert!(
+        out.rows[0].contains("<12>"),
+        "expected the solved content width, got {:?}",
+        out.rows
+    );
+}
+
+#[test]
+fn multi_segment_src_skips_the_virtual_field_step() {
+    // Beachcomber virtual fields are strictly `(provider, field)` pairs, so
+    // a Complex plugin's per-key src has no expressible virtual name.
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[providers.p.virtual]\nwidgets = \"{{ 'never' }}\"\n",
+    )
+    .unwrap();
+
+    let values = ScanlineValues::default();
+    let mut source = MapSource::with("p", json!({"widgets": {"clock": "12:00"}}));
+    let templates = engine_for(dir.path());
+    let mut binder = comb_binder(&values, &mut source, &templates);
+    match binder.resolve("p.widgets.clock", 1, 1).unwrap() {
+        Resolution::Found(w) => assert_eq!(w.kind, WidgetKind::Template),
+        _ => panic!("expected the comb-data ladder to answer"),
+    }
 }
 
 // ─── end to end ──────────────────────────────────────────────────────────

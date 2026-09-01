@@ -607,7 +607,11 @@ fn run_comb_pipeline(
     let mut root = parse_layout(layout_src).expect("parse plugin-layout.html");
     let sheet = parse_stylesheet(style_src).expect("parse plugin stylesheet");
     let bound = bind(&mut root, &mut binder).expect("bind plugin widgets");
-    let (mut widget_boxes, _metas, _misses) = bound.into_parts();
+    let (mut widget_boxes, _metas, _misses, deferred) = bound.into_parts();
+    assert!(
+        deferred.is_empty(),
+        "the plugin fixture defines no virtual fields, so nothing can defer on widget.width"
+    );
 
     let mut widths: ContainerWidths = std::collections::HashMap::new();
     widths.insert(0, root_width);

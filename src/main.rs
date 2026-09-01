@@ -216,8 +216,12 @@ fn main() {
     );
 
     // Step 4.
-    let templates = TemplateEngine::new(
-        comb_config::user_virtual_fields(),
+    // `_sourced` rather than the plain reader: the widget path needs each
+    // definition's provenance to tell a generated default (silent fallback
+    // on an environmental failure) from a user override (loud) — spec §3.1's
+    // carve-out.
+    let templates = TemplateEngine::from_config(
+        comb_config::user_virtual_fields_sourced(),
         std::env::vars().collect(),
     );
 

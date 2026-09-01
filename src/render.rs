@@ -156,7 +156,7 @@ pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
     let bound = bind(&mut root, input.binder)?;
     let bind_us = t_bind.elapsed().as_micros();
 
-    let (mut widget_boxes, metas, misses) = bound.into_parts();
+    let (mut widget_boxes, metas, misses, deferred) = bound.into_parts();
 
     let mut widths: ContainerWidths = HashMap::new();
     widths.insert(0, input.width);
@@ -170,7 +170,7 @@ pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
     // the comment further down), and each widget box can only be moved out
     // of `widget_boxes` once — plan 1 Task 9's per-pass "rebuild" no longer
     // applies now that the boxes themselves are `bind`'s to hand out.
-    let widget_map = build_widget_map(&cascade1.tree, &mut widget_boxes);
+    let mut widget_map = build_widget_map(&cascade1.tree, &mut widget_boxes);
 
     let t_solve = Instant::now();
     let solved1 = solve(&cascade1.tree, &widget_map, input.width)?;
@@ -220,6 +220,36 @@ pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
         (cascade1.tree, solved1, false)
     };
 
+    // The width-deferred pass (spec §3.1): every `<widget>` whose virtual
+    // field references `widget.width` bound a flexible placeholder before
+    // the cascade, since bind runs before any solve. Now that the *final*
+    // solve is in — after tier 2, if tier 2 ran — each one is evaluated with
+    // its solved content width bound and the result replaces its placeholder
+    // in the map. Once, never a loop: same cap philosophy as tier 2, and
+    // nothing downstream of paint can feed a width back in.
+    //
+    // A `display: none` node is skipped: it has no rect to render into,
+    // paint would ignore it anyway, and an evaluation that can spawn a
+    // process (and fail loudly) must not run for a widget nobody can see.
+    let t_deferred = Instant::now();
+    for (idx, provider, field) in &deferred {
+        let styled = &tree.nodes[*idx];
+        if styled.layout.display == crate::style::value::Display::None {
+            continue;
+        }
+        let width = solved.content[*idx].w;
+        if let Some(widget) = input.binder.resolve_deferred(
+            provider,
+            field,
+            width,
+            styled.node.line,
+            styled.node.col,
+        )? {
+            widget_map.insert(*idx, widget);
+        }
+    }
+    let deferred_us = t_deferred.elapsed().as_micros();
+
     let t_paint = Instant::now();
     // The grid is always exactly `input.width` cells, regardless of what
     // `rects[0].w` came out of the solve: `solve()` forces the root taffy
@@ -236,7 +266,8 @@ pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
 
     log_debug_lines(&tree, &solved, &stats, &metas, &misses);
     crate::debug_log!(
-        "render: parse={parse_us}µs bind={bind_us}µs cascade={cascade_us}µs solve={solve_us}µs paint={paint_us}µs tier2={tier2_used}"
+        "render: parse={parse_us}µs bind={bind_us}µs cascade={cascade_us}µs solve={solve_us}µs deferred={deferred_us}µs({}) paint={paint_us}µs tier2={tier2_used}",
+        deferred.len()
     );
 
     Ok(RenderOutput {

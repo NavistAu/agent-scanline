@@ -8,7 +8,7 @@ use claude_scanline::comb::Fetch;
 use claude_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
 use claude_scanline::grid::{Canvas, CellGrid, CellStyle};
 use claude_scanline::layout::solve;
-use claude_scanline::markup::{NodeKind, parse_layout};
+use claude_scanline::markup::{MarkupError, NodeKind, parse_layout};
 use claude_scanline::paint::paint;
 use claude_scanline::render::{LoadError, RenderInput, render};
 use claude_scanline::style::cascade::{ContainerWidths, StyledTree, compute};
@@ -25,8 +25,8 @@ use claude_scanline::widgets::{Avail, PaintCtx, Size2, Widget, WidgetMap, native
 struct FnBinder<F: FnMut(&str) -> Option<Box<dyn Widget>>>(F);
 
 impl<F: FnMut(&str) -> Option<Box<dyn Widget>>> Binder for FnBinder<F> {
-    fn resolve(&mut self, src: &str) -> Resolution {
-        match (self.0)(src) {
+    fn resolve(&mut self, src: &str, _line: u32, _col: u32) -> Result<Resolution, MarkupError> {
+        Ok(match (self.0)(src) {
             Some(widget) => Resolution::Found(ResolvedWidget {
                 kind: WidgetKind::Native,
                 origin: Origin::Fallback,
@@ -39,7 +39,7 @@ impl<F: FnMut(&str) -> Option<Box<dyn Widget>>> Binder for FnBinder<F> {
                 origin: Origin::Comb,
                 fetch: Fetch::Unavailable,
             },
-        }
+        })
     }
 
     fn auto_sources(&mut self) -> Vec<(String, String)> {
@@ -379,6 +379,169 @@ fn tier2_guard_rejects_container_type_set_inside_container_block() {
         msg.contains("container-type") && msg.contains("@container"),
         "expected the message to name the cause, got {msg:?}"
     );
+}
+
+// ─── Task 9 (revision): the post-solve deferred pass ───────────────────────
+
+/// A `Binder` that defers every `<widget>` and records the width each
+/// deferred node was evaluated at — pins `render.rs`'s post-solve pass
+/// without needing a beachcomber config.
+struct DeferBinder {
+    widths: Vec<usize>,
+    fail: bool,
+    carve_out: bool,
+}
+
+impl Binder for DeferBinder {
+    fn resolve(&mut self, _src: &str, _line: u32, _col: u32) -> Result<Resolution, MarkupError> {
+        Ok(Resolution::Deferred {
+            provider: "scanline".to_string(),
+            field: "bar".to_string(),
+        })
+    }
+
+    fn resolve_deferred(
+        &mut self,
+        _provider: &str,
+        _field: &str,
+        width: usize,
+        line: u32,
+        col: u32,
+    ) -> Result<Option<Box<dyn Widget>>, MarkupError> {
+        self.widths.push(width);
+        if self.fail {
+            return Err(MarkupError {
+                line,
+                col,
+                message: "deferred boom".to_string(),
+            });
+        }
+        if self.carve_out {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(TestWidget {
+            size: Size2 { w: width, h: 1 },
+            ch: char::from_digit((width % 10) as u32, 10).unwrap_or('?'),
+        })))
+    }
+
+    fn auto_sources(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    fn render_text(&mut self, template: &str) -> Result<String, String> {
+        Ok(template.to_string())
+    }
+}
+
+const DEFER_LAYOUT: &str =
+    r#"<statusline><widget id="d" src="scanline.bar" style="width: 12"/></statusline>"#;
+
+#[test]
+fn deferred_widget_is_evaluated_at_its_solved_content_width() {
+    let mut binder = DeferBinder {
+        widths: Vec::new(),
+        fail: false,
+        carve_out: false,
+    };
+    let out = render(&mut RenderInput {
+        layout_src: DEFER_LAYOUT,
+        style_src: "",
+        defaults: &[],
+        width: 40,
+        binder: &mut binder,
+    })
+    .unwrap();
+    assert_eq!(binder.widths, vec![12]);
+    // The widget the deferred pass returned was actually painted.
+    assert!(grid_contains_char(&out.grid, '2'));
+}
+
+#[test]
+fn deferred_pass_runs_after_the_tier2_solve() {
+    // `#box` only becomes 12 cells wide once the `@container` query against
+    // its own flex-derived parent width has been re-cascaded — so a deferred
+    // evaluation running after the *first* solve would see 30, not 12.
+    let layout = r#"
+<statusline>
+  <box id="outer" style="container-type: inline-size; width: 50%">
+    <widget id="d" src="scanline.bar"/>
+  </box>
+</statusline>
+"#;
+    let style = "#d { width: 30 }\n@container (max-width: 40) { #d { width: 12 } }";
+    let mut binder = DeferBinder {
+        widths: Vec::new(),
+        fail: false,
+        carve_out: false,
+    };
+    let out = render(&mut RenderInput {
+        layout_src: layout,
+        style_src: style,
+        defaults: &[],
+        width: 60,
+        binder: &mut binder,
+    })
+    .unwrap();
+    assert!(out.tier2_used);
+    assert_eq!(binder.widths, vec![12]);
+}
+
+#[test]
+fn deferred_evaluation_failure_is_a_positioned_load_error() {
+    let mut binder = DeferBinder {
+        widths: Vec::new(),
+        fail: true,
+        carve_out: false,
+    };
+    let err = render(&mut RenderInput {
+        layout_src: DEFER_LAYOUT,
+        style_src: "",
+        defaults: &[],
+        width: 40,
+        binder: &mut binder,
+    })
+    .unwrap_err();
+    assert!(matches!(err, LoadError::Markup(_)), "got {err}");
+    assert!(err.to_string().contains("deferred boom"), "got {err}");
+}
+
+#[test]
+fn deferred_carve_out_leaves_the_node_unpainted_but_renders() {
+    let mut binder = DeferBinder {
+        widths: Vec::new(),
+        fail: false,
+        carve_out: true,
+    };
+    let out = render(&mut RenderInput {
+        layout_src: DEFER_LAYOUT,
+        style_src: "",
+        defaults: &[],
+        width: 40,
+        binder: &mut binder,
+    })
+    .unwrap();
+    assert_eq!(binder.widths, vec![12]);
+    assert!(grid_all_spaces(&out.grid));
+}
+
+#[test]
+fn a_hidden_deferred_node_is_never_evaluated() {
+    let mut binder = DeferBinder {
+        widths: Vec::new(),
+        fail: true,
+        carve_out: false,
+    };
+    let out = render(&mut RenderInput {
+        layout_src: DEFER_LAYOUT,
+        style_src: "#d { display: none }",
+        defaults: &[],
+        width: 40,
+        binder: &mut binder,
+    })
+    .unwrap();
+    assert!(binder.widths.is_empty());
+    assert!(grid_all_spaces(&out.grid));
 }
 
 // ─── Task 12: the built-in default layout and stylesheet ───────────────────

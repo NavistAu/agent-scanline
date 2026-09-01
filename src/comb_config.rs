@@ -46,15 +46,44 @@ fn conf_d_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// One virtual field's *effective* definition, with provenance: the
+/// `(provider, field)` key, its expression, and the config file whose
+/// definition won the composition.
+///
+/// The file is what the revision's generated-default carve-out turns on
+/// (spec §3.1): a definition that byte-equals the stanza scanline would
+/// generate falls back to the native silently only when it actually came
+/// from the generated `10-scanline.toml` — a byte-identical copy the user
+/// layered from their own file is an override like any other, and must fail
+/// loud. Provenance is therefore per *definition*, not per key.
+pub type SourcedVirtualField = ((String, String), (String, PathBuf));
+
+/// The composition order beachcomber itself uses: `config.toml` (if present)
+/// then every `conf.d/*.toml` in lexical filename order. `exclude_filename`
+/// drops one conf.d file from the composition (`config.toml` is never
+/// excluded — the generated file only ever lives in conf.d).
+fn composed_files(dir: &Path, exclude_filename: Option<&str>) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let config_toml = dir.join("config.toml");
+    if config_toml.is_file() {
+        files.push(config_toml);
+    }
+    files.extend(conf_d_files(&dir.join("conf.d")).into_iter().filter(
+        |p| match exclude_filename {
+            Some(name) => p.file_name().and_then(|n| n.to_str()) != Some(name),
+            None => true,
+        },
+    ));
+    files
+}
+
 /// Parses every `[providers.<p>.virtual]` string entry out of `files` (read
 /// in order, later files overwriting the `(provider, field)` pairs of
-/// earlier ones). Unparsable files are skipped, matching beachcomber's own
-/// lenient composition posture. Output is sorted by `(provider, field)`.
-/// Shared body for [`user_virtual_fields_in`] and
-/// [`user_virtual_fields_in_excluding`] — the two differ only in which
-/// files they hand this.
-fn collect_virtual_fields(files: Vec<PathBuf>) -> Vec<((String, String), String)> {
-    let mut fields: std::collections::BTreeMap<(String, String), String> =
+/// earlier ones), recording which file each surviving definition came from.
+/// Unparsable files are skipped, matching beachcomber's own lenient
+/// composition posture. Output is sorted by `(provider, field)`.
+fn collect_virtual_fields(files: Vec<PathBuf>) -> Vec<SourcedVirtualField> {
+    let mut fields: std::collections::BTreeMap<(String, String), (String, PathBuf)> =
         std::collections::BTreeMap::new();
 
     for file in files {
@@ -73,7 +102,10 @@ fn collect_virtual_fields(files: Vec<PathBuf>) -> Vec<((String, String), String)
             };
             for (field, expr) in virtual_table {
                 if let Some(expr) = expr.as_str() {
-                    fields.insert((provider.clone(), field.clone()), expr.to_string());
+                    fields.insert(
+                        (provider.clone(), field.clone()),
+                        (expr.to_string(), file.clone()),
+                    );
                 }
             }
         }
@@ -82,19 +114,28 @@ fn collect_virtual_fields(files: Vec<PathBuf>) -> Vec<((String, String), String)
     fields.into_iter().collect()
 }
 
+/// [`collect_virtual_fields`]'s output without the provenance half — what
+/// every caller that only needs `(key, expression)` pairs wants.
+fn drop_provenance(fields: Vec<SourcedVirtualField>) -> Vec<((String, String), String)> {
+    fields
+        .into_iter()
+        .map(|(key, (expr, _file))| (key, expr))
+        .collect()
+}
+
 /// Every `[providers.<p>.virtual]` string entry across `config.toml` (if
 /// present) and `conf.d/*.toml` (in lexical filename order), later files
 /// overwriting the `(provider, field)` pairs of earlier ones. Unparsable
 /// files are skipped, matching beachcomber's own lenient composition
 /// posture. Output is sorted by `(provider, field)`.
 pub fn user_virtual_fields_in(dir: &Path) -> Vec<((String, String), String)> {
-    let mut files = Vec::new();
-    let config_toml = dir.join("config.toml");
-    if config_toml.is_file() {
-        files.push(config_toml);
-    }
-    files.extend(conf_d_files(&dir.join("conf.d")));
-    collect_virtual_fields(files)
+    drop_provenance(user_virtual_fields_in_sourced(dir))
+}
+
+/// [`user_virtual_fields_in`], each definition carrying the file it came
+/// from — see [`SourcedVirtualField`].
+pub fn user_virtual_fields_in_sourced(dir: &Path) -> Vec<SourcedVirtualField> {
+    collect_virtual_fields(composed_files(dir, None))
 }
 
 /// `user_virtual_fields_in(dir)`, but a conf.d file named `exclude_filename`
@@ -109,17 +150,10 @@ pub fn user_virtual_fields_in_excluding(
     dir: &Path,
     exclude_filename: &str,
 ) -> Vec<((String, String), String)> {
-    let mut files = Vec::new();
-    let config_toml = dir.join("config.toml");
-    if config_toml.is_file() {
-        files.push(config_toml);
-    }
-    files.extend(
-        conf_d_files(&dir.join("conf.d"))
-            .into_iter()
-            .filter(|p| p.file_name().and_then(|n| n.to_str()) != Some(exclude_filename)),
-    );
-    collect_virtual_fields(files)
+    drop_provenance(collect_virtual_fields(composed_files(
+        dir,
+        Some(exclude_filename),
+    )))
 }
 
 /// `user_virtual_fields_in(beachcomber_config_dir())`; empty when the
@@ -128,6 +162,17 @@ pub fn user_virtual_fields_in_excluding(
 pub fn user_virtual_fields() -> Vec<((String, String), String)> {
     match beachcomber_config_dir() {
         Some(dir) => user_virtual_fields_in(&dir),
+        None => Vec::new(),
+    }
+}
+
+/// `user_virtual_fields_in_sourced(beachcomber_config_dir())`; empty when
+/// the config dir can't be resolved. This is what `main.rs` feeds
+/// [`crate::template::TemplateEngine::from_config`], since the widget path
+/// needs each definition's provenance for the generated-default carve-out.
+pub fn user_virtual_fields_sourced() -> Vec<SourcedVirtualField> {
+    match beachcomber_config_dir() {
+        Some(dir) => user_virtual_fields_in_sourced(&dir),
         None => Vec::new(),
     }
 }
