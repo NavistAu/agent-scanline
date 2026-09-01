@@ -23,12 +23,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use claude_scanline::bind::{CombBinder, NativeBinder};
 use claude_scanline::color::Rgb;
 use claude_scanline::comb::MapSource;
 use claude_scanline::comb_config;
-use claude_scanline::config::{AppConfig, ColorConfig};
+use claude_scanline::config::{AppConfig, ColorConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
 use claude_scanline::grid::{Canvas, Cell, CellGrid, Rect};
 use claude_scanline::materialise;
+use claude_scanline::render::{RenderInput, render};
 use claude_scanline::style::cascade::PaintProps;
 use claude_scanline::style::value::{BorderStyle, TextAlign};
 use claude_scanline::template::TemplateEngine;
@@ -591,31 +593,161 @@ const PRIMITIVES: &[&str] = &[
     "api_status",
 ];
 
-/// Which primitives defer to post-solve — a `widget.width` reference is what
-/// decides it (`TemplateEngine::widget_defers`), so this pins the set rather
-/// than leaving it to be discovered by a layout bug.
+/// EVERY generated default must defer to post-solve — the generated-default
+/// contract (see `materialise`'s module doc): a deferred node binds a
+/// `DeferredWidget`, whose `measure` delegates to the native of the same
+/// `src`, so the solve is native-identical by construction and the expression
+/// owns paint alone. A non-deferred one binds a `RenderableWidget` instead,
+/// which measures the sum of its own painted cells — and that is NOT what
+/// several natives measure (`GitChangesWidget::measure` returns
+/// `top.max(bottom)` to keep the git column's two rows the same width), so it
+/// misaligns the layout even when every cell it paints is correct.
+///
+/// Four of the ten do not use the width for anything and carry
+/// `{%- set _w = widget.width -%}` purely as the marker. Six read it for
+/// real. This test does not care which: it pins that all ten defer, so a
+/// future primitive added without the marker fails here rather than in a
+/// layout nobody diffed.
 #[test]
-fn width_deferral_set_is_pinned() {
+fn every_generated_default_is_width_deferred() {
     let dir = tempfile::tempdir().unwrap();
     let engine = engine_in(dir.path());
-    let expected: BTreeSet<&str> = [
-        "context_bar",
-        "model",
-        "rate_5h",
-        "rate_7d",
-        "api_sparkline",
-        "api_status",
-    ]
-    .into_iter()
-    .collect();
     for field in PRIMITIVES {
         let defers = engine
             .widget_defers("scanline", field)
             .unwrap_or_else(|| panic!("scanline.{field} is not a virtual field"));
-        assert_eq!(
+        assert!(
             defers,
-            expected.contains(field),
-            "scanline.{field}: widget.width deferral"
+            "scanline.{field} does not reference widget.width, so it binds a RenderableWidget \
+             and measures its own cells instead of measuring like the native — add the \
+             SET_DEFER marker (see materialise's generated-default contract)"
         );
+    }
+}
+
+// ─── full-layout equivalence ────────────────────────────────────────────────
+//
+// Per-widget paint equality (above) is necessary but NOT sufficient: a
+// widget's MEASURE feeds the flexbox solve, so a generated default that
+// paints perfectly can still shift its own column — and every sibling — if it
+// measures differently from the native. This section renders the real
+// `layout.html`/`style.css` twice over the same values, once through a
+// `CombBinder` reading the real generated file and once through a
+// `NativeBinder`, and demands the two grids be identical cell for cell.
+
+/// The widths this compares at. 200 is the reported divergence (wide enough
+/// that the git column's `max-width: 36` is not the binding constraint, so
+/// `GitChangesWidget`'s `top.max(bottom)` measure is what decides the column
+/// width); 150 puts the status column on its compact 7-cell breakpoint; 100
+/// is below the git and status breakpoints, so both are `display: none` and
+/// the deferred pass must skip them.
+const LAYOUT_WIDTHS: [usize; 3] = [200, 150, 100];
+
+fn layout_rows_comb(engine: &TemplateEngine, values: &ScanlineValues, width: usize) -> CellGrid {
+    let local = collect::put_payload(values, "raw-stdin-placeholder", &AppConfig::default());
+    let mut source = MapSource::default();
+    let defaults = default_defaults(values.session.color);
+    let mut binder = CombBinder {
+        values,
+        local,
+        source: &mut source,
+        templates: engine,
+        auto: Vec::new(),
+        plugin_names: std::collections::HashSet::new(),
+    };
+    let mut input = RenderInput {
+        layout_src: DEFAULT_LAYOUT,
+        style_src: DEFAULT_STYLE,
+        defaults: &defaults,
+        width,
+        binder: &mut binder,
+    };
+    render(&mut input)
+        .expect("comb render of the default layout")
+        .grid
+}
+
+fn layout_rows_native(values: &ScanlineValues, width: usize) -> CellGrid {
+    let defaults = default_defaults(values.session.color);
+    let mut binder = NativeBinder { values };
+    let mut input = RenderInput {
+        layout_src: DEFAULT_LAYOUT,
+        style_src: DEFAULT_STYLE,
+        defaults: &defaults,
+        width,
+        binder: &mut binder,
+    };
+    render(&mut input)
+        .expect("native render of the default layout")
+        .grid
+}
+
+fn default_defaults(session_color: Rgb) -> Vec<(String, String)> {
+    let mut defaults = AppConfig::default().custom_defaults();
+    defaults.extend(claude_scanline::config::session_color_defaults(
+        session_color,
+    ));
+    defaults
+}
+
+#[test]
+fn default_layout_matches_native_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_in(dir.path());
+    for (name, values) in fixtures() {
+        for width in LAYOUT_WIDTHS {
+            let got = layout_rows_comb(&engine, &values, width);
+            let want = layout_rows_native(&values, width);
+            assert_eq!(
+                got.height(),
+                want.height(),
+                "{name}@{width}: row count differs"
+            );
+            for y in 0..want.height() {
+                let g = got.row_cells(y);
+                let w = want.row_cells(y);
+                for (x, (gc, wc)) in g.iter().zip(w).enumerate() {
+                    if gc != wc {
+                        panic!(
+                            "{name}@{width}: row {y} cell {x} differs\n  generated: {}\n  \
+                             native:    {}\n\n  generated: {:?}\n  native:    {:?}",
+                            describe(gc),
+                            describe(wc),
+                            render_cells(g),
+                            render_cells(w),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The reviewer's reproduction, pinned on its own: at width 200 with a branch
+/// name long enough that the git column's own content — not its `max-width` —
+/// decides how wide it solves, row 0's `git_changes` is narrower than row 1's
+/// `git_branch`. The natives keep the pair aligned by both measuring
+/// `top.max(bottom)`; a `RenderableWidget` measuring only its own cells does
+/// not, and row 0 shifts.
+#[test]
+fn wide_layout_with_a_long_branch_keeps_the_git_column_aligned() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_in(dir.path());
+    let mut values = busy_values();
+    values.git.branch = Some("feat/a-branch-name-of-some-length".to_string());
+    values.git.worktree = None;
+    values.git.lines_added = 7;
+    values.git.lines_removed = 2;
+    values.git.files_changed = 1;
+
+    let got = layout_rows_comb(&engine, &values, 200);
+    let want = layout_rows_native(&values, 200);
+    for y in 0..want.height() {
+        assert_eq!(
+            render_cells(got.row_cells(y)),
+            render_cells(want.row_cells(y)),
+            "row {y} text differs — the git column measured differently"
+        );
+        assert_eq!(got.row_cells(y), want.row_cells(y), "row {y} cells differ");
     }
 }

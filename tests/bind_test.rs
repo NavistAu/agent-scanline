@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::json;
 
 use claude_scanline::bind::{
-    Binder, CombBinder, NativeBinder, Origin, Resolution, WidgetKind, bind,
+    Binder, CombBinder, DeferredOutcome, NativeBinder, Origin, Resolution, WidgetKind, bind,
 };
 use claude_scanline::collect;
 use claude_scanline::color::Rgb;
@@ -574,6 +574,13 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
     let mut source = MapSource::default();
     let templates = engine_for(dir.path()).with_exe(bogus);
 
+    // EVERY generated default references `widget.width` (the generated-default
+    // contract — see `materialise`'s module doc), so `resolve` answers
+    // `Deferred` for all of them and the carve-out is exercised at
+    // `resolve_deferred`, not at bind time. `resolve`'s own bind-time
+    // carve-out branch is still live for a user-authored virtual field that
+    // does not reference the width; `broken_user_override_aborts_with_a_
+    // positioned_error` covers that path.
     let mut binder = CombBinder {
         values: &values,
         local: local.clone(),
@@ -583,12 +590,27 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
         plugin_names: HashSet::new(),
     };
     match binder.resolve("scanline.git_branch", 1, 1).unwrap() {
-        Resolution::Found(w) => assert_eq!(
-            w.kind,
-            WidgetKind::Native,
-            "a failing generated default falls through to the native"
-        ),
-        _ => panic!("expected the native fallback, not a collapse"),
+        Resolution::Deferred {
+            provider, field, ..
+        } => {
+            assert_eq!(
+                (provider.as_str(), field.as_str()),
+                ("scanline", "git_branch")
+            );
+        }
+        _ => panic!("every generated default must defer on widget.width"),
+    }
+    match binder
+        .resolve_deferred("scanline", "git_branch", 40, 1, 1)
+        .unwrap()
+    {
+        DeferredOutcome::Fallback(Some(_)) => {}
+        DeferredOutcome::Fallback(None) => {
+            panic!("the carve-out fired but handed back no native to fall back to")
+        }
+        DeferredOutcome::Evaluated(_) => {
+            panic!("a bogus exe cannot have evaluated — the carve-out did not fire")
+        }
     }
 
     // And the whole statusline still renders, natives included.
@@ -617,7 +639,9 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
         plugin_names: HashSet::new(),
     };
     assert!(
-        binder.resolve("scanline.git_branch", 1, 1).is_err(),
+        binder
+            .resolve_deferred("scanline", "git_branch", 40, 1, 1)
+            .is_err(),
         "an expression that doesn't byte-equal the generated stanza is an edit, and loud"
     );
 }
@@ -626,6 +650,8 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
 fn user_authored_copy_of_a_generated_default_is_loud() {
     // Byte-identical to the generated stanza, but layered from the user's
     // own config.toml: provenance makes it user-authored, so it fails loud.
+    // Asserted at `resolve_deferred` because every generated default now
+    // references `widget.width` — see the sibling test above.
     let dir = tempfile::TempDir::new().unwrap();
     let bogus = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
     let expr = materialise::generated_virtual_stanza("scanline", "git_branch", &bogus).unwrap();
@@ -656,7 +682,9 @@ fn user_authored_copy_of_a_generated_default_is_loud() {
         plugin_names: HashSet::new(),
     };
     assert!(
-        binder.resolve("scanline.git_branch", 3, 5).is_err(),
+        binder
+            .resolve_deferred("scanline", "git_branch", 40, 3, 5)
+            .is_err(),
         "a user-file copy of the generated default is an override like any other"
     );
 }

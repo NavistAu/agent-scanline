@@ -20,8 +20,31 @@
 //! trip for those refs. Every one of the ten renders CELL-FOR-CELL
 //! identically to the native it stands in for, which is what
 //! `tests/generated_equivalence_test.rs` asserts (three fixtures × two
-//! widths each, against the real binary through `exec()`); the one residual
-//! assumption is named in [`expr_model`]'s doc.
+//! widths each, against the real binary through `exec()`, plus a
+//! whole-statusline comparison of the real default layout bound through a
+//! `CombBinder` against the same layout bound through a `NativeBinder`); the
+//! one residual assumption is named in [`expr_model`]'s doc.
+//!
+//! **The generated-default contract: measure like the native, paint via the
+//! expression.** All ten reference `widget.width`, so all ten take spec
+//! §3.1's width-deferred path — including the four whose rendering does not
+//! actually depend on the width and only carry [`SET_DEFER`] as a marker.
+//! That uniformity is not tidiness, it is the correctness property. A
+//! *non*-deferred generated default binds a
+//! [`RenderableWidget`](crate::widgets::renderable::RenderableWidget), whose
+//! `measure` is the sum of its own painted cells — and several natives
+//! deliberately measure something else. `git::GitChangesWidget::measure`
+//! returns `top.max(bottom)` so the git column's two rows solve to the same
+//! width; a renderable measuring only row 0's own content solves narrower,
+//! and the two rows misalign. Per-widget paint equality does not save you
+//! there, because the divergence happens in the SOLVE, before paint. A
+//! deferred node instead binds
+//! [`DeferredWidget`](crate::widgets::deferred::DeferredWidget), which
+//! delegates `measure` straight to the native of the same `src` — so layout
+//! is native-identical by construction for every generated default, whatever
+//! measure rule that native has now or grows later, and the expression owns
+//! paint alone. Any future generated default must reference `widget.width`
+//! for the same reason.
 //!
 //! **Requires beachcomber ≥ 0.9.1.** A 0.9.0 daemon's `validate_providers`
 //! misclassifies this legacy-flat shape's `fields` table and
@@ -219,7 +242,7 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// binary upgrade that only fixes an expression would never rewrite a
 /// generated file that's already sitting on disk and unchanged by every
 /// other trigger.
-const GENERATOR_VERSION: u32 = 2;
+const GENERATOR_VERSION: u32 = 3;
 
 /// The ten row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -315,6 +338,14 @@ fn exe_literal(exe: &Path) -> String {
 // tick. Reducing it is a libbeachcomber question (a shorter poll floor, or
 // waiting on the pid), not one this generator can answer — but the operator
 // should know the price before shipping these as the shipped defaults.
+
+/// The deferral marker for a generated default whose own rendering does NOT
+/// depend on the solved width. Six of the ten read `widget.width` for real
+/// (and bind it as `w`); these four bind it and never read it, purely to
+/// satisfy `TemplateEngine::widget_defers` — see the uniform-deferral
+/// contract in this module's doc for why every generated default must defer,
+/// measure divergence being the reason.
+const SET_DEFER: &str = "{%- set _w = widget.width -%}";
 
 /// Joins one primitive's template lines into the single-line expression that
 /// goes into the TOML, splicing `exe` (already a quoted string literal) in for
@@ -668,13 +699,16 @@ fn expr_rate_7d(exe: &str) -> String {
     tmpl(&refs, exe)
 }
 
-/// `scanline.git_changes`: `widgets::git::top_runs`, including its early
+/// `scanline.git_changes` (width-deferred by marker only — its rendering
+/// does not use the width; see the module doc's generated-default contract):
+/// `widgets::git::top_runs`, including its early
 /// return — a tree that is neither dirty nor has any changed lines renders as
 /// a genuinely EMPTY row (zero cells), not the blank separator space the
 /// first cut always emitted.
 fn expr_git_changes(exe: &str) -> String {
     tmpl(
         &[
+            SET_DEFER,
             "{%- set g = scanline.git -%}",
             "{%- set th = scanline.theme -%}",
             "{%- set show = g.dirty or (g.lines_added > 0) or (g.lines_removed > 0) -%}",
@@ -686,7 +720,10 @@ fn expr_git_changes(exe: &str) -> String {
     )
 }
 
-/// `scanline.git_branch`: `widgets::git::bottom_runs`, including the two
+/// `scanline.git_branch` (width-deferred by marker only; the git pair is
+/// precisely why the contract exists — `GitChangesWidget`/`GitBranchWidget`
+/// both measure `top.max(bottom)` to keep the column's two rows aligned):
+/// `widgets::git::bottom_runs`, including the two
 /// shapes the first cut collapsed — a branch that CONTAINS the worktree name
 /// has that substring recoloured cyan in place (via `split(wt, 1)`) instead
 /// of the name being appended a second time, and a repo with no branch at all
@@ -694,6 +731,7 @@ fn expr_git_changes(exe: &str) -> String {
 fn expr_git_branch(exe: &str) -> String {
     tmpl(
         &[
+            SET_DEFER,
             "{%- set g = scanline.git -%}",
             "{%- set th = scanline.theme -%}",
             "{%- set wt = g.worktree if g.worktree else \"\" -%}",
@@ -713,13 +751,15 @@ fn expr_git_branch(exe: &str) -> String {
     )
 }
 
-/// `scanline.claude_changes`: `widgets::workspace::top_runs`. Each separator
+/// `scanline.claude_changes` (width-deferred by marker only):
+/// `widgets::workspace::top_runs`. Each separator
 /// space is now conditional on there actually being a run either side of it,
 /// so an idle row is empty rather than one blank cell wide; the spinner frame
 /// indexes the same four glyphs by `scanline.now % 4`.
 fn expr_claude_changes(exe: &str) -> String {
     tmpl(
         &[
+            SET_DEFER,
             "{%- set ws = scanline.workspace -%}",
             "{%- set th = scanline.theme -%}",
             "{%- set stats = (ws.lines_added > 0) or (ws.lines_removed > 0) -%}",
@@ -732,12 +772,14 @@ fn expr_claude_changes(exe: &str) -> String {
     )
 }
 
-/// `scanline.cwd`: `widgets::workspace::bottom_runs`, including
+/// `scanline.cwd` (width-deferred by marker only):
+/// `widgets::workspace::bottom_runs`, including
 /// `shorten_subdir` — a subdir deeper than two components renders as
 /// `…/last/two`, which the first cut printed in full.
 fn expr_cwd(exe: &str) -> String {
     tmpl(
         &[
+            SET_DEFER,
             "{%- set ws = scanline.workspace -%}",
             "{%- set th = scanline.theme -%}",
             "{%- set sd = ws.subdir -%}",
