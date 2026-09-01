@@ -247,7 +247,7 @@ fn generated_virtual_stanza_context_bar_pinned_bytes() {
     let expr = generated_virtual_stanza("scanline", "context_bar", &exe).unwrap();
     assert_eq!(
         expr,
-        "exec(\"/opt/claude-scanline\", \"render\", \"bar\", \"--width\", widget.width, \"--filled\", (((scanline.context.used_pct / 100) * widget.width) | round | int), \"--fill\", (scanline.theme.red if scanline.context.exceeds_200k else (scanline.theme.green if scanline.context.used_pct < 50 else (scanline.theme.orange if scanline.context.used_pct <= 80 else scanline.theme.red))), \"--text\", (scanline.context.used_pct | round | int | string) ~ \"% \", timeout_ms=1000)"
+        "{%- set w = widget.width -%}{%- set c = scanline.context -%}{%- set th = scanline.theme -%}{%- set p = c.used_pct | float -%}{%- set col = th.red if c.exceeds_200k else (th.green if p < 50 else (th.orange if p <= 80 else th.red)) -%}{%- set filled = [((p / 100 * w) | round | int), w] | min -%}{%- set label = (\"\u{26a0} \" if c.exceeds_200k else \"\") ~ (\"%.0f\" | format(p)) ~ \"% \" -%}{%- set pad = [0, filled - (label | length)] | max -%}{{- exec(\"/opt/claude-scanline\", \"render\", \"bar\", \"--width\", w, \"--filled\", filled, \"--fill\", col, \"--bar-empty\", th.bar_empty, \"--bar-dark-fg\", th.bar_dark_fg, \"--bar-label-fg\", col, \"--text\", (\" \" * pad) ~ label, timeout_ms=1000) -}}"
     );
 }
 
@@ -289,13 +289,19 @@ fn every_primitive_has_a_generated_stanza_except_session_bar() {
 /// Compiles under the public `libbeachcomber::eval` surface without ever
 /// executing: `exec` is left disabled (the default `EvalContext`), so any
 /// reachable `exec(...)` call fails immediately at its own call site with
-/// "exec() is disabled..." — an eval error, never a "expression compile
-/// error: " one (the ABI-pinned prefix libbeachcomber uses for genuine
-/// syntax failures) — and no subprocess is ever spawned. `discover_refs`
-/// is a second, independent compile-success signal: it returns `vec![]`
-/// only when `compile_expression` itself fails; every primitive here
-/// references at least one `scanline.*`/`widget.*` ref, so a non-empty
-/// result also proves compilation succeeded.
+/// "exec() is disabled..." — an eval error, never one of the two ABI-pinned
+/// "… compile error: " prefixes libbeachcomber uses for genuine syntax
+/// failures — and no subprocess is ever spawned. `discover_refs` is a second,
+/// independent compile-success signal: it returns `vec![]` when the source
+/// fails to compile; every primitive here references at least one
+/// `scanline.*`/`widget.*` ref, so a non-empty result also proves
+/// compilation succeeded.
+///
+/// Every primitive is in the TEMPLATE form since Task 10 — `{%- set -%}`
+/// locals, `{%- for -%}` loops and slicing are all needed for cell-parity
+/// with the natives, and none of the three is available to a bare
+/// expression. Pinned here so a primitive silently reverting to the bare
+/// form (where a slice would drop every ref) is caught.
 #[test]
 fn every_generated_expression_compiles() {
     let exe = test_exe();
@@ -304,14 +310,15 @@ fn every_generated_expression_compiles() {
             .unwrap_or_else(|| panic!("expected a generated stanza for {field}"));
         assert_eq!(
             eval::classify(&expr),
-            eval::Form::Expression,
-            "{field}: expected a bare expression (no {{{{ }}}} tags): {expr}"
+            eval::Form::Template,
+            "{field}: expected the template form: {expr}"
         );
 
         let refs = eval::discover_refs(&expr);
         assert!(
             !refs.is_empty(),
-            "{field}: discover_refs returned no refs — the expression likely failed to compile: {expr}"
+            "{field}: discover_refs returned no refs — the template either failed to compile or \
+             has a top-level slice, which MiniJinja's meta-analysis cannot see through: {expr}"
         );
 
         let vf = VirtualFields::defaults_only();
@@ -319,7 +326,7 @@ fn every_generated_expression_compiles() {
         let ctx = libbeachcomber::virtual_fields::EvalContext::new(&env_vars, &daemon_data);
         if let Err(msg) = eval::evaluate(&expr, &vf, &ctx) {
             assert!(
-                !msg.starts_with("expression compile error: "),
+                !msg.contains("compile error"),
                 "{field}: expression failed to compile: {msg}\n{expr}"
             );
         }

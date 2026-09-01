@@ -1,0 +1,621 @@
+// Plan 2 Task 10: exec-equivalence between the generated virtual-field
+// defaults (`materialise.rs`'s `expr_*`) and the native widgets they stand in
+// for.
+//
+// Each test evaluates one generated expression through the REAL Task 9
+// resolution path — `TemplateEngine::render_widget` over an engine built by
+// `from_config` from a fixture beachcomber config dir holding the file
+// `materialise::generate` actually writes, with the real binary's absolute
+// path (`CARGO_BIN_EXE_claude-scanline`) spliced in as `exec()`'s command —
+// paints the resulting fragment into a grid, and asserts CELL-FOR-CELL
+// equality against the corresponding native widget's paint at the same width
+// and the same `ScanlineValues`. The `exec()` calls spawn the real binary;
+// that is the point of the test.
+//
+// **`generated_path: None` is deliberate** (see `engine`): it turns off spec
+// §3.1's generated-default carve-out for this harness, so an expression that
+// fails to evaluate surfaces as `Some(Err(msg))` — a visible failure with the
+// eval error in it — instead of the production behaviour of silently falling
+// through to the native (which would make every equivalence test pass
+// vacuously). `carve_out_is_live_for_every_primitive` covers the production
+// wiring separately.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use claude_scanline::color::Rgb;
+use claude_scanline::comb::MapSource;
+use claude_scanline::comb_config;
+use claude_scanline::config::{AppConfig, ColorConfig};
+use claude_scanline::grid::{Canvas, Cell, CellGrid, Rect};
+use claude_scanline::materialise;
+use claude_scanline::style::cascade::PaintProps;
+use claude_scanline::style::value::{BorderStyle, TextAlign};
+use claude_scanline::template::TemplateEngine;
+use claude_scanline::values::*;
+use claude_scanline::widgets::{PaintCtx, Widget, native};
+use claude_scanline::{collect, materialise as m};
+
+// ─── engine ─────────────────────────────────────────────────────────────────
+
+fn exe() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_claude-scanline"))
+}
+
+/// Writes the real generated `conf.d/10-scanline.toml` into `dir` and reads it
+/// back the way `main.rs` does. `generated_path` is `None` on purpose — see
+/// the module doc.
+fn engine_in(dir: &Path) -> TemplateEngine {
+    let content = m::generate(
+        &[],
+        &HashMap::new(),
+        &BTreeSet::new(),
+        &exe(),
+        &BTreeSet::new(),
+    );
+    let path = materialise::generated_path_in(dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &content).unwrap();
+
+    let fields = comb_config::user_virtual_fields_in_sourced(dir);
+    assert!(
+        !fields.is_empty(),
+        "the generated file should define virtual fields"
+    );
+    TemplateEngine::from_config(fields, HashMap::new(), None).with_exe(exe())
+}
+
+/// The same engine with the carve-out ARMED (`generated_path` pointing at the
+/// file that was actually written), i.e. exactly what `main.rs` builds.
+fn engine_with_carve_out(dir: &Path) -> TemplateEngine {
+    let content = m::generate(
+        &[],
+        &HashMap::new(),
+        &BTreeSet::new(),
+        &exe(),
+        &BTreeSet::new(),
+    );
+    let path = materialise::generated_path_in(dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &content).unwrap();
+
+    let fields = comb_config::user_virtual_fields_in_sourced(dir);
+    TemplateEngine::from_config(fields, HashMap::new(), Some(path)).with_exe(exe())
+}
+
+// ─── painting ───────────────────────────────────────────────────────────────
+
+fn paint_props() -> PaintProps {
+    PaintProps {
+        color: None,
+        background: None,
+        bold: false,
+        italic: false,
+        underline: false,
+        text_align: TextAlign::Left,
+        ellipsis: false,
+        border_color: None,
+        border_style: BorderStyle::Solid,
+    }
+}
+
+fn paint_row(widget: &dyn Widget, width: usize, palette: &ColorConfig) -> Vec<Cell> {
+    let props = paint_props();
+    let vars: HashMap<String, String> = HashMap::new();
+    let ctx = PaintCtx {
+        paint: &props,
+        palette,
+        vars: &vars,
+    };
+    let mut grid = CellGrid::new(width, 1);
+    {
+        let mut canvas = Canvas::new(
+            &mut grid,
+            Rect {
+                x: 0,
+                y: 0,
+                w: width,
+                h: 1,
+            },
+        );
+        widget.paint(&mut canvas, &ctx);
+    }
+    grid.row_cells(0).to_vec()
+}
+
+fn native_row(field: &str, values: &ScanlineValues, width: usize) -> Vec<Cell> {
+    let src = format!("scanline.{field}");
+    let widget = native(&src, values).unwrap_or_else(|| panic!("no native for {src}"));
+    paint_row(widget.as_ref(), width, &ColorConfig::default())
+}
+
+/// Evaluates the generated default for `field` with `widget.width` bound to
+/// `width`, fragment-parses it, and paints it into a `width`-wide row.
+fn generated_row(
+    engine: &TemplateEngine,
+    field: &str,
+    values: &ScanlineValues,
+    width: usize,
+) -> Vec<Cell> {
+    let local = collect::put_payload(values, "raw-stdin-placeholder", &AppConfig::default());
+    let mut source = MapSource::default();
+    let mut extra = HashMap::new();
+    extra.insert("widget.width".to_string(), serde_json::json!(width));
+
+    let rendered = engine
+        .render_widget("scanline", field, &local, &mut source, &extra)
+        .unwrap_or_else(|| {
+            panic!("scanline.{field}: no virtual field found (or the carve-out swallowed it)")
+        })
+        .unwrap_or_else(|e| panic!("scanline.{field} failed to evaluate at width {width}: {e}"));
+
+    paint_row(&rendered, width, &ColorConfig::default())
+}
+
+/// Renders the generated fragment WITHOUT painting it — the raw text, for a
+/// failure message that shows what the expression actually produced.
+fn generated_text(field: &str, values: &ScanlineValues, width: usize) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_in(dir.path());
+    let local = collect::put_payload(values, "raw-stdin-placeholder", &AppConfig::default());
+    let mut source = MapSource::default();
+    let mut extra = HashMap::new();
+    extra.insert("widget.width".to_string(), serde_json::json!(width));
+    match engine.render_widget("scanline", field, &local, &mut source, &extra) {
+        Some(Ok(w)) => w.cells.iter().map(|c| c.ch).collect(),
+        Some(Err(e)) => format!("<error: {e}>"),
+        None => "<carve-out>".to_string(),
+    }
+}
+
+fn render_cells(cells: &[Cell]) -> String {
+    cells
+        .iter()
+        .map(|c| if c.ch == '\0' { ' ' } else { c.ch })
+        .collect()
+}
+
+fn describe(cell: &Cell) -> String {
+    let hex = |c: Option<Rgb>| match c {
+        Some(rgb) => rgb.to_hex(),
+        None => "-".to_string(),
+    };
+    format!(
+        "{:?} fg={} bg={} b={} d={}",
+        cell.ch,
+        hex(cell.style.fg),
+        hex(cell.style.bg),
+        cell.style.bold as u8,
+        cell.style.dim as u8
+    )
+}
+
+/// The whole assertion: generated == native, cell for cell, at `width`.
+fn assert_equivalent(
+    engine: &TemplateEngine,
+    field: &str,
+    fixture: &str,
+    values: &ScanlineValues,
+    width: usize,
+) {
+    let got = generated_row(engine, field, values, width);
+    let want = native_row(field, values, width);
+    assert_eq!(
+        got.len(),
+        want.len(),
+        "{field}/{fixture}@{width}: cell count"
+    );
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        if g != w {
+            panic!(
+                "{field}/{fixture}@{width}: cell {i} differs\n  generated: {}\n  native:    {}\n\
+                 \n  generated row: {:?}\n  native row:    {:?}\n  raw fragment:  {:?}",
+                describe(g),
+                describe(w),
+                render_cells(&got),
+                render_cells(&want),
+                generated_text(field, values, width),
+            );
+        }
+    }
+}
+
+/// Every fixture × both widths for one primitive.
+fn check(field: &str, widths: [usize; 2]) {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_in(dir.path());
+    for (name, values) in fixtures() {
+        for width in widths {
+            assert_equivalent(&engine, field, name, &values, width);
+        }
+    }
+}
+
+// ─── fixtures ───────────────────────────────────────────────────────────────
+
+const NOW: u64 = 1758000001; // % 4 == 1, so the spinner frame is '◓'.
+
+fn fixtures() -> Vec<(&'static str, ScanlineValues)> {
+    vec![
+        ("busy", busy_values()),
+        ("overage", overage_values()),
+        ("quiet", quiet_values()),
+    ]
+}
+
+/// A loaded session: dirty repo inside a worktree whose name is a substring of
+/// the branch, an active tool and running agents, mixed component statuses,
+/// two open incidents, a named session with a long agent name, both model
+/// glyphs and a non-default effort.
+fn busy_values() -> ScanlineValues {
+    ScanlineValues {
+        now: NOW,
+        context: ContextValues {
+            used_pct: 73.4,
+            remaining_pct: 26.6,
+            size: 200_000,
+            exceeds_200k: false,
+        },
+        model: ModelValues {
+            id: "claude-fable-5".to_string(),
+            display_name: "Fable".to_string(),
+            short: "Fable5-200K".to_string(),
+            quota: None,
+            fast: true,
+            thinking: true,
+            effort: Some("high".to_string()),
+        },
+        session: SessionValues {
+            id: "equiv-session-0001".to_string(),
+            name: Some("statusline".to_string()),
+            agent: Some("codereviewer".to_string()),
+            color: Rgb(0xcc, 0x66, 0xff),
+            color_name: Some("magenta".to_string()),
+            color_source: SessionColorSource::Color,
+        },
+        rate: RateValues {
+            five_hour: Some(WindowValues {
+                used_pct: 62.0,
+                resets_at: NOW + 4200,
+            }),
+            seven_day: Some(WindowValues {
+                used_pct: 88.0,
+                resets_at: NOW + 3 * 86_400 + 7200,
+            }),
+            overage: false,
+            overage_amount: None,
+        },
+        git: GitValues {
+            branch: Some("feat/widget-platform-spec".to_string()),
+            ahead: 2,
+            behind: 1,
+            dirty: true,
+            modified: 4,
+            added: 1,
+            deleted: 0,
+            untracked: 2,
+            lines_added: 137,
+            lines_removed: 42,
+            files_changed: 9,
+            worktree: Some("widget-platform".to_string()),
+        },
+        workspace: WorkspaceValues {
+            project_root: "/Users/x/ws/claude".to_string(),
+            path: "~/ws/claude".to_string(),
+            subdir: "plugins/publishable/scanline".to_string(),
+            in_worktree: true,
+            lines_added: 512,
+            lines_removed: 78,
+            active_tool: Some("Edit".to_string()),
+            running_agents: 2,
+        },
+        api_status: ApiStatusValues {
+            components: vec![
+                ("claude.ai".to_string(), "operational".to_string()),
+                ("API".to_string(), "degraded_performance".to_string()),
+                ("CC".to_string(), "major_outage".to_string()),
+            ],
+            incidents: vec![
+                serde_json::json!({
+                    "impact": "major",
+                    "created_at": iso(NOW - 9 * 3600),
+                    "resolved_at": iso(NOW - 6 * 3600),
+                }),
+                serde_json::json!({
+                    "impact": "minor",
+                    "created_at": iso(NOW - 4 * 3600),
+                    "resolved_at": iso(NOW - 3600),
+                }),
+                // Entirely before the 24h window — must not colour anything.
+                serde_json::json!({
+                    "impact": "critical",
+                    "created_at": iso(NOW - 90 * 3600),
+                    "resolved_at": iso(NOW - 80 * 3600),
+                }),
+            ],
+        },
+        vim_mode: Some("INSERT".to_string()),
+        messages: Vec::new(),
+        pr: None,
+        remote_session_id: None,
+    }
+}
+
+/// Rate-limit overage, past the 200k context ceiling, a per-model quota, a
+/// detached worktree with no branch, and a component list missing its middle
+/// entry (the positional-mislabel trap).
+fn overage_values() -> ScanlineValues {
+    ScanlineValues {
+        now: NOW,
+        context: ContextValues {
+            used_pct: 104.2,
+            remaining_pct: 0.0,
+            size: 200_000,
+            exceeds_200k: true,
+        },
+        model: ModelValues {
+            id: "claude-opus-5".to_string(),
+            display_name: "Opus".to_string(),
+            short: "Opus5-1M".to_string(),
+            quota: Some(QuotaValues {
+                pct: 55.0,
+                resets_at: Some((NOW + 2 * 86_400) as i64),
+            }),
+            fast: false,
+            thinking: true,
+            effort: Some("medium".to_string()),
+        },
+        session: SessionValues {
+            id: "equiv-session-0002".to_string(),
+            name: None,
+            agent: Some("scout".to_string()),
+            color: Rgb(0x66, 0xd9, 0xef),
+            color_name: None,
+            color_source: SessionColorSource::Hash,
+        },
+        rate: RateValues {
+            five_hour: Some(WindowValues {
+                used_pct: 100.0,
+                resets_at: NOW + 1500,
+            }),
+            seven_day: Some(WindowValues {
+                used_pct: 31.0,
+                resets_at: NOW + 6 * 86_400,
+            }),
+            overage: true,
+            overage_amount: Some(OverageValues {
+                kind: "balance".to_string(),
+                value: 12.5,
+                currency: "USD".to_string(),
+            }),
+        },
+        git: GitValues {
+            branch: None,
+            ahead: 0,
+            behind: 0,
+            dirty: true,
+            modified: 0,
+            added: 0,
+            deleted: 0,
+            untracked: 1,
+            lines_added: 0,
+            lines_removed: 0,
+            files_changed: 0,
+            worktree: Some("hotfix".to_string()),
+        },
+        workspace: WorkspaceValues {
+            project_root: "/Users/x/ws/other".to_string(),
+            path: "~/ws/other".to_string(),
+            subdir: "src".to_string(),
+            in_worktree: false,
+            lines_added: 0,
+            lines_removed: 9,
+            active_tool: None,
+            running_agents: 3,
+        },
+        api_status: ApiStatusValues {
+            components: vec![
+                ("claude.ai".to_string(), "partial_outage".to_string()),
+                ("CC".to_string(), "operational".to_string()),
+            ],
+            incidents: vec![serde_json::json!({
+                "impact": "critical",
+                "created_at": iso(NOW - 2 * 3600),
+                "resolved_at": iso(NOW),
+            })],
+        },
+        vim_mode: None,
+        messages: Vec::new(),
+        pr: None,
+        remote_session_id: None,
+    }
+}
+
+/// Everything empty: the rows the natives collapse to nothing.
+fn quiet_values() -> ScanlineValues {
+    ScanlineValues {
+        now: NOW,
+        context: ContextValues {
+            used_pct: 4.0,
+            remaining_pct: 96.0,
+            size: 200_000,
+            exceeds_200k: false,
+        },
+        model: ModelValues {
+            short: "Sonnet5".to_string(),
+            effort: Some("medium".to_string()),
+            ..Default::default()
+        },
+        session: SessionValues {
+            id: "equiv-session-0003".to_string(),
+            ..Default::default()
+        },
+        rate: RateValues::default(),
+        git: GitValues {
+            branch: Some("main".to_string()),
+            ..Default::default()
+        },
+        workspace: WorkspaceValues {
+            project_root: "/Users/x/ws/quiet".to_string(),
+            path: "~/ws/quiet".to_string(),
+            subdir: String::new(),
+            ..Default::default()
+        },
+        api_status: ApiStatusValues::default(),
+        vim_mode: None,
+        messages: Vec::new(),
+        pr: None,
+        remote_session_id: None,
+    }
+}
+
+/// Unix seconds → the `YYYY-MM-DDTHH:MM:SSZ` form the status page emits, so a
+/// fixture can place an incident at a known offset from `NOW`.
+fn iso(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// Howard Hinnant's `civil_from_days` — days since the Unix epoch to a
+/// `(year, month, day)` triple.
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+// ─── per-primitive equivalence ──────────────────────────────────────────────
+
+#[test]
+fn context_bar_matches_native() {
+    check("context_bar", [30, 12]);
+}
+
+#[test]
+fn model_matches_native() {
+    check("model", [32, 14]);
+}
+
+#[test]
+fn rate_5h_matches_native() {
+    check("rate_5h", [34, 20]);
+}
+
+#[test]
+fn rate_7d_matches_native() {
+    check("rate_7d", [34, 20]);
+}
+
+#[test]
+fn git_changes_matches_native() {
+    check("git_changes", [40, 12]);
+}
+
+#[test]
+fn git_branch_matches_native() {
+    check("git_branch", [40, 12]);
+}
+
+#[test]
+fn claude_changes_matches_native() {
+    check("claude_changes", [40, 12]);
+}
+
+#[test]
+fn cwd_matches_native() {
+    check("cwd", [40, 12]);
+}
+
+#[test]
+fn api_sparkline_matches_native() {
+    check("api_sparkline", [24, 7]);
+}
+
+#[test]
+fn api_status_matches_native() {
+    check("api_status", [24, 7]);
+}
+
+// ─── wiring ─────────────────────────────────────────────────────────────────
+
+/// With the carve-out ARMED — the production wiring — every generated default
+/// must still evaluate to `Some(Ok(_))`. A `None` here would mean the
+/// expression failed and production silently fell through to the native,
+/// which is exactly the failure mode the equivalence tests above are blind to
+/// by design.
+#[test]
+fn carve_out_is_live_for_every_primitive() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_with_carve_out(dir.path());
+    let values = busy_values();
+    let local = collect::put_payload(&values, "raw-stdin-placeholder", &AppConfig::default());
+    for field in PRIMITIVES {
+        let mut source = MapSource::default();
+        let mut extra = HashMap::new();
+        extra.insert("widget.width".to_string(), serde_json::json!(24));
+        match engine.render_widget("scanline", field, &local, &mut source, &extra) {
+            Some(Ok(_)) => {}
+            Some(Err(e)) => panic!("scanline.{field}: {e}"),
+            None => panic!(
+                "scanline.{field}: the generated default failed and the carve-out swallowed it — \
+                 rerun the matching *_matches_native test for the eval error"
+            ),
+        }
+    }
+}
+
+const PRIMITIVES: &[&str] = &[
+    "context_bar",
+    "model",
+    "rate_5h",
+    "rate_7d",
+    "git_changes",
+    "git_branch",
+    "claude_changes",
+    "cwd",
+    "api_sparkline",
+    "api_status",
+];
+
+/// Which primitives defer to post-solve — a `widget.width` reference is what
+/// decides it (`TemplateEngine::widget_defers`), so this pins the set rather
+/// than leaving it to be discovered by a layout bug.
+#[test]
+fn width_deferral_set_is_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_in(dir.path());
+    let expected: BTreeSet<&str> = [
+        "context_bar",
+        "model",
+        "rate_5h",
+        "rate_7d",
+        "api_sparkline",
+        "api_status",
+    ]
+    .into_iter()
+    .collect();
+    for field in PRIMITIVES {
+        let defers = engine
+            .widget_defers("scanline", field)
+            .unwrap_or_else(|| panic!("scanline.{field} is not a virtual field"));
+        assert_eq!(
+            defers,
+            expected.contains(field),
+            "scanline.{field}: widget.width deferral"
+        );
+    }
+}

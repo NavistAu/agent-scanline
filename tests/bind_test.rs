@@ -416,6 +416,21 @@ fn collapsed_plugin_miss_carries_plugin_origin() {
 /// A `TemplateEngine` reading `dir` as beachcomber's config directory —
 /// `config.toml` + `conf.d/*.toml`, with provenance, exactly as `main.rs`
 /// builds it from the real config dir.
+/// Values with a branch set, for the two carve-out tests below. They need the
+/// generated `scanline.git_branch` default to actually reach its `exec()` so
+/// that a bogus exe path makes it FAIL — and since Task 10 that default
+/// reproduces `git::bottom_runs`'s early return, so with no branch and no
+/// worktree it renders nothing at all and never spawns anything.
+fn values_with_branch() -> ScanlineValues {
+    ScanlineValues {
+        git: claude_scanline::values::GitValues {
+            branch: Some("main".to_string()),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 fn engine_for(dir: &std::path::Path) -> TemplateEngine {
     TemplateEngine::from_config(
         claude_scanline::comb_config::user_virtual_fields_in_sourced(dir),
@@ -554,7 +569,7 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
     );
     std::fs::write(conf_d.join("10-scanline.toml"), content).unwrap();
 
-    let values = ScanlineValues::default();
+    let values = values_with_branch();
     let local = collect::put_payload(&values, "", &AppConfig::default());
     let mut source = MapSource::default();
     let templates = engine_for(dir.path()).with_exe(bogus);
@@ -628,7 +643,7 @@ fn user_authored_copy_of_a_generated_default_is_loud() {
     )
     .unwrap();
 
-    let values = ScanlineValues::default();
+    let values = values_with_branch();
     let local = collect::put_payload(&values, "", &AppConfig::default());
     let mut source = MapSource::default();
     let templates = engine_for(dir.path()).with_exe(bogus);

@@ -61,6 +61,7 @@ Optional:
 
 const SPARK_USAGE: &str = "\
 Usage: claude-scanline render spark --width N [--color #rrggbb] V [V ...]
+       claude-scanline render spark --width N -        # values on stdin
 
 Paints one row of the 4-level sparkline glyph ramp (▁ ▃ ▅ █) api_sparkline
 uses, one glyph per value. Each V is an integer 0-3 selecting the glyph
@@ -70,6 +71,12 @@ uses, one glyph per value. Each V is an integer 0-3 selecting the glyph
   --color #rrggbb  colors every following value up to the next --color
                     (repeatable). Values before the first --color print in
                     the terminal's default foreground.
+  -                reads stdin and splices its whitespace-separated tokens in
+                    at this position, parsed exactly as if they had been
+                    arguments (so --color may appear among them). For a value
+                    count only the caller's data knows — a caller that cannot
+                    spell out N arguments because N is not a constant at its
+                    own call site.
 ";
 
 const SPAN_USAGE: &str = "\
@@ -215,11 +222,38 @@ fn run_bar(args: &[String]) -> i32 {
     0
 }
 
+/// Replaces every bare `-` in `args` with the whitespace-separated tokens
+/// read from stdin, which are then parsed exactly as if they had been
+/// arguments. Stdin is read at most once, and only when a `-` is actually
+/// present — so `--help` (and every ordinary invocation) never blocks on a
+/// terminal. `None` on a read failure, which the caller turns into the usage
+/// error.
+fn splice_stdin_args(args: &[String]) -> Option<Vec<String>> {
+    if !args.iter().any(|a| a == "-") {
+        return Some(args.to_vec());
+    }
+    let mut buf = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).ok()?;
+    let mut out = Vec::with_capacity(args.len());
+    for a in args {
+        if a == "-" {
+            out.extend(buf.split_whitespace().map(str::to_string));
+        } else {
+            out.push(a.clone());
+        }
+    }
+    Some(out)
+}
+
 fn run_spark(args: &[String]) -> i32 {
     let mut width: Option<usize> = None;
     let mut cur_color: Option<Rgb> = None;
     let mut cells: Vec<(u8, Option<Rgb>)> = Vec::new();
 
+    let args = match splice_stdin_args(args) {
+        Some(v) => v,
+        None => return usage_err(SPARK_USAGE),
+    };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {

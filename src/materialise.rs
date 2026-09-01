@@ -17,10 +17,11 @@
 //! bar|spark|span` (`render_cli.rs`) via beachcomber's `exec()` jinja
 //! function against `scanline.*`/`scanline.theme.*` refs the engine
 //! resolves in-process from the local put payload — never a daemon round
-//! trip for those refs. These are deliberate approximations, not
-//! byte-parity with the native paints (that parity is Task 10's job, driven
-//! by `tests/generated_equivalence_test.rs`); each expression builder below
-//! documents its own known gaps.
+//! trip for those refs. Every one of the ten renders CELL-FOR-CELL
+//! identically to the native it stands in for, which is what
+//! `tests/generated_equivalence_test.rs` asserts (three fixtures × two
+//! widths each, against the real binary through `exec()`); the one residual
+//! assumption is named in [`expr_model`]'s doc.
 //!
 //! **Requires beachcomber ≥ 0.9.1.** A 0.9.0 daemon's `validate_providers`
 //! misclassifies this legacy-flat shape's `fields` table and
@@ -218,7 +219,7 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// binary upgrade that only fixes an expression would never rewrite a
 /// generated file that's already sitting on disk and unchanged by every
 /// other trigger.
-const GENERATOR_VERSION: u32 = 1;
+const GENERATOR_VERSION: u32 = 2;
 
 /// The ten row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -263,199 +264,596 @@ fn exe_literal(exe: &Path) -> String {
     serde_json::to_string(&exe.to_string_lossy()).expect("a string always serialises")
 }
 
-/// One nested ternary mapping a beachcomber component-status string
-/// (`operational`, `degraded_performance`, `partial_outage`,
-/// `major_outage`, anything else) to its `scanline.theme.*` colour — mirrors
-/// `component_status_color` (`widgets/api_status.rs`). `status_expr` is
-/// spliced in unparenthesised, so a non-atomic caller must parenthesise it
-/// itself; every caller below passes a bracket/attribute chain, which never
-/// needs it.
-fn status_color_expr(status_expr: &str) -> String {
-    format!(
-        "(scanline.theme.green if {s} == \"operational\" else (scanline.theme.yellow if {s} == \"degraded_performance\" else (scanline.theme.orange if {s} == \"partial_outage\" else (scanline.theme.red if {s} == \"major_outage\" else scanline.theme.green))))",
-        s = status_expr
-    )
-}
+// ─── expression templates ───────────────────────────────────────────────────
+//
+// Every primitive below is written in the **template form** of
+// libbeachcomber's one expression syntax (`{%- set -%}` … `{{- exec(…) -}}`),
+// not the bare-expression form the first cut used. Three reasons, each of
+// them load-bearing for cell-parity with the natives:
+//
+//  * `{%- set -%}` names a subexpression once. The rate rows alone reuse the
+//    half-widths, the pace marker and the `consistent_text_align` derivation
+//    a dozen times each; spelled inline they would be an unreadable — and
+//    unreviewable — kilobyte of nested ternaries.
+//  * `{%- for -%}` is the only way to walk a variable-length array
+//    (`api_status.components`, `api_status.incidents`). A bare expression has
+//    neither loops nor call-site argument spreading, which is what forced the
+//    first cut's `api_status` to index positionally (mislabelling a component
+//    whenever the array was short) and left `api_sparkline` an inert
+//    placeholder.
+//  * MiniJinja's meta-analysis does not see through a SLICE: `discover_refs`
+//    on `p.f[0:4]` returns NO refs at all, so `p.f` would never be fetched
+//    and the slice would run on undefined. Binding the ref to a local first
+//    (`{%- set t = p.f -%}` … `t[0:4]`) keeps discovery intact — which is
+//    what makes both the agent-name shortening and the ISO-8601 timestamp
+//    parsing below possible.
+//
+// **Canonical bare refs, with one exception.** Every ref is written bare
+// (`scanline.git.branch`) so it resolves through the virtual-field layer. The
+// exception is a ref whose first two segments spell the *enclosing* generated
+// field's own `(provider, field)` name: `scanline.model.…` inside
+// `scanline.model`, `scanline.api_status.…` inside `scanline.api_status`.
+// `build_context_json` treats a `Resolved(p, f)` as virtual whenever
+// `vf.is_virtual(p, f)`, so a bare self-named ref recurses into the field
+// being evaluated and dies with "virtual field cycle detected" (confirmed
+// live). Those two — and only those two — use the `cache.` prefix
+// (`cache.scanline.model.short`), which is a `Ref::CacheField`: documented as
+// the raw cached value and by design not routed through virtual fields. Both
+// ends stay correct — scanline's own engine answers `cache.scanline.*`
+// in-process from the put payload (`template.rs`'s `is_scanline_key`), and an
+// external consumer gets the daemon's raw cached field.
+//
+// **Cost, and it is not small.** Each `exec()` is one process spawn per
+// render. Seven primitives spawn one apiece; a rate row spawns three (left
+// bar, centre label, right bar) and `api_status` one per component — so the
+// default two-row layout is 13–16 spawns per render rather than the 10 the
+// first cut needed. Measured on an M-series mac, release build, warm cache:
+// ~145ms per render with these defaults against ~44ms with the natives.
+// Most of that ~100ms is NOT spawn cost (a bare `render span` measures
+// ~3.4ms): `libbeachcomber::exec::run` polls the child with a doubling
+// 1ms→10ms backoff, so a ~3ms child is typically collected only on the 7ms
+// tick. Reducing it is a libbeachcomber question (a shorter poll floor, or
+// waiting on the pid), not one this generator can answer — but the operator
+// should know the price before shipping these as the shipped defaults.
 
-/// Mirrors `ColorConfig::threshold`: green below 50, orange up to 80, red
-/// above. `pct_expr` is spliced in unparenthesised, same rule as
-/// [`status_color_expr`].
-fn threshold_color_expr(pct_expr: &str) -> String {
-    format!(
-        "(scanline.theme.green if {p} < 50 else (scanline.theme.orange if {p} <= 80 else scanline.theme.red))",
-        p = pct_expr
-    )
-}
-
-/// `scanline.context_bar` (width-deferred). Approximates
-/// `widgets::context::paint_context_bar`: a fill bar coloured by threshold
-/// (forced red past the 200k ceiling) with a rounded percentage label.
+/// Joins one primitive's template lines into the single-line expression that
+/// goes into the TOML, splicing `exe` (already a quoted string literal) in for
+/// every `@EXE@` marker.
 ///
-/// Known gaps vs. the native: the label isn't right-aligned to the fill
-/// edge (`render bar --text` always starts at column 0 — see its usage
-/// doc); the `⚠` prefix `exceeds_200k` adds to the label text is dropped
-/// (only the forced-red fill colour is kept).
+/// The parts are separate `&str`s purely for readability in this file —
+/// nothing is inserted between them, so the emitted expression is exactly
+/// their concatenation and every tag therefore carries its own `{%-`/`-%}`
+/// whitespace control. Built this way rather than with `format!` because a
+/// template body is full of `{%`/`{{`, which `format!` reads as its own
+/// escape syntax.
+fn tmpl(parts: &[&str], exe: &str) -> String {
+    parts.concat().replace("@EXE@", exe)
+}
+
+/// The three palette flags every `render bar` call forwards, so a `[colors]`
+/// override reaches a generated bar exactly as it reaches the native's
+/// `ColorConfig`. `context_bar` passes its own `--bar-label-fg` instead (the
+/// native colours the label with the *fill* colour there, not `bar_label_fg`)
+/// and so spells the other two out itself.
+const BAR_PALETTE: &str = "\"--bar-empty\", th.bar_empty, \"--bar-dark-fg\", th.bar_dark_fg, \"--bar-label-fg\", th.bar_label_fg, ";
+
+/// `usage_color` (`config::ColorConfig`) as `{%- set -%}` lines, leaving the
+/// colour in `ucol`. `@P@`/`@TP@` are the usage- and time-percent variable
+/// names in the enclosing template.
+const SET_USAGE_COLOR: &[&str] = &[
+    "{%- set rr = [[0, (100 - @TP@) / 100] | max, 1] | min -%}",
+    "{%- set gb = 10 * rr -%}",
+    "{%- set wb = 20 * rr -%}",
+    "{%- set dv = @P@ - @TP@ -%}",
+    "{%- set ucol = th.green if ((dv | abs) < gb) else ((th.orange if (dv < wb) else th.red) if (dv > 0) else (th.cyan if (dv > (0 - wb)) else th.purple)) -%}",
+];
+
+/// `format_time_remaining` (`widgets::rate`) as `{%- set -%}` lines, leaving
+/// the string in `@O@ts`. `@R@` is the remaining-seconds variable name and
+/// `@O@` a prefix that keeps its four scratch variables from colliding when
+/// one template needs two of these.
+const SET_TIME_STR: &[&str] = &[
+    "{%- set @O@d = @R@ // 86400 -%}",
+    "{%- set @O@h = (@R@ % 86400) // 3600 -%}",
+    "{%- set @O@m = (@R@ % 3600) // 60 -%}",
+    "{%- set @O@ts = (@O@d ~ \"d\" ~ @O@h ~ \"h\") if @O@d > 0 else ((@O@h ~ \"h\" ~ @O@m ~ \"m\") if @O@h > 0 else (@O@m ~ \"m\")) -%}",
+];
+
+/// `component_status_color` (`widgets::api_status`) as one `{%- set -%}`
+/// line, leaving the colour in `col`. `@S@` is the status-string expression.
+const SET_STATUS_COLOR: &str = "{%- set col = th.green if @S@ == \"operational\" else (th.yellow if @S@ == \"degraded_performance\" else (th.orange if @S@ == \"partial_outage\" else (th.red if @S@ == \"major_outage\" else th.green))) -%}";
+
+/// `timeutil::parse_iso_to_unix_secs` as `{%- set -%}` lines: reads the
+/// timestamp out of `@F@` on the loop item, leaving epoch seconds in `@O@e`
+/// and the "was it parsable at all" flag in `@O@ok`. `@O@` is a prefix that
+/// keeps the scratch variables of two parses in one loop body apart.
+///
+/// `@O@t` binds the timestamp to a LOCAL before any slicing — MiniJinja's
+/// meta-analysis cannot see through a slice, so slicing the ref directly
+/// would silently drop every ref in the whole template (see this section's
+/// header). The `@O@ok` guard mirrors the native's own early `None` (a
+/// missing/short/non-string value); a value that passes it but still isn't
+/// numeric makes `| int` raise, which fails the field — and spec §3.1's
+/// carve-out then falls the widget back to the native, which is the right
+/// answer for unparsable input anyway.
+const SET_PARSE_ISO: &[&str] = &[
+    "{%- set @O@raw = inc.@F@ -%}",
+    "{%- set @O@ok = (@O@raw is string) and ((@O@raw | length) >= 19) -%}",
+    "{%- set @O@t = @O@raw if @O@ok else \"1970-01-01T00:00:00Z\" -%}",
+    "{%- set @O@y = @O@t[0:4] | int -%}",
+    "{%- set @O@mo = @O@t[5:7] | int -%}",
+    "{%- set @O@lp = (((@O@y % 4) == 0) and ((@O@y % 100) != 0)) or ((@O@y % 400) == 0) -%}",
+    "{%- set @O@dd = ((@O@y - 1970) * 365) + ((@O@y - 1969) // 4) - ((@O@y - 1901) // 100) + ((@O@y - 1601) // 400) + ([0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334][@O@mo - 1]) + (1 if (@O@lp and (@O@mo > 2)) else 0) + ((@O@t[8:10] | int) - 1) -%}",
+    "{%- set @O@e = (@O@dd * 86400) + ((@O@t[11:13] | int) * 3600) + ((@O@t[14:16] | int) * 60) + (@O@t[17:19] | int) -%}",
+];
+
+/// `scanline.context_bar` (width-deferred). Reproduces
+/// `widgets::context::paint_context_bar` cell for cell: the label is left-
+/// padded to sit against the fill edge exactly as the native's `pct_start`
+/// puts it, and `--bar-label-fg` is set to the *fill* colour because that is
+/// what the native paints label text over the unfilled region with. The `⚠`
+/// prefix and the forced-red fill past the 200k ceiling are both reproduced.
+///
+/// No trailing pad is needed, and that is a proof rather than an observation:
+/// `paint_bar` styles a cell past the end of `--text` as a plain `bar_empty`
+/// one whether or not it is inside the fill, so a short text would diverge on
+/// any cell that is both past the label and filled. There is no such cell.
+/// When the label fits (`filled >= pct_len`) the native puts it at
+/// `pct_start = filled - pct_len`, so it ends exactly at the fill edge; when
+/// it does not fit, `pct_start` is 0 and the label already runs past the fill
+/// edge. Either way every cell after the label is unfilled — `bar_empty`,
+/// which is what `paint_bar` writes there.
 fn expr_context_bar(exe: &str) -> String {
-    format!(
-        "exec({exe}, \"render\", \"bar\", \"--width\", widget.width, \"--filled\", (((scanline.context.used_pct / 100) * widget.width) | round | int), \"--fill\", (scanline.theme.red if scanline.context.exceeds_200k else {threshold}), \"--text\", (scanline.context.used_pct | round | int | string) ~ \"% \", timeout_ms=1000)",
-        exe = exe,
-        threshold = threshold_color_expr("scanline.context.used_pct")
+    tmpl(
+        &[
+            "{%- set w = widget.width -%}",
+            "{%- set c = scanline.context -%}",
+            "{%- set th = scanline.theme -%}",
+            "{%- set p = c.used_pct | float -%}",
+            "{%- set col = th.red if c.exceeds_200k else (th.green if p < 50 else (th.orange if p <= 80 else th.red)) -%}",
+            "{%- set filled = [((p / 100 * w) | round | int), w] | min -%}",
+            "{%- set label = (\"\u{26a0} \" if c.exceeds_200k else \"\") ~ (\"%.0f\" | format(p)) ~ \"% \" -%}",
+            "{%- set pad = [0, filled - (label | length)] | max -%}",
+            "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", w, \"--filled\", filled, \"--fill\", col, \"--bar-empty\", th.bar_empty, \"--bar-dark-fg\", th.bar_dark_fg, \"--bar-label-fg\", col, \"--text\", (\" \" * pad) ~ label, timeout_ms=1000) -}}",
+        ],
+        exe,
     )
 }
 
-/// `scanline.model` (a text row, not width-deferred). Approximates
-/// `widgets::context::paint_model_line` only — the quota-bar variant
-/// (`paint_model_quota_bar`, painted when `model.quota` is set) is not
-/// attempted here: it needs the solved width the same way the rate bars do,
-/// but `model` isn't in the width-deferred primitive set (spec's explicit
-/// four: context_bar, rate_5h, rate_7d, api_sparkline), so this default
-/// always renders the plain name line, even when a quota is known. A
-/// faithful quota-bar default is Task 10 territory (or a later width-defer
-/// widening).
+/// `scanline.model` (width-deferred). Reproduces `widgets::context::
+/// paint_model_row` — BOTH of its variants: the plain model line, and the
+/// per-model quota bar the first cut skipped entirely. The quota bar is what
+/// makes this width-deferred; the native's own `measure` is
+/// `avail.width.unwrap_or(28)`, i.e. the node is width-filling either way, so
+/// deferring changes no layout (the placeholder measures through the native).
+///
+/// One residual assumption, inherited from the native's own doc comment: the
+/// quota bar's name-field truncation is by DISPLAY width, and this template
+/// computes that width as one column per character plus one extra for each of
+/// the two width-2 glyphs (`⚡`, `💭`) it appends itself. A `model.short`
+/// carrying some *other* wide character would truncate a column early here.
+/// `paint_model_quota_bar`'s own doc names those two glyphs as the reason it
+/// stopped assuming 1 char == 1 column, so this matches the code's stated
+/// input domain — but it is an assumption, not a proof.
 fn expr_model(exe: &str) -> String {
-    format!(
-        "exec({exe}, \"render\", \"span\", scanline.model.short ~ (\"⚡\" if scanline.model.fast else \"\") ~ (\"💭\" if scanline.model.thinking else \"\"), \"--dim\", ((\" ·\" ~ scanline.model.effort) if (scanline.model.effort and scanline.model.effort != \"medium\") else \"\"), ((\" \" ~ scanline.session.agent) if scanline.session.agent else \"\"), \"--bold\", ((\" \" ~ scanline.session.name) if scanline.session.name else \"\"), timeout_ms=1000)",
-        exe = exe
-    )
+    let mut parts: Vec<String> = vec![
+        "{%- set w = widget.width -%}".to_string(),
+        "{%- set th = scanline.theme -%}".to_string(),
+        "{%- set m = cache.scanline.model -%}".to_string(),
+        "{%- set s = scanline.session -%}".to_string(),
+        "{%- set q = m.quota -%}".to_string(),
+        "{%- if q -%}".to_string(),
+        // ── the quota bar ────────────────────────────────────────────────
+        "{%- set ra = q.resets_at -%}".to_string(),
+        "{%- set hast = not (ra is none) -%}".to_string(),
+        "{%- set rem = [0, ([0, ra] | max) - scanline.now] | max if hast else 0 -%}".to_string(),
+        "{%- set tp = ((604800 - ([rem, 604800] | min)) / 604800 * 100) if hast else 0 -%}"
+            .to_string(),
+        "{%- set p = q.pct | float -%}".to_string(),
+    ];
+    parts.extend(
+        SET_USAGE_COLOR
+            .iter()
+            .map(|l| l.replace("@P@", "p").replace("@TP@", "tp")),
+    );
+    parts.extend(
+        [
+            "{%- set col = ucol if hast else (th.green if p < 50 else (th.orange if p <= 80 else th.red)) -%}",
+            "{%- set filled = [((p / 100 * w) | round | int), w] | min -%}",
+            "{%- set mk = [((tp / 100 * w) | round | int), ([0, w - 1] | max)] | min -%}",
+            "{%- set hasmk = hast and (tp > 0) -%}",
+            "{%- set ps = (\"%.0f\" | format(p)) ~ \"%\" -%}",
+            "{%- set pl = ps | length -%}",
+            "{%- set budget = [0, w - (pl + 3)] | max -%}",
+            // Name field, truncated by display width — see the doc comment.
+            "{%- set base = m.short -%}",
+            "{%- set bl = base | length -%}",
+            "{%- set nm = base if bl <= budget else base[0:budget] -%}",
+            "{%- set nw = bl if bl <= budget else budget -%}",
+            "{%- set ff = m.fast and ((nw + 2) <= budget) -%}",
+            "{%- set nm = (nm ~ \"\u{26a1}\") if ff else nm -%}",
+            "{%- set nw = (nw + 2) if ff else nw -%}",
+            "{%- set tf = m.thinking and ((not m.fast) or ff) and ((nw + 2) <= budget) -%}",
+            "{%- set nm = (nm ~ \"\u{1f4ad}\") if tf else nm -%}",
+            "{%- set nw = (nw + 2) if tf else nw -%}",
+            "{%- set rstart = [0, w - (pl + 1)] | max -%}",
+            "{%- set pstart = ([nw + 2, rstart] | min) if (hasmk and (mk >= rstart) and (mk < (rstart + pl))) else rstart -%}",
+            "{%- set after = ([pstart, nw + 1] | max) + pl -%}",
+            "{%- set text = \" \" ~ nm ~ (\" \" * ([0, pstart - (nw + 1)] | max)) ~ ps ~ (\" \" * ([0, w - after] | max)) -%}",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    parts.push(format!(
+        "{}{}{}",
+        "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", w, \"--filled\", filled, \"--fill\", col, \"--marker\", (mk if hasmk else w), ",
+        BAR_PALETTE,
+        "\"--text\", text, timeout_ms=1000) -}}"
+    ));
+    parts.extend(
+        [
+            "{%- else -%}",
+            // ── the plain model line ─────────────────────────────────────
+            "{%- set name = m.short ~ (\"\u{26a1}\" if m.fast else \"\") ~ (\"\u{1f4ad}\" if m.thinking else \"\") -%}",
+            "{%- set eff = m.effort -%}",
+            "{%- set tag = (\" \u{b7}\" ~ eff) if (eff and (eff != \"medium\")) else \"\" -%}",
+            "{%- set ag = s.agent -%}",
+            "{%- set agn = \"\" if (not ag) else (ag if ((ag | length) <= 8) else (ag[0:7] ~ \"\u{2026}\")) -%}",
+            "{%- set sn = s.name -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", name, \"--dim\", tag, ((\" \" ~ agn) if ag else \"\"), (\" \" if sn else \"\"), \"--bold\", (sn if sn else \"\"), timeout_ms=1000) -}}",
+            "{%- endif -%}",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    tmpl(&refs, exe)
 }
 
-/// `scanline.rate_5h` (width-deferred). A best-effort single bar — the
-/// native's dual usage/pace-marker/time-remaining bar (`widgets::rate`) is
-/// COMPLEX (cross-row alignment coupling with `rate_7d`, a pace marker, a
-/// separate time-remaining half) and not attempted cell-for-cell.
+/// The `{%- set -%}` preamble both rate rows share: each window's usage
+/// percent and remaining seconds, the three column widths, each window's
+/// elapsed-time percent, and — the cross-row part — each window's
+/// marker/text collision flag, which is what `consistent_text_align`
+/// (`widgets::rate`) is computed from. Both rows derive the SAME two flags
+/// from BOTH windows, exactly as the native does, which is why a row's own
+/// alignment cannot be derived from its own window alone.
+const RATE_PREAMBLE: &[&str] = &[
+    "{%- set w = widget.width -%}",
+    "{%- set th = scanline.theme -%}",
+    "{%- set r = scanline.rate -%}",
+    "{%- set fh = r.five_hour -%}",
+    "{%- set sd = r.seven_day -%}",
+    "{%- set fp = (fh.used_pct | float) if fh else 0.0 -%}",
+    "{%- set fr = [0, ((fh.resets_at if fh else 0) - scanline.now)] | max -%}",
+    "{%- set sp = (sd.used_pct | float) if sd else 0.0 -%}",
+    "{%- set sr = [0, ((sd.resets_at if sd else 0) - scanline.now)] | max -%}",
+    "{%- set avail = [0, w - 6] | max -%}",
+    "{%- set lw = avail // 2 -%}",
+    "{%- set rw = avail - lw -%}",
+    "{%- set ftp = (18000 - ([fr, 18000] | min)) / 18000 * 100 -%}",
+    "{%- set stp = (604800 - ([sr, 604800] | min)) / 604800 * 100 -%}",
+    "{%- set fmk = [([0, (lw - ((ftp / 100 * lw) | round | int))] | max), ([0, lw - 1] | max)] | min -%}",
+    "{%- set fpl = ((\"%.0f\" | format(fp)) ~ \"%\") | length -%}",
+    "{%- set fst = [0, ([0, lw - 1] | max) - fpl] | max -%}",
+    "{%- set fcol = (lw > 0) and (ftp > 0) and (fmk >= fst) and (fmk < (fst + fpl)) -%}",
+    "{%- set smk = [([0, (lw - ((stp / 100 * lw) | round | int))] | max), ([0, lw - 1] | max)] | min -%}",
+    "{%- set spl = ((\"%.0f\" | format(sp)) ~ \"%\") | length -%}",
+    "{%- set sst = [0, ([0, lw - 1] | max) - spl] | max -%}",
+    "{%- set scol = (lw > 0) and (stp > 0) and (smk >= sst) and (smk < (sst + spl)) -%}",
+];
+
+/// `paint_dual_bar` (`widgets::rate`) as three `exec()` calls concatenated:
+/// the right-to-left usage bar with its pace marker, the `  LABEL  ` centre
+/// strip, and the left-to-right time bar. Concatenating fragments is sound
+/// because `CellGrid::to_ansi_rows` opens every non-default run with
+/// `\x1b[0m` and closes the row with one, so no style leaks across a join.
 ///
-/// Known gaps vs. the native: no pace marker, no time-remaining half, no
-/// `consistent_text_align` cross-row coupling with `rate_7d`, and the
-/// overage countdown bar (`rate.overage`) is never selected — this always
-/// renders the plain 5H usage bar. Colour uses the plain threshold ramp,
-/// not `usage_color`'s pace-relative one (that needs `now`/`resets_at`
-/// duration math this generator doesn't attempt yet).
+/// `--marker` has no "absent" spelling, so a row with no pace marker passes
+/// the bar's own width as the index: `paint_bar` only ever compares the
+/// marker against columns `0..width`, so an index *equal to* the width can
+/// never match. `@P@`/`@R@`/`@TP@` are the usage-percent, remaining-seconds
+/// and time-percent variable names; `@L@` is the two-character row label.
+fn dual_bar(pct: &str, rem: &str, tp: &str, label: &str) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    parts.push("{%- set rp = 100 - @TP@ -%}".to_string());
+    parts.extend(SET_USAGE_COLOR.iter().map(|l| l.to_string()));
+    parts.extend(
+        [
+            "{%- set lfill = ((@P@ / 100 * lw) | round | int) -%}",
+            "{%- set mk = [([0, (lw - ((@TP@ / 100 * lw) | round | int))] | max), ([0, lw - 1] | max)] | min -%}",
+            "{%- set hasmk = (lw > 0) and (@TP@ > 0) -%}",
+            "{%- set ps = (\"%.0f\" | format(@P@)) ~ \"%\" -%}",
+            "{%- set lpad = [0, ([0, lw - 1] | max) - (ps | length)] | max -%}",
+            "{%- set ltext = (\" \" ~ ps ~ (\" \" * lpad)) if alignleft else ((\" \" * lpad) ~ ps ~ \" \") -%}",
+            "{%- set tcol = th.green if rp < 20 else (th.yellow if rp < 50 else (th.orange if rp < 80 else th.red)) -%}",
+            "{%- set rfill = ((@TP@ / 100 * rw) | round | int) -%}",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    parts.extend(SET_TIME_STR.iter().map(|l| l.replace("@O@", "b")));
+    parts.push(
+        "{%- set rtext = \" \" ~ bts ~ (\" \" * ([0, ([0, rw - 1] | max) - (bts | length)] | max)) -%}"
+            .to_string(),
+    );
+    parts.push(format!(
+        "{}{}{}",
+        "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", lw, \"--filled\", lfill, \"--fill\", ucol, \"--fill-from-right\", \"--marker\", (mk if hasmk else lw), ",
+        BAR_PALETTE,
+        "\"--text\", ltext, timeout_ms=1000) -}}"
+    ));
+    parts.push(
+        "{{- exec(@EXE@, \"render\", \"span\", \"--bg\", th.bar_empty, \"--fg\", th.bar_label_fg, \"--bold\", \"  @L@  \", timeout_ms=1000) -}}"
+            .to_string(),
+    );
+    parts.push(format!(
+        "{}{}{}",
+        "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", rw, \"--filled\", rfill, \"--fill\", tcol, \"--marker\", rw, ",
+        BAR_PALETTE,
+        "\"--text\", rtext, timeout_ms=1000) -}}"
+    ));
+    parts
+        .into_iter()
+        .map(|l| {
+            l.replace("@P@", pct)
+                .replace("@R@", rem)
+                .replace("@TP@", tp)
+                .replace("@L@", label)
+        })
+        .collect()
+}
+
+/// `paint_overage_bar` (`widgets::rate`) as two `exec()` calls: the red bold
+/// `OVER…` label, then a green elapsed-time bar with the remaining time
+/// CENTRED in it (Rust's `{:^n}` puts the odd column on the right, which the
+/// `ogap // 2` split reproduces).
+fn overage_bar() -> Vec<String> {
+    let mut parts: Vec<String> = vec![
+        "{%- set ov = r.overage_amount -%}".to_string(),
+        "{%- set lbl = \" OVER \" -%}".to_string(),
+        "{%- set lbl = (\" OVER: $\" ~ (\"%.2f\" | format(ov.value | float)) ~ ov.currency ~ \" \") if (ov and (ov.kind == \"balance\")) else lbl -%}".to_string(),
+        "{%- set lbl = (\" OVER: $\" ~ (\"%.2f\" | format(ov.value | float)) ~ ov.currency ~ \" spent \") if (ov and (ov.kind == \"spent\")) else lbl -%}".to_string(),
+        "{%- set orw = [0, w - (lbl | length)] | max -%}".to_string(),
+    ];
+    parts.extend(
+        SET_TIME_STR
+            .iter()
+            .map(|l| l.replace("@O@", "o").replace("@R@", "fr")),
+    );
+    parts.extend(
+        [
+            "{%- set oep = [[0, (18000 - ([fr, 18000] | min)) / 18000] | max, 1] | min -%}",
+            "{%- set ofill = ((oep * orw) | round | int) -%}",
+            "{%- set ogap = orw - (ots | length) -%}",
+            "{%- set olp = [0, ogap // 2] | max -%}",
+            "{%- set otext = (\" \" * olp) ~ ots ~ (\" \" * ([0, ogap - olp] | max)) -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.red, \"--bold\", lbl, timeout_ms=1000) -}}",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    parts.push(format!(
+        "{}{}{}",
+        "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", orw, \"--filled\", ofill, \"--fill\", th.green, \"--marker\", orw, ",
+        BAR_PALETTE,
+        "\"--text\", otext, timeout_ms=1000) -}}"
+    ));
+    parts
+}
+
+/// `scanline.rate_5h` (width-deferred): `widgets::rate::paint_rate_top_row` —
+/// the overage countdown bar when `rate.overage` is set, otherwise the 5H
+/// dual bar with its text alignment derived from BOTH windows.
 fn expr_rate_5h(exe: &str) -> String {
-    let pct = "(scanline.rate.five_hour.used_pct if scanline.rate.five_hour else 0)";
-    format!(
-        "exec({exe}, \"render\", \"bar\", \"--width\", widget.width, \"--filled\", ((({pct} / 100) * widget.width) | round | int), \"--fill\", {threshold}, \"--text\", \"5H \" ~ (({pct} | round | int) | string) ~ \"%\", timeout_ms=1000)",
-        exe = exe,
-        pct = pct,
-        threshold = threshold_color_expr(pct)
-    )
+    let mut parts: Vec<String> = RATE_PREAMBLE.iter().map(|s| s.to_string()).collect();
+    parts.push("{%- set alignleft = fcol or scol -%}".to_string());
+    parts.push("{%- if r.overage -%}".to_string());
+    parts.extend(overage_bar());
+    parts.push("{%- else -%}".to_string());
+    parts.extend(dual_bar("fp", "fr", "ftp", "5H"));
+    parts.push("{%- endif -%}".to_string());
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    tmpl(&refs, exe)
 }
 
-/// `scanline.rate_7d` (width-deferred). Same best-effort single-bar
-/// approach and the same known gaps as [`expr_rate_5h`], against the 7D
-/// window; unlike the 5H row this one never has an overage variant to skip.
+/// `scanline.rate_7d` (width-deferred): `widgets::rate::paint_rate_bottom_row`
+/// — always the 7D dual bar, with alignment derived from both windows in
+/// normal mode and from the 7D window alone in overage mode (where the 5H row
+/// has become the overage bar and no longer carries a percentage).
 fn expr_rate_7d(exe: &str) -> String {
-    let pct = "(scanline.rate.seven_day.used_pct if scanline.rate.seven_day else 0)";
-    format!(
-        "exec({exe}, \"render\", \"bar\", \"--width\", widget.width, \"--filled\", ((({pct} / 100) * widget.width) | round | int), \"--fill\", {threshold}, \"--text\", \"7D \" ~ (({pct} | round | int) | string) ~ \"%\", timeout_ms=1000)",
-        exe = exe,
-        pct = pct,
-        threshold = threshold_color_expr(pct)
-    )
+    let mut parts: Vec<String> = RATE_PREAMBLE.iter().map(|s| s.to_string()).collect();
+    parts.push("{%- set alignleft = scol if r.overage else (fcol or scol) -%}".to_string());
+    parts.extend(dual_bar("sp", "sr", "stp", "7D"));
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    tmpl(&refs, exe)
 }
 
-/// `scanline.git_changes` (a text row). Approximates `widgets::git::top_runs`.
-///
-/// Known gap: the native renders an entirely empty (zero-width) row when
-/// there's nothing to show; this always renders the separating space
-/// between the two stat runs, so a clean tree shows one blank cell instead
-/// of none.
+/// `scanline.git_changes`: `widgets::git::top_runs`, including its early
+/// return — a tree that is neither dirty nor has any changed lines renders as
+/// a genuinely EMPTY row (zero cells), not the blank separator space the
+/// first cut always emitted.
 fn expr_git_changes(exe: &str) -> String {
-    let has_diff = "(scanline.git.lines_added > 0 or scanline.git.lines_removed > 0 or scanline.git.files_changed > 0)";
-    format!(
-        "exec({exe}, \"render\", \"span\", \"--fg\", scanline.theme.green, ((\"+\" ~ scanline.git.lines_added ~ \"/\" ~ scanline.git.files_changed) if {has_diff} else \"\"), \" \", \"--fg\", scanline.theme.red, ((\"-\" ~ scanline.git.lines_removed ~ \"/\" ~ scanline.git.files_changed) if {has_diff} else \"\"), \"--fg\", scanline.theme.yellow, (\"●\" if scanline.git.dirty else \"\"), timeout_ms=1000)",
-        exe = exe,
-        has_diff = has_diff
+    tmpl(
+        &[
+            "{%- set g = scanline.git -%}",
+            "{%- set th = scanline.theme -%}",
+            "{%- set show = g.dirty or (g.lines_added > 0) or (g.lines_removed > 0) -%}",
+            "{%- set stats = show and ((g.lines_added > 0) or (g.lines_removed > 0) or (g.files_changed > 0)) -%}",
+            "{%- set dot = show and g.dirty -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.green, ((\"+\" ~ g.lines_added ~ \"/\" ~ g.files_changed) if stats else \"\"), (\" \" if stats else \"\"), \"--fg\", th.red, ((\"-\" ~ g.lines_removed ~ \"/\" ~ g.files_changed) if stats else \"\"), (\" \" if (dot and stats) else \"\"), \"--fg\", th.yellow, (\"\u{25cf}\" if dot else \"\"), timeout_ms=1000) -}}",
+        ],
+        exe,
     )
 }
 
-/// `scanline.git_branch` (a text row). Approximates
-/// `widgets::git::bottom_runs`.
-///
-/// Known gaps: the native elides the worktree name out of the branch text
-/// (recolouring the matching substring cyan) when the branch contains it,
-/// appending it only otherwise; this always appends it in cyan
-/// unconditionally, so a branch that already contains the worktree name
-/// shows it twice.
+/// `scanline.git_branch`: `widgets::git::bottom_runs`, including the two
+/// shapes the first cut collapsed — a branch that CONTAINS the worktree name
+/// has that substring recoloured cyan in place (via `split(wt, 1)`) instead
+/// of the name being appended a second time, and a repo with no branch at all
+/// renders the worktree alone rather than a bare glyph pair.
 fn expr_git_branch(exe: &str) -> String {
-    format!(
-        "exec({exe}, \"render\", \"span\", \"--fg\", scanline.theme.purple, \"\u{e0a0}\", \"--fg\", scanline.theme.cyan, (\"\u{2325}\" if scanline.git.worktree else \" \"), \"--fg\", scanline.theme.purple, (scanline.git.branch or \"\"), ((\" +\" ~ scanline.git.ahead ~ \"\u{2191}\") if scanline.git.ahead > 0 else \"\"), ((\" -\" ~ scanline.git.behind ~ \"\u{2193}\") if scanline.git.behind > 0 else \"\"), \"--fg\", scanline.theme.cyan, ((\" \" ~ scanline.git.worktree) if scanline.git.worktree else \"\"), timeout_ms=1000)",
-        exe = exe
+    tmpl(
+        &[
+            "{%- set g = scanline.git -%}",
+            "{%- set th = scanline.theme -%}",
+            "{%- set wt = g.worktree if g.worktree else \"\" -%}",
+            "{%- set br = g.branch -%}",
+            "{%- if br -%}",
+            "{%- set inb = (wt != \"\") and (wt in br) -%}",
+            "{%- set parts = (br | split(wt, 1) | list) if inb else [] -%}",
+            "{%- set pre = parts[0] if inb else br -%}",
+            "{%- set post = (parts[1] if ((parts | length) > 1) else \"\") if inb else \"\" -%}",
+            "{%- set tail = (wt != \"\") and (not inb) -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.purple, \"\u{e0a0}\", \"--fg\", th.cyan, (\"\u{2325}\" if (wt != \"\") else \"\"), (\" \" if (wt == \"\") else \"\"), \"--fg\", th.purple, pre, \"--fg\", th.cyan, (wt if inb else \"\"), \"--fg\", th.purple, post, ((\" +\" ~ g.ahead ~ \"\u{2191}\") if (g.ahead > 0) else \"\"), ((\" -\" ~ g.behind ~ \"\u{2193}\") if (g.behind > 0) else \"\"), (\" \" if tail else \"\"), \"--fg\", th.cyan, (wt if tail else \"\"), timeout_ms=1000) -}}",
+            "{%- elif wt != \"\" -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.cyan, (\"\u{2325}\" ~ wt), timeout_ms=1000) -}}",
+            "{%- endif -%}",
+        ],
+        exe,
     )
 }
 
-/// `scanline.claude_changes` (a text row — not called out by name in the
-/// spec's illustrative bar/text/spark grouping, but structurally identical
-/// to `git_changes`). Approximates `widgets::workspace::top_runs`; the
-/// spinner frame indexes the same four glyphs by `scanline.now % 4`.
-///
-/// Known gap: same as `git_changes` — always renders the separating space
-/// even when there's nothing either side of it.
+/// `scanline.claude_changes`: `widgets::workspace::top_runs`. Each separator
+/// space is now conditional on there actually being a run either side of it,
+/// so an idle row is empty rather than one blank cell wide; the spinner frame
+/// indexes the same four glyphs by `scanline.now % 4`.
 fn expr_claude_changes(exe: &str) -> String {
-    let has_diff = "(scanline.workspace.lines_added > 0 or scanline.workspace.lines_removed > 0)";
-    format!(
-        "exec({exe}, \"render\", \"span\", \"--fg\", scanline.theme.green, ((\"+\" ~ scanline.workspace.lines_added) if {has_diff} else \"\"), \" \", \"--fg\", scanline.theme.red, ((\"-\" ~ scanline.workspace.lines_removed) if {has_diff} else \"\"), \"--fg\", scanline.theme.blue, (([\"◐\", \"◓\", \"◑\", \"◒\"][scanline.now % 4] ~ \" \" ~ scanline.workspace.active_tool) if scanline.workspace.active_tool else \"\"), ((\"⏳\" ~ scanline.workspace.running_agents) if scanline.workspace.running_agents > 0 else \"\"), timeout_ms=1000)",
-        exe = exe,
-        has_diff = has_diff
+    tmpl(
+        &[
+            "{%- set ws = scanline.workspace -%}",
+            "{%- set th = scanline.theme -%}",
+            "{%- set stats = (ws.lines_added > 0) or (ws.lines_removed > 0) -%}",
+            "{%- set tool = ws.active_tool -%}",
+            "{%- set ag = ws.running_agents > 0 -%}",
+            "{%- set sp = [\"\u{25d0}\", \"\u{25d3}\", \"\u{25d1}\", \"\u{25d2}\"][scanline.now % 4] -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.green, ((\"+\" ~ ws.lines_added) if stats else \"\"), (\" \" if stats else \"\"), \"--fg\", th.red, ((\"-\" ~ ws.lines_removed) if stats else \"\"), (\" \" if (tool and stats) else \"\"), \"--fg\", th.blue, ((sp ~ \" \" ~ tool) if tool else \"\"), (\" \" if (ag and (stats or tool)) else \"\"), ((\"\u{23f3}\" ~ ws.running_agents) if ag else \"\"), timeout_ms=1000) -}}",
+        ],
+        exe,
     )
 }
 
-/// `scanline.cwd` (a text row). Approximates `widgets::workspace::bottom_runs`.
-///
-/// Known gap: the native shortens a subdir deeper than two components to
-/// `…/last/two`; this always prints the full `subdir` unshortened.
+/// `scanline.cwd`: `widgets::workspace::bottom_runs`, including
+/// `shorten_subdir` — a subdir deeper than two components renders as
+/// `…/last/two`, which the first cut printed in full.
 fn expr_cwd(exe: &str) -> String {
-    format!(
-        "exec({exe}, \"render\", \"span\", \"--fg\", scanline.theme.dir, scanline.workspace.path, \"--fg\", (scanline.theme.cyan if scanline.workspace.in_worktree else scanline.theme.dir), ((\"/\" ~ scanline.workspace.subdir) if scanline.workspace.subdir else \"\"), timeout_ms=1000)",
-        exe = exe
+    tmpl(
+        &[
+            "{%- set ws = scanline.workspace -%}",
+            "{%- set th = scanline.theme -%}",
+            "{%- set sd = ws.subdir -%}",
+            "{%- set parts = (sd | split(\"/\") | reject(\"eq\", \"\") | list) if sd else [] -%}",
+            "{%- set n = parts | length -%}",
+            "{%- set short = (parts | join(\"/\")) if (n <= 2) else (\"\u{2026}/\" ~ parts[n - 2] ~ \"/\" ~ parts[n - 1]) -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.dir, ws.path, \"--fg\", (th.cyan if ws.in_worktree else th.dir), ((\"/\" ~ short) if sd else \"\"), timeout_ms=1000) -}}",
+        ],
+        exe,
     )
 }
 
-/// `scanline.api_sparkline` (width-deferred). A simpler placeholder, per
-/// the plan's explicit allowance: `widgets::api_status::paint_sparkline_row`
-/// buckets `api_status.incidents` into hourly cells, which needs iterating a
-/// dynamic-length array — impossible from a single bare jinja expression
-/// (no loops, no call-site arg spreading; `render spark`'s value count must
-/// equal `--width`, and `--width` itself is only known at eval time). This
-/// mirrors only the native's own two-tier width choice (measure picks 7
-/// cells below 24, else 24) via a static ternary between two fixed-length
-/// `render spark` calls, both filled with quiet (`0`) cells — it ignores
-/// `incidents` entirely. A faithful default needs either a `render_cli`
-/// capability for variable-length spark data (e.g. via stdin) or
-/// template-form iteration; left for Task 10.
-fn expr_api_sparkline(exe: &str) -> String {
-    let zeros24 = ["\"0\""; 24].join(", ");
-    let zeros7 = ["\"0\""; 7].join(", ");
-    format!(
-        "(exec({exe}, \"render\", \"spark\", \"--width\", 24, {zeros24}, timeout_ms=1000) if widget.width >= 24 else exec({exe}, \"render\", \"spark\", \"--width\", 7, {zeros7}, timeout_ms=1000))",
-        exe = exe,
-        zeros24 = zeros24,
-        zeros7 = zeros7
-    )
-}
-
-/// `scanline.api_status` (a text row; not width-deferred, so unlike the
-/// native this never switches to the compact-letters variant). Approximates
-/// `widgets::api_status::paint_status_sections` for up to the three known
-/// components (`claude.ai`/WEB, API, CC/CLI), indexed positionally into
-/// `scanline.api_status.components` and guarded by `| length` so a shorter
-/// array never indexes out of range (each guard's `if` short-circuits the
-/// index access it guards, same as Jinja's `if`/`else` generally).
+/// `scanline.api_sparkline` (width-deferred): `widgets::api_status::
+/// paint_sparkline_row`, buckets and all — the first cut could only emit a
+/// fixed row of quiet cells because a bare expression can neither loop over
+/// `incidents` nor spell out a `--width`-long argument list.
 ///
-/// Known gap: `extract_components` (`collect.rs`) only pushes a component
-/// when it's actually present in the status-page payload, so a missing
-/// middle component (e.g. API down but claude.ai and CC present) shifts
-/// every later index — this can mislabel a component's status when the
-/// array is shorter than 3. A faithful default needs to match by name, not
-/// position, which needs iteration (see `api_sparkline`'s gap note).
+/// Two things make it expressible here. `{%- for -%}` walks the incidents
+/// (parsing each ISO timestamp inline, see [`SET_PARSE_ISO`]) into a list of
+/// `[rank, first_bucket, last_bucket]` triples, then walks the buckets
+/// resolving each cell's severity — the same `max(rank)` overlap rule
+/// `build_hourly_buckets` applies, arrived at from the other side. And
+/// `render spark`'s `-` positional splices the resulting value stream in from
+/// stdin, which is what lets one `exec()` carry a cell count that is only
+/// known at evaluation time.
+fn expr_api_sparkline(exe: &str) -> String {
+    let mut parts: Vec<String> = vec![
+        "{%- set w = widget.width -%}".to_string(),
+        "{%- set th = scanline.theme -%}".to_string(),
+        "{%- set now = scanline.now -%}".to_string(),
+        "{%- set start = now - (w * 3600) -%}".to_string(),
+        "{%- set ns = namespace(ev=[]) -%}".to_string(),
+        "{%- if (w > 0) and (now > 0) -%}".to_string(),
+        "{%- for inc in cache.scanline.api_status.incidents -%}".to_string(),
+        "{%- set imp = inc.impact -%}".to_string(),
+        "{%- set rank = 3 if imp == \"critical\" else (2 if imp == \"major\" else (1 if imp == \"minor\" else 0)) -%}".to_string(),
+        "{%- if rank > 0 -%}".to_string(),
+    ];
+    parts.extend(
+        SET_PARSE_ISO
+            .iter()
+            .map(|l| l.replace("@O@", "c").replace("@F@", "created_at")),
+    );
+    parts.extend(
+        SET_PARSE_ISO
+            .iter()
+            .map(|l| l.replace("@O@", "r").replace("@F@", "resolved_at")),
+    );
+    parts.extend(
+        [
+            "{%- set created = ce if cok else now -%}",
+            "{%- set resolved = re if rok else now -%}",
+            "{%- set sb = [created, start] | max -%}",
+            "{%- set eb = [resolved, now] | min -%}",
+            "{%- if sb <= eb -%}",
+            "{%- set ns.ev = ns.ev + [[rank, ((sb - start) // 3600), ([((eb - start) // 3600), w - 1] | min)]] -%}",
+            "{%- endif -%}",
+            "{%- endif -%}",
+            "{%- endfor -%}",
+            "{%- endif -%}",
+            "{%- set out = namespace(s=\"\") -%}",
+            "{%- for i in range(w) -%}",
+            "{%- set b = namespace(r=0) -%}",
+            "{%- for e in ns.ev -%}",
+            "{%- if (e[0] > b.r) and (i >= e[1]) and (i <= e[2]) -%}{%- set b.r = e[0] -%}{%- endif -%}",
+            "{%- endfor -%}",
+            "{%- set c = th.green if b.r == 0 else (th.yellow if b.r == 1 else (th.orange if b.r == 2 else th.red)) -%}",
+            "{%- set out.s = out.s ~ \" --color \" ~ c ~ \" \" ~ b.r -%}",
+            "{%- endfor -%}",
+            "{{- exec(@EXE@, \"render\", \"spark\", \"--width\", w, \"-\", stdin=out.s, timeout_ms=1000) -}}",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    tmpl(&refs, exe)
+}
+
+/// `scanline.api_status` (width-deferred): `widgets::api_status::
+/// paint_status_row` — the full bg-coloured sections at width ≥ 24 and the
+/// compact letter strip below it, both driven by a `{%- for -%}` over
+/// `components`. Looping is what removes the first cut's positional
+/// mislabelling: `collect::extract_components` only pushes a component that
+/// is actually present, so a short array shifted every later index and could
+/// label API's status as claude.ai's.
+///
+/// The compact variant's one trailing plain space is emitted as literal
+/// template text rather than a fourth `exec()`. That is sound, not a
+/// shortcut: every preceding fragment ends with `\x1b[0m` (each section's
+/// cells carry a background, so `to_ansi_rows` always closes the row), so the
+/// literal space parses back as a default-styled cell — which is exactly what
+/// `paint_status_compact` writes there.
 fn expr_api_status(exe: &str) -> String {
-    let len = "(scanline.api_status.components | length)";
-    format!(
-        "exec({exe}, \"render\", \"span\", \"--bg\", ({c0} if {len} > 0 else scanline.theme.bar_empty), \"--fg\", scanline.theme.bar_dark_fg, \"--bold\", (\"  ●WEB  \" if {len} > 0 else \"\"), \"--bg\", ({c1} if {len} > 1 else scanline.theme.bar_empty), \"--fg\", scanline.theme.bar_dark_fg, \"--bold\", (\"  ◆API  \" if {len} > 1 else \"\"), \"--bg\", ({c2} if {len} > 2 else scanline.theme.bar_empty), \"--fg\", scanline.theme.bar_dark_fg, \"--bold\", (\"  ■CLI  \" if {len} > 2 else \"\"), timeout_ms=1000)",
-        exe = exe,
-        len = len,
-        c0 = status_color_expr("scanline.api_status.components[0][1]"),
-        c1 = status_color_expr("scanline.api_status.components[1][1]"),
-        c2 = status_color_expr("scanline.api_status.components[2][1]"),
+    let section_color = SET_STATUS_COLOR.replace("@S@", "c[1]");
+    tmpl(
+        &[
+            "{%- set w = widget.width -%}",
+            "{%- set th = scanline.theme -%}",
+            "{%- set comps = cache.scanline.api_status.components -%}",
+            "{%- if w >= 24 -%}",
+            "{%- for c in comps -%}",
+            &section_color,
+            "{%- set icon = \"\u{25cf}\" if c[0] == \"claude.ai\" else (\"\u{25c6}\" if c[0] == \"API\" else (\"\u{25a0}\" if c[0] == \"CC\" else \"\u{25cf}\")) -%}",
+            "{%- set abbr = \"WEB\" if c[0] == \"claude.ai\" else (\"API\" if c[0] == \"API\" else (\"CLI\" if c[0] == \"CC\" else c[0])) -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--bg\", col, \"--fg\", th.bar_dark_fg, \"--bold\", (\"  \" ~ icon ~ abbr ~ \"  \"), timeout_ms=1000) -}}",
+            "{%- endfor -%}",
+            "{%- else -%}",
+            "{%- for c in comps -%}",
+            &section_color,
+            "{%- set ch = \"W\" if c[0] == \"claude.ai\" else (\"A\" if c[0] == \"API\" else (\"C\" if c[0] == \"CC\" else (c[0][0] | upper))) -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--bg\", col, \"--fg\", th.bar_dark_fg, \"--bold\", (\" \" ~ ch), timeout_ms=1000) -}}",
+            "{%- endfor -%}",
+            "{%- if comps %} {% endif -%}",
+            "{%- endif -%}",
+        ],
+        exe,
     )
 }
 

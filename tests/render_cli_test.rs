@@ -11,7 +11,8 @@
 //! itself part of the contract under test: the CLI must route through the
 //! exact same painter, not a parallel string formatter.
 
-use std::process::{Command, Output};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
 
 use claude_scanline::color::{Rgb, visible_width};
 use claude_scanline::config::ColorConfig;
@@ -27,6 +28,25 @@ fn run(args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("failed to exec claude-scanline")
+}
+
+/// [`run`], with `input` written to the child's stdin and the pipe then
+/// closed — what `exec(…, stdin=…)` does from a jinja call site.
+fn run_with_stdin(args: &[&str], input: &str) -> Output {
+    let mut child = Command::new(bin())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn claude-scanline");
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(input.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("failed to wait")
 }
 
 fn stdout(o: &Output) -> String {
@@ -294,6 +314,72 @@ fn render_spark_value_out_of_range_exits_2() {
 fn render_spark_missing_width_exits_2() {
     let out = run(&["render", "spark", "0", "1"]);
     assert_eq!(out.status.code(), Some(2));
+}
+
+/// The `-` positional (Task 10): stdin's whitespace-separated tokens are
+/// spliced in at that position and parsed exactly as argv would be, `--color`
+/// included — so the two invocations below must be byte-identical.
+#[test]
+fn render_spark_dash_splices_stdin_tokens_like_argv() {
+    let argv = run(&[
+        "render", "spark", "--width", "6", "0", "1", "--color", "#ff0000", "2", "3", "--color",
+        "#00ff00", "1", "0",
+    ]);
+    assert!(argv.status.success());
+
+    let piped = run_with_stdin(
+        &["render", "spark", "--width", "6", "-"],
+        "0 1 --color #ff0000 2 3\n--color #00ff00 1 0\n",
+    );
+    assert!(piped.status.success(), "stderr: {}", stderr(&piped));
+    assert_eq!(stdout(&piped), stdout(&argv));
+}
+
+/// `-` splices at its own position, so argv tokens on either side of it are
+/// kept in order — the property a caller relies on when only the value run
+/// itself is dynamic.
+#[test]
+fn render_spark_dash_keeps_surrounding_argv_order() {
+    let piped = run_with_stdin(&["render", "spark", "--width", "4", "3", "-", "0"], "2 1");
+    assert!(piped.status.success(), "stderr: {}", stderr(&piped));
+    let argv = run(&["render", "spark", "--width", "4", "3", "2", "1", "0"]);
+    assert_eq!(stdout(&piped), stdout(&argv));
+}
+
+/// A spliced stream whose token count doesn't match `--width` is the same
+/// usage error an argv mismatch is — the tokens go through one parser, not
+/// two.
+#[test]
+fn render_spark_dash_width_mismatch_exits_2() {
+    let out = run_with_stdin(&["render", "spark", "--width", "5", "-"], "0 1 2");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(stdout(&out), "");
+}
+
+/// An empty stdin splices nothing — valid only at `--width 0`, which is the
+/// degenerate zero-cell row.
+#[test]
+fn render_spark_dash_empty_stdin_is_a_zero_width_row() {
+    let out = run_with_stdin(&["render", "spark", "--width", "0", "-"], "");
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "\n");
+}
+
+/// `--help` must not block on a terminal: stdin is read only when a bare `-`
+/// is actually present. Run with stdin left open and never written to, so a
+/// read would hang the test rather than fail it.
+#[test]
+fn render_spark_help_never_reads_stdin() {
+    let child = Command::new(bin())
+        .args(["render", "spark", "--help"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let out = child.wait_with_output().expect("wait");
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("render spark"));
 }
 
 // ─── render span ─────────────────────────────────────────────────────────
