@@ -19,6 +19,7 @@ use claude_scanline::style::parse::parse_stylesheet;
 use claude_scanline::style::value::Display;
 use claude_scanline::template::TemplateEngine;
 use claude_scanline::values::ScanlineValues;
+use claude_scanline::widgets::{Avail, Size2};
 
 /// A `Binder` for the widgets-auto/text-template tests: `resolve` always
 /// misses (those tests only care about tree shape, not resolution), `auto`
@@ -419,6 +420,7 @@ fn engine_for(dir: &std::path::Path) -> TemplateEngine {
     TemplateEngine::from_config(
         claude_scanline::comb_config::user_virtual_fields_in_sourced(dir),
         HashMap::new(),
+        Some(materialise::generated_path_in(dir)),
     )
 }
 
@@ -677,6 +679,114 @@ fn width_referencing_virtual_field_defers_and_receives_the_solved_width() {
         out.rows[0].contains("<12>"),
         "expected the solved content width, got {:?}",
         out.rows
+    );
+}
+
+#[test]
+fn scanline_namespace_is_never_read_back_from_the_comb_ladder() {
+    // scanline puts its own values into comb, so a `get` for a `scanline.*`
+    // src reads that payload straight back. `vim_mode` is a top-level
+    // `Option<String>`, so the ladder's `Value::String` arm would resolve it
+    // as a plain `template` widget — silently replacing the native's bold,
+    // 2-row, OVERAGE-bearing paint with the bare mode word.
+    let values = ScanlineValues {
+        vim_mode: Some("INSERT".to_string()),
+        ..Default::default()
+    };
+    let local = collect::put_payload(&values, "", &AppConfig::default());
+    let mut source = MapSource::with("scanline", local.clone());
+    let templates = empty_templates();
+    let mut binder = CombBinder {
+        values: &values,
+        local,
+        source: &mut source,
+        templates: &templates,
+        auto: Vec::new(),
+        plugin_names: HashSet::new(),
+    };
+
+    // Sanity: the payload really does answer that key, so this test would
+    // pass vacuously if the exclusion were removed and the ladder missed.
+    assert_eq!(
+        binder.source.get("scanline.vim_mode").0,
+        Some(json!("INSERT"))
+    );
+
+    match binder.resolve("scanline.vim_mode", 1, 1).unwrap() {
+        Resolution::Found(w) => {
+            assert_eq!(w.kind, WidgetKind::Native, "the native must win");
+            assert_eq!(
+                w.widget.measure(Avail {
+                    width: None,
+                    height: None
+                }),
+                Size2 { w: 6, h: 2 },
+                "and it must be the real VimModeWidget — 2 rows, not a 1-row template"
+            );
+        }
+        _ => panic!("expected the native"),
+    }
+
+    // A `scanline.*` src with payload data but no native collapses rather
+    // than becoming a template of its own JSON text.
+    match binder.resolve("scanline.now", 1, 1).unwrap() {
+        Resolution::Miss { .. } => {}
+        _ => panic!("scanline.* has no comb-data ladder at all"),
+    }
+}
+
+#[test]
+fn deferred_generated_default_falls_back_to_the_native_in_its_reserved_rect() {
+    // The width-deferred half of the carve-out: bind reserves the rect with
+    // a placeholder, the post-solve evaluation fails (bogus exe), and the
+    // native must be inserted into that rect and paint there.
+    let dir = tempfile::TempDir::new().unwrap();
+    let conf_d = dir.path().join("conf.d");
+    std::fs::create_dir_all(&conf_d).unwrap();
+    let bogus = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
+    let content = materialise::generate(
+        &[],
+        &HashMap::new(),
+        &std::collections::BTreeSet::new(),
+        &bogus,
+        &std::collections::BTreeSet::new(),
+    );
+    std::fs::write(conf_d.join("10-scanline.toml"), content).unwrap();
+
+    let values = ScanlineValues::default();
+    let local = collect::put_payload(&values, "", &AppConfig::default());
+    let mut source = MapSource::default();
+    let templates = engine_for(dir.path()).with_exe(bogus);
+
+    // `scanline.context_bar` is width-deferred, so this exercises
+    // `resolve_deferred`'s carve-out, not `resolve`'s.
+    {
+        let mut binder = comb_binder(&values, &mut source, &templates);
+        let mut root =
+            parse_layout(r#"<statusline><widget id="c" src="scanline.context_bar"/></statusline>"#)
+                .unwrap();
+        let bound = bind(&mut root, &mut binder).unwrap();
+        assert_eq!(bound.deferred.len(), 1, "context_bar refs widget.width");
+    }
+
+    let out = render_with(
+        &values,
+        &mut source,
+        &templates,
+        local,
+        r#"<statusline><widget id="c" src="scanline.context_bar" style="width: 20"/></statusline>"#,
+        40,
+    );
+    // `paint_context_bar` writes its "0% " label into the first columns of
+    // the node's rect. The placeholder paints nothing at all, so seeing it
+    // proves the native landed in the already-reserved rect.
+    let painted: String = (0..20)
+        .filter_map(|x| out.grid.get(x, 0))
+        .map(|c| c.ch)
+        .collect();
+    assert!(
+        painted.starts_with("0% "),
+        "expected the native context bar's label in its reserved rect, got {painted:?}"
     );
 }
 

@@ -79,13 +79,18 @@ pub enum Resolution {
     Found(ResolvedWidget),
     /// A virtual field whose expression references `widget.width` (spec
     /// §3.1): there is no width to evaluate against until the solve has run,
-    /// so the node binds a [`crate::widgets::deferred::DeferredWidget`]
-    /// placeholder now and `render::render` evaluates
+    /// so the node binds `placeholder` now and `render::render` evaluates
     /// `(provider, field)` between the final solve and paint, via
     /// [`Binder::resolve_deferred`].
     Deferred {
         provider: String,
         field: String,
+        /// What measures this node until the post-solve pass replaces it —
+        /// [`crate::widgets::deferred::DeferredWidget`], which delegates to
+        /// the native of the same `src` so the solve sizes the node exactly
+        /// as it would have natively. The binder supplies it because only
+        /// the binder knows how to build a native.
+        placeholder: Box<dyn Widget>,
     },
     Miss {
         origin: Origin,
@@ -122,15 +127,22 @@ pub trait Binder {
     /// width) bound as `widget.width`. Called once per deferred node by
     /// `render::render`, after the final solve and before paint.
     ///
-    /// `Ok(None)` is spec §3.1's carve-out at the deferred stage: a
-    /// generated, unmodified default failed for environmental reasons and
-    /// the caller should keep whatever the implementation hands back instead
-    /// — in practice the native, which a `CombBinder` returns as
-    /// `Ok(Some(native))`. `Ok(None)` therefore means "nothing to paint
-    /// here", and the placeholder stays.
+    /// **Asymmetry with the bind-time carve-out, deliberately.** When
+    /// [`Self::resolve`]'s step 1 carve-out fires it falls through to steps
+    /// 2 *and* 3 — the comb-data ladder gets a look before the native. Here
+    /// it goes straight to the native
+    /// ([`DeferredOutcome::Fallback`]), skipping the ladder. Two reasons:
+    /// the ladder's answer is a content-sized `template`/`renderable` built
+    /// from a value fetched at *bind* time, which is exactly the shape that
+    /// cannot honour a width this node has already been solved for; and the
+    /// only srcs that reach here are ones a generated default claimed, whose
+    /// namespace the ladder no longer serves anyway (see
+    /// [`CombBinder::resolve`]'s scanline exclusion). Falling back to the
+    /// native is the whole point of the carve-out — "the generated default
+    /// is equivalent to the native by construction".
     ///
-    /// Defaulted to `Ok(None)`: only a binder that actually returns
-    /// [`Resolution::Deferred`] ever has this called.
+    /// Defaulted to a fallback with nothing behind it: only a binder that
+    /// actually returns [`Resolution::Deferred`] ever has this called.
     fn resolve_deferred(
         &mut self,
         _provider: &str,
@@ -138,8 +150,8 @@ pub trait Binder {
         _width: usize,
         _line: u32,
         _col: u32,
-    ) -> Result<Option<Box<dyn Widget>>, MarkupError> {
-        Ok(None)
+    ) -> Result<DeferredOutcome, MarkupError> {
+        Ok(DeferredOutcome::Fallback(None))
     }
     /// `(id, src)` pairs for every widget a `<widgets-auto/>` may place.
     /// `bind` filters out any `src` already placed explicitly elsewhere in
@@ -150,6 +162,11 @@ pub trait Binder {
     fn render_text(&mut self, template: &str) -> Result<String, String>;
 }
 
+/// The provider segment scanline publishes its own values under, and which
+/// [`CombBinder::resolve`]'s step 2 therefore never reads back — see the
+/// comment there.
+const SCANLINE_PROVIDER: &str = "scanline";
+
 /// One collapsed (missed) widget's debug info: `(node index, src, origin,
 /// fetch)` — see [`Bound::misses`].
 pub type MissRecord = (usize, String, Origin, Fetch);
@@ -158,6 +175,19 @@ pub type MissRecord = (usize, String, Origin, Fetch);
 /// [`Bound::deferred`]. Node-indexed on the same contract as
 /// [`Bound::misses`].
 pub type DeferredRecord = (usize, String, String);
+
+/// What [`Binder::resolve_deferred`] produced for one deferred node. The two
+/// arms are distinguished so `render.rs`'s per-widget debug line can say
+/// `source=deferred-fallback` instead of reporting the bind-time
+/// `comb-hit`/placeholder measure that no longer describes what was painted.
+pub enum DeferredOutcome {
+    /// The virtual field evaluated at the solved width.
+    Evaluated(Box<dyn Widget>),
+    /// The generated-default carve-out fired (spec §3.1): the widget here is
+    /// the native for the same `src`, or `None` when there is none — in
+    /// which case the placeholder stays and paints nothing.
+    Fallback(Option<Box<dyn Widget>>),
+}
 
 // ─── Bound ───────────────────────────────────────────────────────────────
 
@@ -344,10 +374,15 @@ fn bind_widget(node: &mut Node, node_index: usize, ctx: &mut BindCtx) -> Result<
                 });
             }
         }
-        Resolution::Deferred { provider, field } => {
-            // Bound with a flexible placeholder so the solve sizes this node
-            // exactly like the native bar it stands in for; `render::render`
-            // swaps in the evaluated widget once the width is known.
+        Resolution::Deferred {
+            provider,
+            field,
+            placeholder,
+        } => {
+            // The placeholder measures as the native would, so the solve
+            // sizes this node exactly as it would have natively;
+            // `render::render` swaps in the evaluated widget once that width
+            // is known.
             let slot = ctx.widgets.len();
             ctx.widgets.push(ResolvedWidget {
                 kind: WidgetKind::Renderable,
@@ -358,7 +393,7 @@ fn bind_widget(node: &mut Node, node_index: usize, ctx: &mut BindCtx) -> Result<
                 },
                 probe: None,
                 min_width: None,
-                widget: Box::new(DeferredWidget),
+                widget: placeholder,
             });
             node.slot = Some(slot);
             ctx.deferred.push((node_index, provider, field));
@@ -481,7 +516,9 @@ impl Binder for NativeBinder<'_> {
 ///
 /// Natives moved from first check to third with the revision (divergence
 /// D2): a native `src` with no virtual field and no comb data still renders
-/// byte-identically, but a virtual field of the same name now wins.
+/// byte-identically, but a virtual field of the same name now wins. Step 2
+/// skips the `scanline` namespace entirely — see the comment on it in
+/// [`Binder::resolve`] for the hazard that closes.
 pub struct CombBinder<'a> {
     pub values: &'a ScanlineValues,
     pub local: serde_json::Value,
@@ -505,6 +542,10 @@ impl Binder for CombBinder<'_> {
                     return Ok(Resolution::Deferred {
                         provider: provider.to_string(),
                         field: field.to_string(),
+                        placeholder: Box::new(DeferredWidget::new(widgets::native(
+                            src,
+                            self.values,
+                        ))),
                     });
                 }
                 Some(false) => {
@@ -528,14 +569,32 @@ impl Binder for CombBinder<'_> {
             }
         }
 
-        // ── Step 2: the shipped comb-data shape ladder.
+        // ── Step 2: the shipped comb-data shape ladder — EXCEPT for the
+        // `scanline` namespace, which steps 1 and 3 own by construction.
+        //
+        // scanline puts its own values into comb (`collect::publish_scanline`,
+        // two puts per render), so a `get` for a `scanline.*` src reads
+        // scanline's own payload straight back. Any payload key that happens
+        // to share a native's src name *and* serialises as a scalar would
+        // then win the ladder and replace that native with a plain,
+        // uncoloured `TemplateWidget` of its JSON text. `scanline.vim_mode`
+        // is exactly that: `Option<String>` at the payload's top level, so
+        // the ladder's `Value::String` arm silently swapped the native's
+        // bold, 2-row, OVERAGE-bearing paint for the bare mode word.
+        // Excluding the namespace removes the whole class rather than
+        // special-casing the one key that happens to collide today.
         let provider = src.split('.').next().unwrap_or("");
         let origin = if self.plugin_names.contains(provider) {
             Origin::Plugin
         } else {
             Origin::Comb
         };
-        let (value, fetch) = self.source.get(src);
+        let scanline_ns = provider == SCANLINE_PROVIDER;
+        let (value, fetch) = if scanline_ns {
+            (None, Fetch::Miss)
+        } else {
+            self.source.get(src)
+        };
         if let Some(value) = value
             && let Resolution::Found(resolved) = resolve_value(value, origin, fetch.clone())
         {
@@ -544,15 +603,26 @@ impl Binder for CombBinder<'_> {
 
         // ── Step 3: the native fallback. `source=` stays `fallback` (a
         // native's value came from memory, not comb); render.rs's extra
-        // `comb_probe=` field reports what step 2's `get` said, which is now
-        // the same question the old debug-only probe used to ask — and free,
-        // since step 2 already asked it.
+        // `comb_probe=` field reports what comb *would* have said. For a
+        // non-scanline src step 2 already asked, so the probe reuses that
+        // answer for free; the excluded scanline namespace never asks, so
+        // there the probe is the only ask — and only when debug is on, the
+        // way the pre-revision debug-only probe worked. Either way the probe
+        // is debug-only and never feeds `fetch`, so turning debug on cannot
+        // change what this function resolves.
         if let Some(widget) = widgets::native(src, self.values) {
+            let probe = crate::debug::is_enabled().then(|| {
+                if scanline_ns {
+                    self.source.get(src).1
+                } else {
+                    fetch.clone()
+                }
+            });
             return Ok(Resolution::Found(ResolvedWidget {
                 kind: WidgetKind::Native,
                 origin: Origin::Fallback,
                 fetch: Fetch::Unavailable,
-                probe: crate::debug::is_enabled().then(|| fetch.clone()),
+                probe,
                 min_width: None,
                 widget,
             }));
@@ -569,20 +639,25 @@ impl Binder for CombBinder<'_> {
         width: usize,
         line: u32,
         col: u32,
-    ) -> Result<Option<Box<dyn Widget>>, MarkupError> {
+    ) -> Result<DeferredOutcome, MarkupError> {
         let mut extra = HashMap::new();
         extra.insert("widget.width".to_string(), serde_json::json!(width));
         match self
             .templates
             .render_widget(provider, field, &self.local, self.source, &extra)
         {
-            Some(Ok(widget)) => Ok(Some(Box::new(widget))),
+            Some(Ok(widget)) => Ok(DeferredOutcome::Evaluated(Box::new(widget))),
             Some(Err(e)) => Err(virtual_error(&format!("{provider}.{field}"), &e, line, col)),
             // Carve-out at the deferred stage: the generated default failed
             // for environmental reasons, so this node falls back to its
             // native — sound here because the node was never collapsed, its
-            // rect exists, and a native paints by rect.
-            None => Ok(widgets::native(&format!("{provider}.{field}"), self.values)),
+            // rect exists, and a native paints by rect. See the trait method's
+            // doc for why this skips the comb-data ladder that the bind-time
+            // carve-out falls through to.
+            None => Ok(DeferredOutcome::Fallback(widgets::native(
+                &format!("{provider}.{field}"),
+                self.values,
+            ))),
         }
     }
 

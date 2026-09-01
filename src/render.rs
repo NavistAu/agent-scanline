@@ -15,10 +15,10 @@
 //! pass never saw, whose width is still unknown on the second pass. That
 //! case is a load error, not a third solve.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::bind::{Binder, MissRecord, Origin, WidgetMeta, bind};
+use crate::bind::{Binder, DeferredOutcome, MissRecord, Origin, WidgetMeta, bind};
 use crate::comb::Fetch;
 use crate::grid::CellGrid;
 use crate::layout::{LayoutError, Solved, solve};
@@ -232,20 +232,34 @@ pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
     // paint would ignore it anyway, and an evaluation that can spawn a
     // process (and fail loudly) must not run for a widget nobody can see.
     let t_deferred = Instant::now();
+    let mut deferred_fallbacks: HashSet<usize> = HashSet::new();
     for (idx, provider, field) in &deferred {
         let styled = &tree.nodes[*idx];
         if styled.layout.display == crate::style::value::Display::None {
             continue;
         }
         let width = solved.content[*idx].w;
-        if let Some(widget) = input.binder.resolve_deferred(
+        match input.binder.resolve_deferred(
             provider,
             field,
             width,
             styled.node.line,
             styled.node.col,
         )? {
-            widget_map.insert(*idx, widget);
+            DeferredOutcome::Evaluated(widget) => {
+                widget_map.insert(*idx, widget);
+            }
+            DeferredOutcome::Fallback(widget) => {
+                // Recorded so the per-widget debug line reports what was
+                // actually painted here rather than the bind-time
+                // `comb-hit`/placeholder the `WidgetMeta` still describes.
+                deferred_fallbacks.insert(*idx);
+                // `None` — nothing to fall back to: the placeholder stays,
+                // and paints nothing.
+                if let Some(widget) = widget {
+                    widget_map.insert(*idx, widget);
+                }
+            }
         }
     }
     let deferred_us = t_deferred.elapsed().as_micros();
@@ -264,7 +278,7 @@ pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
 
     let rows = grid.to_ansi_rows();
 
-    log_debug_lines(&tree, &solved, &stats, &metas, &misses);
+    log_debug_lines(&tree, &solved, &stats, &metas, &misses, &deferred_fallbacks);
     crate::debug_log!(
         "render: parse={parse_us}µs bind={bind_us}µs cascade={cascade_us}µs solve={solve_us}µs deferred={deferred_us}µs({}) paint={paint_us}µs tier2={tier2_used}",
         deferred.len()
@@ -332,12 +346,18 @@ fn probe_field(fetch: &Fetch) -> &'static str {
 /// `origin`/`fetch` from `misses` (indexed by node index) instead — a
 /// broken `<text>` template never reaches this line, since `bind` aborts
 /// the render with a positioned `MarkupError` before `render` gets here.
+///
+/// `deferred_fallbacks` (node indices) overrides both: a deferred node whose
+/// post-solve evaluation hit the generated-default carve-out was painted by
+/// its native, not by the widget its bind-time `WidgetMeta` describes, so
+/// reporting that meta's `comb-hit` would be a lie.
 fn log_debug_lines(
     tree: &StyledTree,
     solved: &Solved,
     stats: &PaintStats,
     metas: &[WidgetMeta],
     misses: &[MissRecord],
+    deferred_fallbacks: &HashSet<usize>,
 ) {
     // Every `debug_log!` write below already no-ops when debug is off, but
     // everything upstream of a write — the `HashMap` build, a per-widget
@@ -376,6 +396,10 @@ fn log_debug_lines(
 
         let mut probe = String::new();
         let (source, error) = match node.slot {
+            // The deferred pass replaced this node's widget with the native
+            // (or with nothing) after the meta was recorded — see this
+            // function's doc.
+            Some(_) if deferred_fallbacks.contains(&idx) => ("deferred-fallback", "none"),
             Some(slot) => {
                 let meta = &metas[slot];
                 if let Some(p) = &meta.probe {

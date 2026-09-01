@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use claude_scanline::bind::{Binder, NativeBinder, Origin, Resolution, ResolvedWidget, WidgetKind};
+use claude_scanline::bind::{
+    Binder, DeferredOutcome, NativeBinder, Origin, Resolution, ResolvedWidget, WidgetKind,
+};
 use claude_scanline::color::{Rgb, visible_width};
 use claude_scanline::comb::Fetch;
 use claude_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
@@ -15,6 +17,7 @@ use claude_scanline::style::cascade::{ContainerWidths, StyledTree, compute};
 use claude_scanline::style::parse::parse_stylesheet;
 use claude_scanline::style::value::Display;
 use claude_scanline::values::{GitValues, ScanlineValues, WorkspaceValues};
+use claude_scanline::widgets::deferred::DeferredWidget;
 use claude_scanline::widgets::{Avail, PaintCtx, Size2, Widget, WidgetMap, native};
 
 /// Wraps a plain `src -> Option<Box<dyn Widget>>` lookup (plan 1's test
@@ -397,6 +400,7 @@ impl Binder for DeferBinder {
         Ok(Resolution::Deferred {
             provider: "scanline".to_string(),
             field: "bar".to_string(),
+            placeholder: Box::new(DeferredWidget::new(None)),
         })
     }
 
@@ -407,7 +411,7 @@ impl Binder for DeferBinder {
         width: usize,
         line: u32,
         col: u32,
-    ) -> Result<Option<Box<dyn Widget>>, MarkupError> {
+    ) -> Result<DeferredOutcome, MarkupError> {
         self.widths.push(width);
         if self.fail {
             return Err(MarkupError {
@@ -417,9 +421,9 @@ impl Binder for DeferBinder {
             });
         }
         if self.carve_out {
-            return Ok(None);
+            return Ok(DeferredOutcome::Fallback(None));
         }
-        Ok(Some(Box::new(TestWidget {
+        Ok(DeferredOutcome::Evaluated(Box::new(TestWidget {
             size: Size2 { w: width, h: 1 },
             ch: char::from_digit((width % 10) as u32, 10).unwrap_or('?'),
         })))

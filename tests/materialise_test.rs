@@ -436,6 +436,98 @@ fn resync_generates_virtual_defaults_and_a_stale_generated_file_never_self_block
 }
 
 #[test]
+fn a_failed_write_persists_nothing_and_the_next_render_retries() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let empty = BTreeSet::new();
+
+        // One good resync, so the generated file and the state both exist.
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+        let generated = generated_path().unwrap();
+        let conf_d = generated.parent().unwrap().to_path_buf();
+        let fingerprint_after_success = state.generated_fingerprint;
+
+        // The file on disk goes stale (stands in for anything that leaves it
+        // needing a rewrite) and the binary "moves" — both real triggers —
+        // but conf.d is now read-only, so the rewrite cannot land.
+        fs::write(&generated, "# stale\n").unwrap();
+        let moved = PathBuf::from("/somewhere/else/claude-scanline");
+        state.exe_path = Some(moved.clone());
+        let mut perms = fs::metadata(&conf_d).unwrap().permissions();
+        let writable = perms.mode();
+        perms.set_mode(0o500);
+        fs::set_permissions(&conf_d, perms).unwrap();
+
+        let outcome = resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty);
+        assert!(outcome.ran, "the trigger fired");
+        assert!(!outcome.wrote, "but the write failed");
+        assert_eq!(
+            fs::read_to_string(&generated).unwrap(),
+            "# stale\n",
+            "the stale file is still on disk"
+        );
+        assert_eq!(
+            state.exe_path.as_deref(),
+            Some(moved.as_path()),
+            "state must NOT have recorded this binary's exe — that would be a success claim over \
+             a file that was never written"
+        );
+        assert_eq!(
+            state.generated_fingerprint, fingerprint_after_success,
+            "nor may it fingerprint content that never reached disk"
+        );
+
+        // Because nothing success-implying was persisted, the next render
+        // retries rather than skipping the resync and reading the stale file
+        // (whose expressions would fail Task 9's byte-equality carve-out and
+        // take the statusline down over a file the user never touched).
+        let mut perms = fs::metadata(&conf_d).unwrap().permissions();
+        perms.set_mode(writable);
+        fs::set_permissions(&conf_d, perms).unwrap();
+        let retry = resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty);
+        assert!(retry.ran, "the next render must retry");
+        assert!(retry.wrote);
+    });
+}
+
+#[test]
+fn resync_triggers_when_the_generated_file_content_drifts() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let empty = BTreeSet::new();
+
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+
+        // The trigger is a content comparison, not an existence check: a
+        // file that is present but no longer what we wrote must regenerate.
+        let generated = generated_path().unwrap();
+        fs::write(&generated, "# hand-edited\n").unwrap();
+        let outcome = resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty);
+        assert!(outcome.ran);
+        assert!(outcome.wrote);
+        assert!(
+            fs::read_to_string(&generated)
+                .unwrap()
+                .contains("[providers.scanline.virtual]")
+        );
+    });
+}
+
+#[test]
 fn resync_triggers_on_exe_path_change() {
     let root = TempDir::new().unwrap();
     with_xdg(root.path(), || {

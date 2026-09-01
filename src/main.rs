@@ -223,6 +223,7 @@ fn main() {
     let templates = TemplateEngine::from_config(
         comb_config::user_virtual_fields_sourced(),
         std::env::vars().collect(),
+        materialise::generated_path(),
     );
 
     let sources = config::load_layout_sources();

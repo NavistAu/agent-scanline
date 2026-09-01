@@ -41,8 +41,8 @@ pub struct TemplateEngine {
     vf: VirtualFields,
     env_vars: HashMap<String, String>,
     /// The `(provider, field)` pairs whose *effective* definition came from
-    /// the generated `10-scanline.toml`. Half of the loud-failure carve-out
-    /// (spec §3.1): the other half is byte equality against
+    /// the generated file. Half of the loud-failure carve-out (spec §3.1):
+    /// the other half is byte equality against
     /// [`materialise::generated_virtual_stanza`].
     generated: HashSet<(String, String)>,
     /// The executable path the generated expressions are expected to embed —
@@ -83,18 +83,25 @@ impl TemplateEngine {
     }
 
     /// [`Self::new`] from `comb_config`'s provenance-carrying reader: every
-    /// definition whose winning file is the generated
-    /// [`materialise::GENERATED_FILENAME`] is recorded as generated, which is
-    /// the provenance half of spec §3.1's loud-failure carve-out.
+    /// definition whose winning file is exactly `generated_path` is recorded
+    /// as generated, which is the provenance half of spec §3.1's loud-failure
+    /// carve-out.
+    ///
+    /// `generated_path` is the *whole* path
+    /// ([`materialise::generated_path`], or `generated_path_in` for a test's
+    /// config dir), not a basename: a basename test would only be correct by
+    /// coincidence of the reader currently composing from one directory, and
+    /// would start accepting a user's own `10-scanline.toml` the moment that
+    /// stopped being true. `None` (no resolvable config dir) means nothing
+    /// is generated, so every failure is loud.
     pub fn from_config(
         user_virtual: Vec<SourcedVirtualField>,
         env_vars: HashMap<String, String>,
+        generated_path: Option<PathBuf>,
     ) -> Self {
         let generated: HashSet<(String, String)> = user_virtual
             .iter()
-            .filter(|(_key, (_expr, file))| {
-                file.file_name().and_then(|n| n.to_str()) == Some(materialise::GENERATED_FILENAME)
-            })
+            .filter(|(_key, (_expr, file))| Some(file) == generated_path.as_ref())
             .map(|(key, _)| key.clone())
             .collect();
         let fields = user_virtual
@@ -293,11 +300,11 @@ impl TemplateEngine {
     }
 
     /// Spec §3.1's carve-out predicate: provenance AND bytes. The effective
-    /// definition must have come from the generated `10-scanline.toml`
-    /// *and* byte-equal the stanza this binary would generate for the same
-    /// pair. A copy the user layered from their own file fails the first
-    /// test even when byte-identical; an edited copy still sitting in the
-    /// generated file fails the second.
+    /// definition must have come from the generated file itself *and*
+    /// byte-equal the stanza this binary would generate for the same pair. A
+    /// copy the user layered from their own file fails the first test even
+    /// when byte-identical; an edited copy still sitting in the generated
+    /// file fails the second.
     fn is_generated_default(&self, provider: &str, field: &str, expr: &str) -> bool {
         self.generated
             .contains(&(provider.to_string(), field.to_string()))

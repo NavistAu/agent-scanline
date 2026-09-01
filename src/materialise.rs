@@ -520,14 +520,18 @@ pub fn write_if_changed(path: &Path, content: &str) -> io::Result<bool> {
     Ok(true)
 }
 
+/// `<dir>/conf.d/10-scanline.toml` — the generated file's path relative to a
+/// given beachcomber config dir. Split out from [`generated_path`] so a test
+/// (and `TemplateEngine::from_config`'s provenance check) can name the same
+/// file under a temporary config dir without going through XDG.
+pub fn generated_path_in(dir: &Path) -> PathBuf {
+    dir.join("conf.d").join(GENERATED_FILENAME)
+}
+
 /// `<beachcomber config dir>/conf.d/10-scanline.toml`. `None` under the same
 /// condition `comb_config::beachcomber_config_dir` returns `None`.
 pub fn generated_path() -> Option<PathBuf> {
-    Some(
-        comb_config::beachcomber_config_dir()?
-            .join("conf.d")
-            .join("10-scanline.toml"),
-    )
+    Some(generated_path_in(&comb_config::beachcomber_config_dir()?))
 }
 
 // ─── resync state ───────────────────────────────────────────────────────────
@@ -553,6 +557,16 @@ pub struct ResyncState {
     /// text must rewrite the file even though every other trigger is
     /// unchanged.
     pub generator_version: u32,
+    /// [`fnv1a`] of the content last *successfully* written to the generated
+    /// file. The regeneration trigger built on it is a content comparison,
+    /// not an existence check: it fires when the file is gone, hand-edited,
+    /// reverted, or left stale by a write that failed. That matters because
+    /// Task 9's carve-out byte-compares the file's expressions against what
+    /// this binary would generate — a stale file fails that comparison and
+    /// its failures go loud, wiping the statusline over a file the user
+    /// never touched. `None` (an older state file, or one written before a
+    /// successful write) forces a resync.
+    pub generated_fingerprint: Option<u64>,
 }
 
 /// `<cache dir>/plugins-state.json` — derived data, so it belongs in the
@@ -703,10 +717,16 @@ const NO_RESYNC: ResyncOutcome = ResyncOutcome {
 /// `state.installed_mtime`; `dropins_fingerprint(dropins)` differs from
 /// `state.dropins_fingerprint`; `user_defined` differs from
 /// `state.user_defined`; some Complex source's `state.observed_ttls` entry
-/// differs from its `state.generated_ttls` entry; the generated file
-/// doesn't exist; `std::env::current_exe()` differs from `state.exe_path`;
-/// or [`GENERATOR_VERSION`] differs from `state.generator_version` (Task 8's
+/// differs from its `state.generated_ttls` entry; the generated file's
+/// content no longer hashes to `state.generated_fingerprint` (missing,
+/// hand-edited, or left stale by a failed write — see that field's doc);
+/// `std::env::current_exe()` differs from `state.exe_path`; or
+/// [`GENERATOR_VERSION`] differs from `state.generator_version` (Task 8's
 /// two additions — see their doc comments on [`ResyncState`]).
+///
+/// A resync whose write *fails* persists nothing at all and returns
+/// `ran: true, wrote: false`, so the next render retries rather than
+/// recording success-implying state over a file that was never written.
 ///
 /// The virtual-field skip set (`comb_config::user_virtual_fields_excluding`)
 /// is read fresh on every actual regeneration but, unlike `user_defined`
@@ -744,7 +764,12 @@ pub fn resync_if_needed(
         .observed_ttls
         .iter()
         .any(|(name, observed)| state.generated_ttls.get(name) != Some(observed));
-    let generated_missing = !generated.exists();
+    // A content comparison, not an existence check — see
+    // `ResyncState::generated_fingerprint`. Reading the file costs one small
+    // read per render; leaving a stale file in place costs a wiped
+    // statusline, since Task 9's carve-out byte-compares against it.
+    let on_disk = fs::read(&generated).ok().map(|bytes| fnv1a(&bytes));
+    let generated_stale = on_disk.is_none() || on_disk != state.generated_fingerprint;
     let exe_changed = state.exe_path.as_deref() != Some(current_exe.as_path());
     let generator_version_changed = state.generator_version != GENERATOR_VERSION;
 
@@ -753,7 +778,7 @@ pub fn resync_if_needed(
         || dropins_changed
         || user_defined_changed
         || ttl_drifted
-        || generated_missing
+        || generated_stale
         || exe_changed
         || generator_version_changed;
 
@@ -762,7 +787,7 @@ pub fn resync_if_needed(
     }
 
     debug_log!(
-        "materialise: resync triggered — state_missing={state_missing} installed_changed={installed_changed} dropins_changed={dropins_changed} user_defined_changed={user_defined_changed} ttl_drifted={ttl_drifted} generated_missing={generated_missing} exe_changed={exe_changed} generator_version_changed={generator_version_changed}"
+        "materialise: resync triggered — state_missing={state_missing} installed_changed={installed_changed} dropins_changed={dropins_changed} user_defined_changed={user_defined_changed} ttl_drifted={ttl_drifted} generated_stale={generated_stale} exe_changed={exe_changed} generator_version_changed={generator_version_changed}"
     );
 
     let all_sources = plugins::discover(installed, dropins);
@@ -800,8 +825,25 @@ pub fn resync_if_needed(
     let wrote = match write_if_changed(&generated, &content) {
         Ok(wrote) => wrote,
         Err(e) => {
-            debug_log!("materialise: failed to write {}: {e}", generated.display());
-            false
+            // Persist NOTHING on a failed write. Every field below is
+            // success-implying: recording the new exe path (or generator
+            // version, or fingerprint) would make the next render skip the
+            // resync and read the *stale* file still on disk — whose
+            // expressions no longer byte-equal what this binary generates,
+            // so Task 9's carve-out correctly refuses to treat them as
+            // generated defaults and the statusline goes loud, permanently,
+            // over a file the user never touched. Leaving state untouched
+            // means the same triggers fire again next render and the write
+            // is retried.
+            debug_log!(
+                "materialise: failed to write {} ({e}) — leaving state untouched so the next \
+                 render retries",
+                generated.display()
+            );
+            return ResyncOutcome {
+                ran: true,
+                wrote: false,
+            };
         }
     };
     if wrote {
@@ -833,6 +875,10 @@ pub fn resync_if_needed(
         .collect();
     state.exe_path = Some(current_exe);
     state.generator_version = GENERATOR_VERSION;
+    // Fingerprint what is now actually on disk — `write_if_changed` returned
+    // `Ok`, so that is `content` whether it wrote or found the file already
+    // identical.
+    state.generated_fingerprint = Some(fnv1a(content.as_bytes()));
 
     if let Err(e) = save_state(state, state_path) {
         debug_log!(
