@@ -7,13 +7,31 @@ use std::path::{Path, PathBuf};
 use claude_scanline::comb::{CachedSource, Fetch, MapSource, Source};
 use claude_scanline::comb_config;
 use claude_scanline::materialise::{
-    build_auto_sources, dropins_fingerprint, generate, generated_path, load_state,
-    record_observed_ttls, resync_if_needed, shell_single_quote, state_path, write_if_changed,
+    build_auto_sources, dropins_fingerprint, generate, generated_path, generated_virtual_stanza,
+    load_state, record_observed_ttls, resync_if_needed, shell_single_quote, split_virtual_key,
+    state_path, write_if_changed,
 };
 use claude_scanline::plugins::{Form, SourceOrigin, WidgetSource};
 use libbeachcomber::eval;
 use libbeachcomber::virtual_fields::{Ref, VirtualFields};
 use tempfile::TempDir;
+
+/// The ten row primitives `materialise` generates a default virtual field
+/// for — kept in test code as a plain literal rather than importing a
+/// shared list, since the point of several tests below is to pin the exact
+/// set the implementation produces.
+const GENERATED_ROW_PRIMITIVES: &[&str] = &[
+    "context_bar",
+    "model",
+    "rate_5h",
+    "rate_7d",
+    "git_changes",
+    "git_branch",
+    "claude_changes",
+    "cwd",
+    "api_sparkline",
+    "api_status",
+];
 
 fn source(name: &str, form: Form, exec: &str) -> WidgetSource {
     WidgetSource {
@@ -78,11 +96,23 @@ fn quote_handles_spaces_and_single_quotes() {
 
 // ─── generate ───────────────────────────────────────────────────────────────
 
+/// A fixed exe path for tests that don't care what gets spliced into the
+/// generated virtual expressions, only that `generate` runs without error.
+fn test_exe() -> PathBuf {
+    PathBuf::from("/opt/claude-scanline")
+}
+
 #[test]
 fn generate_skips_user_defined_provider_names() {
     let sources = vec![source("foo", Form::Simple, "/bin/foo")];
     let user_defined: BTreeSet<String> = ["foo".to_string()].into_iter().collect();
-    let out = generate(&sources, &HashMap::new(), &user_defined);
+    let out = generate(
+        &sources,
+        &HashMap::new(),
+        &user_defined,
+        &test_exe(),
+        &BTreeSet::new(),
+    );
     assert!(!out.contains("[providers.foo]"));
 }
 
@@ -93,7 +123,13 @@ fn generate_simple_and_complex_round_trip() {
         source("y", Form::Complex, "/bin/y"),
     ];
     let ttls: HashMap<String, String> = [("y".to_string(), "3s".to_string())].into_iter().collect();
-    let out = generate(&sources, &ttls, &BTreeSet::new());
+    let out = generate(
+        &sources,
+        &ttls,
+        &BTreeSet::new(),
+        &test_exe(),
+        &BTreeSet::new(),
+    );
 
     let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
     assert_eq!(parsed["providers"]["x"]["output"].as_str(), Some("text"));
@@ -106,7 +142,13 @@ fn generate_simple_and_complex_round_trip() {
 #[test]
 fn generate_escapes_path_with_double_quote() {
     let weird = source("weird", Form::Complex, "/tmp/weird\"name/scanline");
-    let out = generate(&[weird], &HashMap::new(), &BTreeSet::new());
+    let out = generate(
+        &[weird],
+        &HashMap::new(),
+        &BTreeSet::new(),
+        &test_exe(),
+        &BTreeSet::new(),
+    );
 
     let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
     let command = parsed["providers"]["weird"]["command"]
@@ -137,7 +179,13 @@ fn generate_escapes_path_with_double_quote() {
 #[test]
 fn generate_skips_source_with_empty_name() {
     let sources = vec![source("", Form::Simple, "/bin/x")];
-    let out = generate(&sources, &HashMap::new(), &BTreeSet::new());
+    let out = generate(
+        &sources,
+        &HashMap::new(),
+        &BTreeSet::new(),
+        &test_exe(),
+        &BTreeSet::new(),
+    );
     assert!(!out.contains("[providers.]"));
     assert!(toml::from_str::<toml::Value>(&out).is_ok());
 }
@@ -148,7 +196,13 @@ fn generate_declares_fields_per_form() {
         source("simp", Form::Simple, "/bin/simp"),
         source("comp", Form::Complex, "/bin/comp"),
     ];
-    let out = generate(&sources, &HashMap::new(), &BTreeSet::new());
+    let out = generate(
+        &sources,
+        &HashMap::new(),
+        &BTreeSet::new(),
+        &test_exe(),
+        &BTreeSet::new(),
+    );
     let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
 
     let simple_fields = parsed["providers"]["simp"]["fields"]
@@ -163,6 +217,262 @@ fn generate_declares_fields_per_form() {
     assert_eq!(complex_fields.len(), 2);
     assert_eq!(complex_fields["widgets"].as_str(), Some("string"));
     assert_eq!(complex_fields["ttl"].as_str(), Some("string"));
+}
+
+// ─── split_virtual_key ──────────────────────────────────────────────────────
+
+#[test]
+fn split_virtual_key_two_segment() {
+    assert_eq!(
+        split_virtual_key("scanline.context_bar"),
+        Some(("scanline", "context_bar"))
+    );
+}
+
+#[test]
+fn split_virtual_key_three_segment_returns_none() {
+    assert_eq!(split_virtual_key("p.widgets.clock"), None);
+}
+
+#[test]
+fn split_virtual_key_no_dot_returns_none() {
+    assert_eq!(split_virtual_key("nodot"), None);
+}
+
+// ─── generated_virtual_stanza ───────────────────────────────────────────────
+
+#[test]
+fn generated_virtual_stanza_context_bar_pinned_bytes() {
+    let exe = PathBuf::from("/opt/claude-scanline");
+    let expr = generated_virtual_stanza("scanline", "context_bar", &exe).unwrap();
+    assert_eq!(
+        expr,
+        "exec(\"/opt/claude-scanline\", \"render\", \"bar\", \"--width\", widget.width, \"--filled\", (((scanline.context.used_pct / 100) * widget.width) | round | int), \"--fill\", (scanline.theme.red if scanline.context.exceeds_200k else (scanline.theme.green if scanline.context.used_pct < 50 else (scanline.theme.orange if scanline.context.used_pct <= 80 else scanline.theme.red))), \"--text\", (scanline.context.used_pct | round | int | string) ~ \"% \", timeout_ms=1000)"
+    );
+}
+
+#[test]
+fn generated_virtual_stanza_none_for_session_bar() {
+    let exe = test_exe();
+    assert_eq!(
+        generated_virtual_stanza("scanline", "session_bar", &exe),
+        None
+    );
+}
+
+#[test]
+fn generated_virtual_stanza_none_for_unknown_field() {
+    let exe = test_exe();
+    assert_eq!(
+        generated_virtual_stanza("scanline", "nonexistent", &exe),
+        None
+    );
+}
+
+#[test]
+fn generated_virtual_stanza_none_for_non_scanline_provider() {
+    let exe = test_exe();
+    assert_eq!(generated_virtual_stanza("other", "context_bar", &exe), None);
+}
+
+#[test]
+fn every_primitive_has_a_generated_stanza_except_session_bar() {
+    let exe = test_exe();
+    for field in GENERATED_ROW_PRIMITIVES {
+        assert!(
+            generated_virtual_stanza("scanline", field, &exe).is_some(),
+            "expected a generated stanza for {field}"
+        );
+    }
+}
+
+/// Compiles under the public `libbeachcomber::eval` surface without ever
+/// executing: `exec` is left disabled (the default `EvalContext`), so any
+/// reachable `exec(...)` call fails immediately at its own call site with
+/// "exec() is disabled..." — an eval error, never a "expression compile
+/// error: " one (the ABI-pinned prefix libbeachcomber uses for genuine
+/// syntax failures) — and no subprocess is ever spawned. `discover_refs`
+/// is a second, independent compile-success signal: it returns `vec![]`
+/// only when `compile_expression` itself fails; every primitive here
+/// references at least one `scanline.*`/`widget.*` ref, so a non-empty
+/// result also proves compilation succeeded.
+#[test]
+fn every_generated_expression_compiles() {
+    let exe = test_exe();
+    for field in GENERATED_ROW_PRIMITIVES {
+        let expr = generated_virtual_stanza("scanline", field, &exe)
+            .unwrap_or_else(|| panic!("expected a generated stanza for {field}"));
+        assert_eq!(
+            eval::classify(&expr),
+            eval::Form::Expression,
+            "{field}: expected a bare expression (no {{{{ }}}} tags): {expr}"
+        );
+
+        let refs = eval::discover_refs(&expr);
+        assert!(
+            !refs.is_empty(),
+            "{field}: discover_refs returned no refs — the expression likely failed to compile: {expr}"
+        );
+
+        let vf = VirtualFields::defaults_only();
+        let (env_vars, daemon_data) = (HashMap::new(), HashMap::new());
+        let ctx = libbeachcomber::virtual_fields::EvalContext::new(&env_vars, &daemon_data);
+        if let Err(msg) = eval::evaluate(&expr, &vf, &ctx) {
+            assert!(
+                !msg.starts_with("expression compile error: "),
+                "{field}: expression failed to compile: {msg}\n{expr}"
+            );
+        }
+    }
+}
+
+// ─── generate: virtual block ────────────────────────────────────────────────
+
+#[test]
+fn generate_includes_virtual_block_for_all_ten_primitives() {
+    let out = generate(
+        &[],
+        &HashMap::new(),
+        &BTreeSet::new(),
+        &test_exe(),
+        &BTreeSet::new(),
+    );
+    let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
+    let virtual_table = parsed["providers"]["scanline"]["virtual"]
+        .as_table()
+        .expect("providers.scanline.virtual must be a table");
+    assert_eq!(virtual_table.len(), GENERATED_ROW_PRIMITIVES.len());
+    for field in GENERATED_ROW_PRIMITIVES {
+        assert!(
+            virtual_table.contains_key(*field),
+            "missing generated virtual field {field}"
+        );
+    }
+    assert!(!virtual_table.contains_key("session_bar"));
+}
+
+#[test]
+fn generate_skips_user_defined_virtual_field() {
+    let user_defined_virtual: BTreeSet<(String, String)> =
+        [("scanline".to_string(), "context_bar".to_string())]
+            .into_iter()
+            .collect();
+    let out = generate(
+        &[],
+        &HashMap::new(),
+        &BTreeSet::new(),
+        &test_exe(),
+        &user_defined_virtual,
+    );
+    let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
+    let virtual_table = parsed["providers"]["scanline"]["virtual"]
+        .as_table()
+        .expect("providers.scanline.virtual must be a table");
+    assert!(!virtual_table.contains_key("context_bar"));
+    assert_eq!(virtual_table.len(), GENERATED_ROW_PRIMITIVES.len() - 1);
+}
+
+#[test]
+fn generate_omits_virtual_table_entirely_when_every_primitive_is_shadowed() {
+    let user_defined_virtual: BTreeSet<(String, String)> = GENERATED_ROW_PRIMITIVES
+        .iter()
+        .map(|f| ("scanline".to_string(), f.to_string()))
+        .collect();
+    let out = generate(
+        &[],
+        &HashMap::new(),
+        &BTreeSet::new(),
+        &test_exe(),
+        &user_defined_virtual,
+    );
+    assert!(!out.contains("[providers.scanline.virtual]"));
+}
+
+// ─── resync: virtual-field generation and skip semantics ───────────────────
+
+#[test]
+fn resync_generates_virtual_defaults_and_a_stale_generated_file_never_self_blocks() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let empty = BTreeSet::new();
+
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+        let generated = fs::read_to_string(generated_path().unwrap()).unwrap();
+        assert!(generated.contains("[providers.scanline.virtual]"));
+        assert!(generated.contains("context_bar = "));
+        assert!(generated.contains("model = "));
+
+        // The user hand-writes an override for exactly one field, directly
+        // in beachcomber's own config.toml.
+        let beachcomber_dir = comb_config::beachcomber_config_dir().unwrap();
+        fs::create_dir_all(&beachcomber_dir).unwrap();
+        fs::write(
+            beachcomber_dir.join("config.toml"),
+            "[providers.scanline.virtual]\ncontext_bar = \"'mine'\"\n",
+        )
+        .unwrap();
+
+        // Force a second resync (simulating a binary upgrade) WITHOUT
+        // touching the generated file — conf.d/10-scanline.toml still
+        // holds last run's own `context_bar = "..."` entry. A naive "skip
+        // names already defined" reader would see that entry and treat
+        // context_bar as permanently user-defined from then on; the skip
+        // decision must see only the real user override in config.toml.
+        state.generator_version = 0;
+        let outcome = resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty);
+        assert!(outcome.ran);
+        assert!(outcome.wrote);
+
+        let generated = fs::read_to_string(generated_path().unwrap()).unwrap();
+        assert!(!generated.contains("context_bar = "));
+        assert!(generated.contains("model = "));
+    });
+}
+
+#[test]
+fn resync_triggers_on_exe_path_change() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let empty = BTreeSet::new();
+
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+
+        state.exe_path = Some(PathBuf::from("/somewhere/else/claude-scanline"));
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+    });
+}
+
+#[test]
+fn resync_triggers_on_generator_version_change() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let installed = root.path().join("installed_plugins.json");
+        let dropins = root.path().join("widgets");
+        write_installed_plugins(&installed, &[]);
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        let empty = BTreeSet::new();
+
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+        assert!(!resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+
+        state.generator_version = 0;
+        assert!(resync_if_needed(&mut state, &state_p, &installed, &dropins, &empty).ran);
+    });
 }
 
 // ─── write_if_changed ───────────────────────────────────────────────────────

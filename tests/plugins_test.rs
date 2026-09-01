@@ -159,6 +159,23 @@ fn reserved_name_is_renamed() {
 }
 
 #[test]
+fn widget_reserved_name_is_renamed() {
+    let root = TempDir::new().unwrap();
+
+    let install = root.path().join("install");
+    write_exec_script(&install.join("statusline"));
+
+    let installed = root.path().join("installed_plugins.json");
+    write_installed_plugins(&installed, &[("widget@mp", &[&install])]);
+
+    let dropins = root.path().join("widgets");
+    let result = discover(&installed, &dropins);
+    let names: Vec<&str> = result.iter().map(|w| w.name.as_str()).collect();
+
+    assert!(names.contains(&"widget_mp"), "names: {names:?}");
+}
+
+#[test]
 fn dropin_shadows_plugin() {
     let root = TempDir::new().unwrap();
 

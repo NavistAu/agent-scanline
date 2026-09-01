@@ -1,5 +1,7 @@
 use claude_scanline::comb::{CachedSource, Fetch, MapSource, Source};
-use claude_scanline::comb_config::{user_provider_names_in, user_virtual_fields_in};
+use claude_scanline::comb_config::{
+    user_provider_names_in, user_virtual_fields_in, user_virtual_fields_in_excluding,
+};
 use claude_scanline::template::TemplateEngine;
 use serde_json::json;
 use std::collections::HashMap;
@@ -83,6 +85,62 @@ b = "from 02"
             (("x".to_string(), "b".to_string()), "from 02".to_string()),
         ]
     );
+}
+
+// ─── Test: user_virtual_fields_in_excluding ─────────────────────────────────
+
+#[test]
+fn user_virtual_fields_excluding_skips_named_confd_file() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("config.toml"),
+        r#"
+[providers.scanline.virtual]
+context_bar = "from main"
+"#,
+    )
+    .unwrap();
+    let conf_d = dir.path().join("conf.d");
+    fs::create_dir_all(&conf_d).unwrap();
+    // Stands in for materialise's own generated file — must be excluded
+    // from the skip-decision read (Task 8), or its own prior output would
+    // look user-defined and block regeneration forever.
+    fs::write(
+        conf_d.join("10-scanline.toml"),
+        r#"
+[providers.scanline.virtual]
+model = "from generated"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        conf_d.join("20-mine.toml"),
+        r#"
+[providers.scanline.virtual]
+git_branch = "from mine"
+"#,
+    )
+    .unwrap();
+
+    let fields = user_virtual_fields_in_excluding(dir.path(), "10-scanline.toml");
+    assert_eq!(
+        fields,
+        vec![
+            (
+                ("scanline".to_string(), "context_bar".to_string()),
+                "from main".to_string()
+            ),
+            (
+                ("scanline".to_string(), "git_branch".to_string()),
+                "from mine".to_string()
+            ),
+        ]
+    );
+
+    // The plain (non-excluding) reader sees all three, "10-scanline.toml"
+    // included — the property the excluding variant exists to avoid.
+    let all_fields = user_virtual_fields_in(dir.path());
+    assert_eq!(all_fields.len(), 3);
 }
 
 // ─── Test: user_provider_names_from_main_config_only ────────────────────────

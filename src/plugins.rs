@@ -15,9 +15,11 @@ use serde::{Deserialize, Serialize};
 use crate::debug_log;
 
 /// Names no discovered widget may take. `scanline` is the generated file's
-/// own provider; `env`/`cache` are scanline's eval namespaces and would be
-/// unreachable as provider names. The rest are beachcomber's built-in
-/// provider names — verified against `beachcomber/src/provider/registry.rs`
+/// own provider; `widget` is the pre-seeded `widget.width` eval namespace
+/// the Task 9 deferred-width pass injects (spec §3.1); `env`/`cache` are
+/// scanline's eval namespaces — all four would be unreachable as provider
+/// names. The rest are beachcomber's built-in provider names — verified
+/// against `beachcomber/src/provider/registry.rs`
 /// (`Registry::new`/`with_config`, 2026-08-31): asdf, aws_profiles, battery,
 /// direnv, gcloud_configs, git, hostname, kubecontext, load, mise, network,
 /// python, sudo, talos, terraform, uname, uptime, user. A generated
@@ -27,6 +29,7 @@ use crate::debug_log;
 /// so `scanline.*` templates and every plugin's stdin would break with it.
 pub const RESERVED: &[&str] = &[
     "scanline",
+    "widget",
     "env",
     "cache",
     "asdf",

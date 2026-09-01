@@ -2,7 +2,10 @@
 //! beachcomber's own composed config (`config.toml` + `conf.d/*.toml`) —
 //! not through the daemon. Templates resolve virtual-field expressions
 //! against this at render time; Task 8's generate/resync consume the
-//! provider-name half.
+//! provider-name half directly, and the virtual-field half through the
+//! `_excluding` variants (which leave the generated `10-scanline.toml`
+//! itself out of the composition, so its own prior output never suppresses
+//! its own regeneration — see `materialise`'s module doc).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -43,21 +46,16 @@ fn conf_d_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Every `[providers.<p>.virtual]` string entry across `config.toml` (if
-/// present) and `conf.d/*.toml` (in lexical filename order), later files
-/// overwriting the `(provider, field)` pairs of earlier ones. Unparsable
-/// files are skipped, matching beachcomber's own lenient composition
-/// posture. Output is sorted by `(provider, field)`.
-pub fn user_virtual_fields_in(dir: &Path) -> Vec<((String, String), String)> {
+/// Parses every `[providers.<p>.virtual]` string entry out of `files` (read
+/// in order, later files overwriting the `(provider, field)` pairs of
+/// earlier ones). Unparsable files are skipped, matching beachcomber's own
+/// lenient composition posture. Output is sorted by `(provider, field)`.
+/// Shared body for [`user_virtual_fields_in`] and
+/// [`user_virtual_fields_in_excluding`] — the two differ only in which
+/// files they hand this.
+fn collect_virtual_fields(files: Vec<PathBuf>) -> Vec<((String, String), String)> {
     let mut fields: std::collections::BTreeMap<(String, String), String> =
         std::collections::BTreeMap::new();
-
-    let mut files = Vec::new();
-    let config_toml = dir.join("config.toml");
-    if config_toml.is_file() {
-        files.push(config_toml);
-    }
-    files.extend(conf_d_files(&dir.join("conf.d")));
 
     for file in files {
         let Ok(content) = std::fs::read_to_string(&file) else {
@@ -84,12 +82,61 @@ pub fn user_virtual_fields_in(dir: &Path) -> Vec<((String, String), String)> {
     fields.into_iter().collect()
 }
 
+/// Every `[providers.<p>.virtual]` string entry across `config.toml` (if
+/// present) and `conf.d/*.toml` (in lexical filename order), later files
+/// overwriting the `(provider, field)` pairs of earlier ones. Unparsable
+/// files are skipped, matching beachcomber's own lenient composition
+/// posture. Output is sorted by `(provider, field)`.
+pub fn user_virtual_fields_in(dir: &Path) -> Vec<((String, String), String)> {
+    let mut files = Vec::new();
+    let config_toml = dir.join("config.toml");
+    if config_toml.is_file() {
+        files.push(config_toml);
+    }
+    files.extend(conf_d_files(&dir.join("conf.d")));
+    collect_virtual_fields(files)
+}
+
+/// `user_virtual_fields_in(dir)`, but a conf.d file named `exclude_filename`
+/// is left out of the composition entirely (`config.toml` is never
+/// excluded — the generated file only ever lives in conf.d). Materialise's
+/// generation skip decision (Task 8) uses this to keep last run's own
+/// `10-scanline.toml` from masquerading as a user override: composing
+/// through the plain reader above would see the generated file's own
+/// previously-written entries and treat every one of them as permanently
+/// user-defined, blocking regeneration forever.
+pub fn user_virtual_fields_in_excluding(
+    dir: &Path,
+    exclude_filename: &str,
+) -> Vec<((String, String), String)> {
+    let mut files = Vec::new();
+    let config_toml = dir.join("config.toml");
+    if config_toml.is_file() {
+        files.push(config_toml);
+    }
+    files.extend(
+        conf_d_files(&dir.join("conf.d"))
+            .into_iter()
+            .filter(|p| p.file_name().and_then(|n| n.to_str()) != Some(exclude_filename)),
+    );
+    collect_virtual_fields(files)
+}
+
 /// `user_virtual_fields_in(beachcomber_config_dir())`; empty when the
 /// config dir can't be resolved. Templates then run on builtin virtual
 /// fields only.
 pub fn user_virtual_fields() -> Vec<((String, String), String)> {
     match beachcomber_config_dir() {
         Some(dir) => user_virtual_fields_in(&dir),
+        None => Vec::new(),
+    }
+}
+
+/// `user_virtual_fields_in_excluding(beachcomber_config_dir(), exclude_filename)`;
+/// empty when the config dir can't be resolved.
+pub fn user_virtual_fields_excluding(exclude_filename: &str) -> Vec<((String, String), String)> {
+    match beachcomber_config_dir() {
+        Some(dir) => user_virtual_fields_in_excluding(&dir, exclude_filename),
         None => Vec::new(),
     }
 }
