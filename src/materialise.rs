@@ -242,7 +242,7 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// binary upgrade that only fixes an expression would never rewrite a
 /// generated file that's already sitting on disk and unchanged by every
 /// other trigger.
-const GENERATOR_VERSION: u32 = 5;
+const GENERATOR_VERSION: u32 = 6;
 
 /// The ten row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -464,7 +464,7 @@ fn expr_context_bar(exe: &str) -> String {
             "{%- set filled = [((p / 100 * w) | round | int), w] | min -%}",
             "{%- set label = (\"%.0f\" | format(p)) ~ \"% \" -%}",
             "{%- set pl = label | length -%}",
-            "{%- set mcol = ([((65.0 / 100 * w) | int), w - 1] | min) if (p >= 65 and w > 0) else w -%}",
+            "{%- set mcol = ([((65.0 / 100 * w) | int), w - 1] | min) if (w > 0) else w -%}",
             "{%- set right_start = [0, w - pl] | max -%}",
             "{%- set collides = (mcol >= right_start) and (mcol < w) -%}",
             "{%- set pstart = ([mcol - pl, 0] | max) if collides else right_start -%}",

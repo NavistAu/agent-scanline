@@ -135,9 +135,11 @@ pub const CONTEXT_WARN_PCT: f64 = 65.0;
 /// marker_collides_with_text`'s span-overlap check (adapted to a shift
 /// instead of that function's switch to a whole different alignment).
 ///
-/// At or past [`CONTEXT_WARN_PCT`], the `!` marker itself is painted at the
-/// cell `(CONTEXT_WARN_PCT / 100.0 * width) as usize` (clamped to
-/// `width - 1`): red fg, bold, over whatever bg that cell already has
+/// The `!` marker is a PERSISTENT threshold tick (operator correction,
+/// 2026-09-02): it is painted at the cell `(CONTEXT_WARN_PCT / 100.0 *
+/// width) as usize` (clamped to `width - 1`) at every usage level, so the
+/// bar always shows where the warning line sits and the fill can be read
+/// against it: red fg, bold, over whatever bg that cell already has
 /// (filled or empty region) — it overwrites whatever label/fill character
 /// would otherwise be there, the same "marker wins" rule `paint_bar`'s own
 /// pace marker uses. Every char in `pct_str` (digits, `%`, spaces, and `!`)
@@ -160,8 +162,8 @@ fn paint_context_bar(
 
     let color = palette.threshold(used_pct);
 
-    let marker_col = (width > 0 && used_pct >= CONTEXT_WARN_PCT)
-        .then(|| (((CONTEXT_WARN_PCT / 100.0) * width as f64) as usize).min(width - 1));
+    let marker_col =
+        (width > 0).then(|| (((CONTEXT_WARN_PCT / 100.0) * width as f64) as usize).min(width - 1));
 
     // Right-aligned to the bar's edge by default; when that would put the
     // marker's column inside the label's span, shift the label left to end

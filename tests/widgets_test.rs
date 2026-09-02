@@ -465,14 +465,19 @@ fn context_bar_warn_marker_at_65_pct_column() {
 }
 
 #[test]
-fn context_bar_no_warn_marker_below_65_pct() {
+fn context_bar_marker_persists_below_65_pct() {
+    // Operator correction 2026-09-02: the `!` is a persistent threshold
+    // tick, painted at the 65% column at EVERY usage level — not only once
+    // crossed — so the bar always shows where the warning line sits.
     let palette = ColorConfig::default();
     let grid = paint_into(&context_bar_widget(60.0), 30, 1, &palette);
-    assert!(
-        (0..30).all(|x| grid.get(x, 0).unwrap().ch != '!'),
-        "no cell should show '!' below the warn threshold: {:?}",
-        row_text(&grid, 0)
-    );
+    // marker column = (0.65 * 30) as usize = 19; 60% of 30 = 18 cells
+    // filled, so column 19 sits in the EMPTY region.
+    let cell = grid.get(19, 0).unwrap();
+    assert_eq!(cell.ch, '!');
+    assert_eq!(cell.style.fg, Some(palette.red));
+    assert!(cell.style.bold);
+    assert_eq!(cell.style.bg, Some(palette.bar_empty));
 }
 
 /// Change C (operator decision 2026-09-02): the label right-aligns to the
