@@ -295,12 +295,9 @@ fn source_with_branch() -> MapSource {
     let mut source = MapSource::default();
     source.insert(
         "git",
-        json!({"branch": "main", "ahead": 0, "behind": 0, "dirty": false, "lines_added": 0, "lines_removed": 0, "staged": 0, "unstaged": 0}),
+        json!({"branch": "main", "ahead": 0, "behind": 0, "dirty": false, "lines_added": 0, "lines_removed": 0, "staged": 0, "unstaged": 0, "lines_added_default": 0, "lines_removed_default": 0}),
     );
-    source.insert(
-        "gitstats",
-        json!({"worktree": "", "delta_added": "0", "delta_removed": "0"}),
-    );
+    source.insert("gitstats", json!({"worktree": ""}));
     source
 }
 

@@ -122,10 +122,12 @@ fn native_row(field: &str, values: &ScanlineValues, width: usize) -> Vec<Cell> {
 /// A `MapSource` serving `git.*`/`gitstats.*` consistent with `values.git`
 /// (comb-model-correction plan Task 3): `git_changes`/`git_branch`'s
 /// generated defaults now read comb's own `git.*` provider (branch/ahead/
-/// behind/dirty/lines_added/lines_removed/staged/unstaged) and the
-/// `gitstats` prototype provider (delta_added/delta_removed/worktree)
-/// instead of the in-process `scanline.git.*` payload, so proving
-/// generated == native requires the fixture to serve both.
+/// behind/dirty/lines_added/lines_removed/staged/unstaged, plus the
+/// lineage source's `lines_added_default`/`lines_removed_default` for the
+/// branch-delta fallback) and the `gitstats` prototype provider (now just
+/// `worktree` — the deltas were superseded when comb's lineage source
+/// landed upstream) instead of the in-process `scanline.git.*` payload,
+/// so proving generated == native requires the fixture to serve both.
 ///
 /// `staged`/`unstaged` are synthesised as `(0, files_changed)` rather than
 /// derived from `GitValues::added`/`modified`: the fixtures below set
@@ -151,13 +153,13 @@ fn git_source_for(values: &ScanlineValues) -> MapSource {
             "lines_removed": g.lines_removed,
             "staged": 0,
             "unstaged": g.files_changed,
+            "lines_added_default": g.delta_added,
+            "lines_removed_default": g.delta_removed,
         }),
     );
     source.insert(
         "gitstats",
         serde_json::json!({
-            "delta_added": g.delta_added.to_string(),
-            "delta_removed": g.delta_removed.to_string(),
             "worktree": g.worktree.clone().unwrap_or_default(),
         }),
     );

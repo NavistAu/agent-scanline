@@ -222,8 +222,12 @@ fn generate_includes_gitstats_provider_stanza() {
         .expect("providers.gitstats must be a table");
     assert_eq!(gitstats["scope"].as_str(), Some("path"));
     assert_eq!(gitstats["output"].as_str(), Some("kv"));
+    assert!(gitstats["command"].as_str().unwrap().contains("worktree"));
+    // The prototype's delta fields were superseded by comb's own lineage
+    // source (lines_added_default/lines_removed_default); worktree is the
+    // one field comb still lacks.
     assert!(
-        gitstats["command"]
+        !gitstats["command"]
             .as_str()
             .unwrap()
             .contains("delta_added")
@@ -231,9 +235,8 @@ fn generate_includes_gitstats_provider_stanza() {
     let fields = gitstats["fields"]
         .as_table()
         .expect("fields must be a table");
-    for field in ["delta_added", "delta_removed", "worktree"] {
-        assert_eq!(fields[field].as_str(), Some("string"), "field {field}");
-    }
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields["worktree"].as_str(), Some("string"));
     let invalidation = gitstats["invalidation"]
         .as_table()
         .expect("invalidation must be a table");

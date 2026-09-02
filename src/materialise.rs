@@ -194,43 +194,27 @@ const GITSTATS_PROVIDER_NAME: &str = "gitstats";
 /// (`output = "kv"`, so every value round-trips as a *string* — `expr_git_changes`
 /// and `expr_git_branch` coerce with `| int` where they do arithmetic).
 ///
-/// Mirrors `git::branch_delta`'s exact merge-base/numstat logic and
-/// `git::worktree_name_from_gitdir`'s parse — kept in lockstep by hand,
-/// since there is no implementation shared between a Rust binary and a
-/// POSIX shell one-liner. Exits 0 with zeroed/empty fields outside a git
-/// repo (the `git rev-parse --is-inside-work-tree` guard).
+/// Mirrors `git::worktree_name_from_gitdir`'s parse — kept in lockstep by
+/// hand, since there is no implementation shared between a Rust binary and
+/// a POSIX shell one-liner. Exits 0 with an empty field outside a git repo
+/// (the `git rev-parse --is-inside-work-tree` guard).
+///
+/// The branch-delta fields the prototype originally carried
+/// (`delta_added`/`delta_removed`) are GONE: comb's built-in git provider
+/// grew a `lineage` source (beachcomber develop `79a0bf6`/`2ab5120`)
+/// serving `lines_added_default`/`lines_removed_default` (and a
+/// `_parent` pair), which supersedes them — the generated expressions
+/// read those directly. `worktree` is the one field comb still lacks.
 const GITSTATS_SCRIPT: &str = "\
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  echo \"delta_added=0\"
-  echo \"delta_removed=0\"
   echo \"worktree=\"
   exit 0
-fi
-d=\"\"
-if git rev-parse --verify -q refs/remotes/origin/HEAD >/dev/null 2>&1; then
-  d=origin/HEAD
-elif git rev-parse --verify -q refs/heads/main >/dev/null 2>&1; then
-  d=main
-elif git rev-parse --verify -q refs/heads/master >/dev/null 2>&1; then
-  d=master
-fi
-da=0
-dr=0
-if [ -n \"$d\" ]; then
-  mb=$(git merge-base \"$d\" HEAD 2>/dev/null)
-  if [ -n \"$mb\" ]; then
-    out=$(git diff --numstat \"$mb\"..HEAD 2>/dev/null | awk '{a+=$1; r+=$2} END {printf \"%d %d\", a+0, r+0}')
-    da=${out%% *}
-    dr=${out#* }
-  fi
 fi
 gd=$(git rev-parse --git-dir 2>/dev/null)
 wt=\"\"
 case \"$gd\" in
   */worktrees/*) wt=${gd##*/worktrees/}; wt=${wt%%/*} ;;
 esac
-echo \"delta_added=$da\"
-echo \"delta_removed=$dr\"
 echo \"worktree=$wt\"
 ";
 
@@ -245,7 +229,7 @@ echo \"worktree=$wt\"
 /// `GITSTATS_SCRIPT`'s doc).
 fn generate_gitstats_stanza() -> String {
     format!(
-        "\n[providers.gitstats]\nscope = \"path\"\noutput = \"kv\"\ncommand = {command}\nfields = {{ delta_added = \"string\", delta_removed = \"string\", worktree = \"string\" }}\n\n  [providers.gitstats.invalidation]\n  poll = \"30s\"\n  watch = [\".git/index\", \".git/HEAD\"]\n",
+        "\n[providers.gitstats]\nscope = \"path\"\noutput = \"kv\"\ncommand = {command}\nfields = {{ worktree = \"string\" }}\n\n  [providers.gitstats.invalidation]\n  poll = \"30s\"\n  watch = [\".git/index\", \".git/HEAD\"]\n",
         command = toml_string(GITSTATS_SCRIPT),
     )
 }
@@ -273,7 +257,7 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// block alone would never regenerate — its now-orphaned `[providers.
 /// <plugin>]` stanzas, or a missing `[providers.gitstats]`, would sit there
 /// forever without this).
-const GENERATOR_VERSION: u32 = 9;
+const GENERATOR_VERSION: u32 = 10;
 
 /// The eleven row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -787,7 +771,11 @@ fn expr_rate_7d(exe: &str) -> String {
 /// `widgets::git::top_runs`, re-pointed at comb's own `git.*` provider for
 /// workdir diffstats/dirty (comb-model-correction plan Task 3 — see the
 /// gitstats module section's doc for exactly which fields comb already
-/// serves) and `gitstats.*` for the branch-vs-default delta fallback.
+/// serves) and, for the branch-vs-default delta fallback, `git.lines_added_default`/
+/// `git.lines_removed_default` — comb's own `lineage` source (beachcomber
+/// develop `79a0bf6`/`2ab5120`), which superseded the gitstats prototype's
+/// `delta_added`/`delta_removed` fields within a day of this task landing;
+/// `gitstats` now serves only `worktree`, the one fact comb still lacks.
 /// `fc` (files changed) is derived as `git.staged + git.unstaged` — the
 /// SAME formula the native's own `git::try_comb` uses (`(staged + unstaged)
 /// as u32`, from those two comb fields directly), so this is not an
@@ -795,11 +783,13 @@ fn expr_rate_7d(exe: &str) -> String {
 ///
 /// Every ref defaults defensively (`| default(0)`/`| default(false)`): these
 /// are now genuine daemon fetches that can legitimately miss (no `git`
-/// cache entry yet, or a `gitstats` field the script hasn't produced),
-/// unlike the old `scanline.git.*` refs, which were always fully populated
-/// (`ScanlineValues::git`'s serialisation never omits a field). `gitstats`'s
-/// two numeric fields round-trip as STRINGS (its `output = "kv"` — see
-/// `GITSTATS_SCRIPT`'s doc), hence `| int` on top of `| default(0)`.
+/// cache entry yet, or on a pre-lineage daemon build where
+/// `lines_added_default`/`lines_removed_default` don't exist at all — see
+/// the gitstats module section's doc for the version gate), unlike the old
+/// `scanline.git.*` refs, which were always fully populated
+/// (`ScanlineValues::git`'s serialisation never omits a field). `| int` on
+/// top of `| default(0)` costs nothing when the source is already numeric
+/// and guards against a still-string-typed daemon build.
 ///
 /// A tree that is neither dirty nor has any changed lines, with no delta
 /// either, renders as a genuinely EMPTY row (zero cells) — `show`/`showdelta`
@@ -817,8 +807,8 @@ fn expr_git_changes(exe: &str) -> String {
             "{%- set show = dirty or (la > 0) or (lr > 0) -%}",
             "{%- set stats = show and ((la > 0) or (lr > 0) or (fc > 0)) -%}",
             "{%- set dot = show and dirty -%}",
-            "{%- set da = gitstats.delta_added | default(0) | int -%}",
-            "{%- set dr = gitstats.delta_removed | default(0) | int -%}",
+            "{%- set da = git.lines_added_default | default(0) | int -%}",
+            "{%- set dr = git.lines_removed_default | default(0) | int -%}",
             "{%- set showdelta = (not show) and ((da > 0) or (dr > 0)) -%}",
             "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.green, ((\"+\" ~ la ~ \"/\" ~ fc) if stats else \"\"), (\" \" if stats else \"\"), \"--fg\", th.red, ((\"-\" ~ lr ~ \"/\" ~ fc) if stats else \"\"), (\" \" if (dot and stats) else \"\"), \"--fg\", th.yellow, (\"\u{25cf}\" if dot else \"\"), \"--dim\", (\"\u{2387} \" if showdelta else \"\"), \"--fg\", th.green, \"--dim\", ((\"+\" ~ da) if showdelta else \"\"), \"--dim\", (\" \" if showdelta else \"\"), \"--fg\", th.red, \"--dim\", ((\"-\" ~ dr) if showdelta else \"\"), timeout_ms=1000) -}}",
         ],
