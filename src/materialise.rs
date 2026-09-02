@@ -242,7 +242,7 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// binary upgrade that only fixes an expression would never rewrite a
 /// generated file that's already sitting on disk and unchanged by every
 /// other trigger.
-const GENERATOR_VERSION: u32 = 3;
+const GENERATOR_VERSION: u32 = 4;
 
 /// The ten row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -422,8 +422,16 @@ const SET_PARSE_ISO: &[&str] = &[
 /// `widgets::context::paint_context_bar` cell for cell: the label is left-
 /// padded to sit against the fill edge exactly as the native's `pct_start`
 /// puts it, and `--bar-label-fg` is set to the *fill* colour because that is
-/// what the native paints label text over the unfilled region with. The `⚠`
-/// prefix and the forced-red fill past the 200k ceiling are both reproduced.
+/// what the native paints label text over the unfilled region with. The fill
+/// colour is always the ordinary threshold colour (no more `exceeds_200k`
+/// coupling), and at or past `CONTEXT_WARN_PCT` (65, mirroring
+/// `widgets::context::CONTEXT_WARN_PCT` — see its doc for the operator
+/// decision) a `!` marker is painted at the same cell the native computes,
+/// via `render bar`'s generic `--marker`/`--marker-char`/`--marker-fg`
+/// flags (`widgets::bar::BarSpec`): `mcol` is the sentinel `w` when
+/// untriggered, matching every other generated bar's "index equal to width
+/// never matches a real column" convention (see [`dual_bar`]'s doc for
+/// where that convention is spelled out at length).
 ///
 /// No trailing pad is needed, and that is a proof rather than an observation:
 /// `paint_bar` styles a cell past the end of `--text` as a plain `bar_empty`
@@ -441,11 +449,13 @@ fn expr_context_bar(exe: &str) -> String {
             "{%- set c = scanline.context -%}",
             "{%- set th = scanline.theme -%}",
             "{%- set p = c.used_pct | float -%}",
-            "{%- set col = th.red if c.exceeds_200k else (th.green if p < 50 else (th.orange if p <= 80 else th.red)) -%}",
+            "{%- set col = th.green if p < 50 else (th.orange if p <= 80 else th.red) -%}",
             "{%- set filled = [((p / 100 * w) | round | int), w] | min -%}",
-            "{%- set label = (\"\u{26a0} \" if c.exceeds_200k else \"\") ~ (\"%.0f\" | format(p)) ~ \"% \" -%}",
+            "{%- set label = (\"%.0f\" | format(p)) ~ \"% \" -%}",
             "{%- set pad = [0, filled - (label | length)] | max -%}",
-            "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", w, \"--filled\", filled, \"--fill\", col, \"--bar-empty\", th.bar_empty, \"--bar-dark-fg\", th.bar_dark_fg, \"--bar-label-fg\", col, \"--text\", (\" \" * pad) ~ label, timeout_ms=1000) -}}",
+            "{%- set warn = p >= 65 -%}",
+            "{%- set mcol = ([((65.0 / 100 * w) | int), w - 1] | min) if (warn and w > 0) else w -%}",
+            "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", w, \"--filled\", filled, \"--fill\", col, \"--bar-empty\", th.bar_empty, \"--bar-dark-fg\", th.bar_dark_fg, \"--bar-label-fg\", col, \"--text\", (\" \" * pad) ~ label, \"--marker\", mcol, \"--marker-char\", \"!\", \"--marker-fg\", th.red, timeout_ms=1000) -}}",
         ],
         exe,
     )
@@ -501,10 +511,20 @@ fn expr_model(exe: &str) -> String {
             "{%- set bl = base | length -%}",
             "{%- set nm = base if bl <= budget else base[0:budget] -%}",
             "{%- set nw = bl if bl <= budget else budget -%}",
-            "{%- set ff = m.fast and ((nw + 2) <= budget) -%}",
+            // One separator space precedes the glyph block as a whole (spec
+            // 2026-09-02) — `spok` is whether that space itself fits, gating
+            // both glyphs exactly as the native's char-by-char truncation
+            // walk does: once one char in the (name, space, fast-glyph,
+            // thinking-glyph) sequence doesn't fit, every char after it is
+            // dropped too, never just skipped.
+            "{%- set hg = m.fast or m.thinking -%}",
+            "{%- set spok = hg and ((nw + 1) <= budget) -%}",
+            "{%- set nm = (nm ~ \" \") if spok else nm -%}",
+            "{%- set nw = (nw + 1) if spok else nw -%}",
+            "{%- set ff = m.fast and spok and ((nw + 2) <= budget) -%}",
             "{%- set nm = (nm ~ \"\u{26a1}\") if ff else nm -%}",
             "{%- set nw = (nw + 2) if ff else nw -%}",
-            "{%- set tf = m.thinking and ((not m.fast) or ff) and ((nw + 2) <= budget) -%}",
+            "{%- set tf = m.thinking and spok and ((not m.fast) or ff) and ((nw + 2) <= budget) -%}",
             "{%- set nm = (nm ~ \"\u{1f4ad}\") if tf else nm -%}",
             "{%- set nw = (nw + 2) if tf else nw -%}",
             "{%- set rstart = [0, w - (pl + 1)] | max -%}",
@@ -525,7 +545,8 @@ fn expr_model(exe: &str) -> String {
         [
             "{%- else -%}",
             // ── the plain model line ─────────────────────────────────────
-            "{%- set name = m.short ~ (\"\u{26a1}\" if m.fast else \"\") ~ (\"\u{1f4ad}\" if m.thinking else \"\") -%}",
+            "{%- set glyphs = (\"\u{26a1}\" if m.fast else \"\") ~ (\"\u{1f4ad}\" if m.thinking else \"\") -%}",
+            "{%- set name = m.short ~ ((\" \" ~ glyphs) if (m.fast or m.thinking) else \"\") -%}",
             "{%- set eff = m.effort -%}",
             "{%- set tag = (\" \u{b7}\" ~ eff) if (eff and (eff != \"medium\")) else \"\" -%}",
             "{%- set ag = s.agent -%}",

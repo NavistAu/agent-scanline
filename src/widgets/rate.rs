@@ -315,6 +315,8 @@ fn paint_dual_bar(
                 fill: usage_color,
                 fill_from_right: true,
                 marker,
+                marker_char: '▏',
+                marker_fg: None,
             },
             palette,
         );
@@ -351,6 +353,8 @@ fn paint_dual_bar(
                 fill: time_color,
                 fill_from_right: false,
                 marker: None,
+                marker_char: '▏',
+                marker_fg: None,
             },
             palette,
         );
@@ -409,6 +413,8 @@ fn paint_overage_bar(
             fill: palette.green,
             fill_from_right: false,
             marker: None,
+            marker_char: '▏',
+            marker_fg: None,
         },
         palette,
     );

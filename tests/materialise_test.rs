@@ -247,7 +247,7 @@ fn generated_virtual_stanza_context_bar_pinned_bytes() {
     let expr = generated_virtual_stanza("scanline", "context_bar", &exe).unwrap();
     assert_eq!(
         expr,
-        "{%- set w = widget.width -%}{%- set c = scanline.context -%}{%- set th = scanline.theme -%}{%- set p = c.used_pct | float -%}{%- set col = th.red if c.exceeds_200k else (th.green if p < 50 else (th.orange if p <= 80 else th.red)) -%}{%- set filled = [((p / 100 * w) | round | int), w] | min -%}{%- set label = (\"\u{26a0} \" if c.exceeds_200k else \"\") ~ (\"%.0f\" | format(p)) ~ \"% \" -%}{%- set pad = [0, filled - (label | length)] | max -%}{{- exec(\"/opt/claude-scanline\", \"render\", \"bar\", \"--width\", w, \"--filled\", filled, \"--fill\", col, \"--bar-empty\", th.bar_empty, \"--bar-dark-fg\", th.bar_dark_fg, \"--bar-label-fg\", col, \"--text\", (\" \" * pad) ~ label, timeout_ms=1000) -}}"
+        "{%- set w = widget.width -%}{%- set c = scanline.context -%}{%- set th = scanline.theme -%}{%- set p = c.used_pct | float -%}{%- set col = th.green if p < 50 else (th.orange if p <= 80 else th.red) -%}{%- set filled = [((p / 100 * w) | round | int), w] | min -%}{%- set label = (\"%.0f\" | format(p)) ~ \"% \" -%}{%- set pad = [0, filled - (label | length)] | max -%}{%- set warn = p >= 65 -%}{%- set mcol = ([((65.0 / 100 * w) | int), w - 1] | min) if (warn and w > 0) else w -%}{{- exec(\"/opt/claude-scanline\", \"render\", \"bar\", \"--width\", w, \"--filled\", filled, \"--fill\", col, \"--bar-empty\", th.bar_empty, \"--bar-dark-fg\", th.bar_dark_fg, \"--bar-label-fg\", col, \"--text\", (\" \" * pad) ~ label, \"--marker\", mcol, \"--marker-char\", \"!\", \"--marker-fg\", th.red, timeout_ms=1000) -}}"
     );
 }
 

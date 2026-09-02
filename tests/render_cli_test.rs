@@ -98,6 +98,8 @@ fn render_bar_plain_pct_width_colours() {
             fill: Rgb(0xff, 0x00, 0x00),
             fill_from_right: false,
             marker: None,
+            marker_char: '▏',
+            marker_fg: None,
         },
         &ColorConfig::default(),
     );
@@ -127,6 +129,8 @@ fn render_bar_text_overlay_alignment_and_marker() {
             fill: Rgb(0x00, 0xaa, 0x00),
             fill_from_right: false,
             marker: Some(3),
+            marker_char: '▏',
+            marker_fg: None,
         },
         &ColorConfig::default(),
     );
@@ -158,6 +162,8 @@ fn render_bar_fill_from_right() {
             fill: Rgb(0x33, 0x33, 0xff),
             fill_from_right: true,
             marker: None,
+            marker_char: '▏',
+            marker_fg: None,
         },
         &ColorConfig::default(),
     );
@@ -203,10 +209,63 @@ fn render_bar_custom_palette_overrides() {
             fill: Rgb(0x12, 0x34, 0x56),
             fill_from_right: false,
             marker: None,
+            marker_char: '▏',
+            marker_fg: None,
         },
         &palette,
     );
     assert_eq!(stdout(&out), expected);
+}
+
+#[test]
+fn render_bar_marker_char_and_fg_override() {
+    // Same 10-wide/6-filled/marker-at-3 setup as
+    // render_bar_text_overlay_alignment_and_marker, but with a custom
+    // marker glyph and a forced fg — the context-bar warning marker's
+    // exact shape (spec 2026-09-02).
+    let text = format!("{:>10}", "42%");
+    let out = run(&[
+        "render",
+        "bar",
+        "--width",
+        "10",
+        "--filled",
+        "6",
+        "--fill",
+        "#00aa00",
+        "--text",
+        &text,
+        "--marker",
+        "3",
+        "--marker-char",
+        "!",
+        "--marker-fg",
+        "#ff0000",
+    ]);
+    assert!(out.status.success());
+    assert_eq!(stderr(&out), "");
+
+    let expected = expected_bar(
+        10,
+        &BarSpec {
+            text: &text,
+            filled: 6,
+            fill: Rgb(0x00, 0xaa, 0x00),
+            fill_from_right: false,
+            marker: Some(3),
+            marker_char: '!',
+            marker_fg: Some(Rgb(0xff, 0x00, 0x00)),
+        },
+        &ColorConfig::default(),
+    );
+    assert_eq!(stdout(&out), expected);
+    // The marker cell itself: '!' glyph, forced red fg, bold — bg still
+    // follows fill state (cell 3 is within the 6-cell fill).
+    assert!(
+        stdout(&out).contains('!'),
+        "expected the custom marker glyph in output: {:?}",
+        stdout(&out)
+    );
 }
 
 #[test]
@@ -238,6 +297,8 @@ fn render_bar_help_documents_every_flag() {
         "--fill",
         "--text",
         "--marker",
+        "--marker-char",
+        "--marker-fg",
         "--fill-from-right",
         "--bar-empty",
         "--bar-dark-fg",

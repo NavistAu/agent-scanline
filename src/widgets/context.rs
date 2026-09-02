@@ -28,14 +28,7 @@ impl Widget for ContextBarWidget {
 
     fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let width = canvas.width();
-        paint_context_bar(
-            canvas,
-            0,
-            self.context.used_pct,
-            self.context.exceeds_200k,
-            width,
-            ctx.palette,
-        );
+        paint_context_bar(canvas, 0, self.context.used_pct, width, ctx.palette);
     }
 }
 
@@ -85,11 +78,16 @@ fn paint_model_row(
     palette: &ColorConfig,
 ) {
     let mut name_part = model.short.clone();
+    let mut glyphs = String::new();
     if model.fast {
-        name_part.push('⚡');
+        glyphs.push('⚡');
     }
     if model.thinking {
-        name_part.push('💭');
+        glyphs.push('💭');
+    }
+    if !glyphs.is_empty() {
+        name_part.push(' ');
+        name_part.push_str(&glyphs);
     }
 
     if let Some(quota) = &model.quota {
@@ -109,28 +107,35 @@ fn paint_model_row(
     }
 }
 
+/// The context-window usage percentage, of the model's actual window (not
+/// the fixed 200k-token ceiling `exceeds_200k` used to track), at which the
+/// context bar shows a `!` warning marker. Operator decision, 2026-09-02:
+/// replaces the earlier `exceeds_200k`-driven behaviour (a `⚠ NN% ` label
+/// swap and a fill forced to `palette.red`, both regardless of `used_pct`)
+/// — see [`paint_context_bar`].
+pub const CONTEXT_WARN_PCT: f64 = 65.0;
+
 /// Ported from the legacy `render_context_bar`: the percentage label
-/// tracks the right edge of the filled region. `exceeds_200k` (spec §9, no
-/// legacy behaviour) swaps the label for a `⚠ NN% ` warning and forces the
-/// fill to `palette.red` regardless of `used_pct` — the bar's threshold
-/// colouring no longer means anything once the fixed 200k ceiling is passed.
-/// Every char in `pct_str` (digits, `%`, spaces, and `⚠` U+26A0) is
-/// unicode-width 1 — verified with `UnicodeWidthChar::width`, unlike the
+/// tracks the right edge of the filled region, and the fill colour is
+/// always `palette.threshold(used_pct)` (spec §9's `exceeds_200k` forced-red
+/// coupling is removed — the widget no longer reads `exceeds_200k` at all).
+/// At or past [`CONTEXT_WARN_PCT`], a `!` warning marker is painted at the
+/// cell `(CONTEXT_WARN_PCT / 100.0 * width) as usize` (clamped to
+/// `width - 1`): red fg, bold, over whatever bg that cell already has
+/// (filled or empty region) — it overwrites whatever label/fill character
+/// would otherwise be there, the same "marker wins" rule `paint_bar`'s own
+/// pace marker uses. Every char in `pct_str` (digits, `%`, spaces, and `!`)
+/// is unicode-width 1 — verified with `UnicodeWidthChar::width`, unlike the
 /// fast/thinking glyphs used in row 1 — so this function's char-index ==
 /// column assumption holds and needs no display-width accounting.
 fn paint_context_bar(
     canvas: &mut Canvas,
     y: usize,
     used_pct: f64,
-    exceeds_200k: bool,
     width: usize,
     palette: &ColorConfig,
 ) {
-    let pct_str = if exceeds_200k {
-        format!("⚠ {:.0}% ", used_pct)
-    } else {
-        format!("{:.0}% ", used_pct)
-    };
+    let pct_str = format!("{:.0}% ", used_pct);
     let pct_chars: Vec<char> = pct_str.chars().collect();
     let pct_len = pct_chars.len();
 
@@ -140,11 +145,10 @@ fn paint_context_bar(
     let pct_start = filled.saturating_sub(pct_len);
     let pct_end = (pct_start + pct_len).min(width);
 
-    let color = if exceeds_200k {
-        palette.red
-    } else {
-        palette.threshold(used_pct)
-    };
+    let color = palette.threshold(used_pct);
+
+    let marker_col = (width > 0 && used_pct >= CONTEXT_WARN_PCT)
+        .then(|| (((CONTEXT_WARN_PCT / 100.0) * width as f64) as usize).min(width - 1));
 
     for i in 0..width {
         let is_filled = i < filled;
@@ -174,7 +178,22 @@ fn paint_context_bar(
                 ..Default::default()
             }
         };
-        canvas.put(i, y, ch, style);
+
+        if marker_col == Some(i) {
+            canvas.put(
+                i,
+                y,
+                '!',
+                CellStyle {
+                    bg: style.bg,
+                    fg: Some(palette.red),
+                    bold: true,
+                    ..Default::default()
+                },
+            );
+        } else {
+            canvas.put(i, y, ch, style);
+        }
     }
 }
 
@@ -290,6 +309,8 @@ fn paint_model_quota_bar(
             fill: color,
             fill_from_right: false,
             marker,
+            marker_char: '▏',
+            marker_fg: None,
         },
         palette,
     );

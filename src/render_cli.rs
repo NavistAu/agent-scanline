@@ -53,6 +53,11 @@ Optional:
                           left-aligned label, center-pad for a centered
                           one) to see the fill color across the full bar.
   --marker N              cell index (0-based) to draw as a pace marker (▏)
+  --marker-char C         glyph drawn at --marker's cell (default: ▏)
+  --marker-fg #rrggbb     forces the marker cell's fg to this color instead
+                           of the usual filled/unfilled-region fg; the
+                           marker cell's bg still follows fill state either
+                           way (default: unset — matches the ▏ pace marker)
   --fill-from-right       fill from the right edge instead of the left
   --bar-empty #rrggbb     background of unfilled cells (default #3e3d32)
   --bar-dark-fg #rrggbb   text color over the FILLED region (default #1a1a14)
@@ -142,6 +147,8 @@ fn run_bar(args: &[String]) -> i32 {
     let mut fill: Option<Rgb> = None;
     let mut text = String::new();
     let mut marker: Option<usize> = None;
+    let mut marker_char: Option<char> = None;
+    let mut marker_fg: Option<Rgb> = None;
     let mut fill_from_right = false;
     let mut palette = ColorConfig::default();
 
@@ -170,6 +177,14 @@ fn run_bar(args: &[String]) -> i32 {
             },
             "--marker" => match next(&mut it).and_then(parse_usize) {
                 Some(v) => marker = Some(v),
+                None => return usage_err(BAR_USAGE),
+            },
+            "--marker-char" => match next(&mut it).and_then(|s| s.chars().next()) {
+                Some(v) => marker_char = Some(v),
+                None => return usage_err(BAR_USAGE),
+            },
+            "--marker-fg" => match next(&mut it).and_then(parse_rgb) {
+                Some(v) => marker_fg = Some(v),
                 None => return usage_err(BAR_USAGE),
             },
             "--fill-from-right" => fill_from_right = true,
@@ -214,6 +229,8 @@ fn run_bar(args: &[String]) -> i32 {
                 fill,
                 fill_from_right,
                 marker,
+                marker_char: marker_char.unwrap_or('▏'),
+                marker_fg,
             },
             &palette,
         );

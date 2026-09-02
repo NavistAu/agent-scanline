@@ -209,10 +209,14 @@ fn context_widget_low_usage_shows_pct() {
 #[test]
 fn context_bar_high_usage_fills_red() {
     let palette = ColorConfig::default();
-    let grid = paint_into(&context_bar_widget(85.0), 10, 1, &palette);
+    // Width 30 (not 10) keeps the 65%-warn marker (col 19) clear of the
+    // right-aligned "85%" label (cols 22-25) so both stay independently
+    // checkable — see context_bar_warn_marker_at_65_pct_column.
+    let grid = paint_into(&context_bar_widget(85.0), 30, 1, &palette);
     assert!(row_text(&grid, 0).contains("85%"));
-    // The filled cells' bg must be palette.red (threshold(85) > 80).
-    for x in 0..9 {
+    // The filled cells' bg must be palette.red (threshold(85) > 80) —
+    // filled = round(0.85*30) = 26 cells (0..26).
+    for x in 0..26 {
         assert_eq!(
             grid.get(x, 0).unwrap().style.bg,
             Some(palette.red),
@@ -238,10 +242,13 @@ fn context_widget_narrow_width_75pct_shows_percent() {
 #[test]
 fn context_widget_wide_no_regression() {
     let palette = ColorConfig::default();
-    let grid = paint_into(&context_bar_widget(75.0), 20, 1, &palette);
+    // Width 60 (not 20) keeps the 65%-warn marker (col 39) clear of the
+    // right-aligned "75%" label (cols 41-44) so both stay independently
+    // checkable.
+    let grid = paint_into(&context_bar_widget(75.0), 60, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("75%"));
-    assert_eq!(row0.chars().count(), 20);
+    assert_eq!(row0.chars().count(), 60);
 }
 
 #[test]
@@ -302,8 +309,8 @@ fn model_line_shows_fast_and_thinking_glyphs() {
     let grid = paint_into(&widget, 40, 1, &palette);
     let row1 = row_text(&grid, 0);
     assert!(
-        row1.starts_with("Sonnet4.6-200K⚡💭"),
-        "expected name+glyphs, got {row1:?}"
+        row1.starts_with("Sonnet4.6-200K ⚡💭"),
+        "expected name + space + glyphs, got {row1:?}"
     );
 }
 
@@ -365,16 +372,20 @@ fn quota_bar_keeps_fast_and_thinking_glyphs() {
         "pct text dropped or mangled: {row1:?}"
     );
 
-    // used=50% of width 28 -> exactly 14 columns carry the fill background,
-    // straddling the glyphs (name+space fills columns 0-11, ⚡ spans
-    // 12-13 — all still "filled" — and the boundary falls before 💭).
+    // used=50% of width 28 -> filled THRESHOLD is column 14, but a wide
+    // glyph's whole 2-column span counts as filled whenever its start
+    // column is under that threshold: leading space + name + the
+    // name/glyph separator space fill columns 0-12 (13 cols), ⚡ starts at
+    // column 13 (< 14, so its 2-column span at 13-14 is also filled) —
+    // 15 filled columns total — and the boundary falls before 💭 (columns
+    // 15-16).
     let fill_color = palette.threshold(50.0);
     let filled_cols = (0..28)
         .filter(|&x| grid.get(x, 0).unwrap().style.bg == Some(fill_color))
         .count();
     assert_eq!(
-        filled_cols, 14,
-        "expected exactly 14 filled columns, row: {row1:?}"
+        filled_cols, 15,
+        "expected exactly 15 filled columns, row: {row1:?}"
     );
 }
 
@@ -387,9 +398,10 @@ fn quota_bar_marker_after_wide_glyph_lands_at_correct_column() {
             fast: true,
             quota: Some(QuotaValues {
                 pct: 42.0,
-                // 50% of the 7-day window elapsed -> marker column
-                // round(0.5 * 28) = 14, right after the glyph.
-                resets_at: Some(302_400),
+                // engineered so elapsed/604800 == 15/28 exactly -> marker
+                // column round(15/28 * 28) = 15, with no rounding
+                // ambiguity, right after the (now space-separated) glyph.
+                resets_at: Some(280_800),
             }),
             ..Default::default()
         },
@@ -399,13 +411,14 @@ fn quota_bar_marker_after_wide_glyph_lands_at_correct_column() {
     let grid = paint_into(&widget, 28, 1, &palette);
     let row1 = row_text(&grid, 0);
     assert!(row1.contains('⚡'), "got {row1:?}");
-    // "Fable5-200K" (11 cols) + leading space (col 0) = cols 0-11; ⚡ spans
-    // cols 12-13 (width-2) — the marker must land at column 14, not
-    // wherever a char-index-based bug would misplace it.
+    // "Fable5-200K" (11 cols) + leading space (col 0) + the name/glyph
+    // separator space (col 12) = cols 0-12; ⚡ spans cols 13-14 (width-2) —
+    // the marker must land at column 15, not wherever a char-index-based
+    // bug would misplace it.
     assert_eq!(
-        grid.get(14, 0).unwrap().ch,
+        grid.get(15, 0).unwrap().ch,
         '▏',
-        "marker should land at column 14: {row1:?}"
+        "marker should land at column 15: {row1:?}"
     );
 }
 
@@ -434,8 +447,37 @@ fn quota_bar_omits_effort() {
 }
 
 #[test]
-fn context_bar_marks_exceeds_200k_red() {
+fn context_bar_warn_marker_at_65_pct_column() {
     let palette = ColorConfig::default();
+    // Width 30 keeps the marker (col 19) clear of the right-aligned "85%"
+    // label (cols 22-25) so both are independently checkable.
+    let grid = paint_into(&context_bar_widget(85.0), 30, 1, &palette);
+    // marker column = (0.65 * 30) as usize = 19 (truncated, not rounded).
+    let cell = grid.get(19, 0).unwrap();
+    assert_eq!(cell.ch, '!');
+    assert_eq!(cell.style.fg, Some(palette.red));
+    assert!(cell.style.bold);
+    // bg still follows the ordinary fill state (85% of 30 -> filled well
+    // past column 19), never overridden by the marker.
+    assert_eq!(cell.style.bg, Some(palette.threshold(85.0)));
+}
+
+#[test]
+fn context_bar_no_warn_marker_below_65_pct() {
+    let palette = ColorConfig::default();
+    let grid = paint_into(&context_bar_widget(60.0), 30, 1, &palette);
+    assert!(
+        (0..30).all(|x| grid.get(x, 0).unwrap().ch != '!'),
+        "no cell should show '!' below the warn threshold: {:?}",
+        row_text(&grid, 0)
+    );
+}
+
+#[test]
+fn context_bar_exceeds_200k_no_longer_forces_warning() {
+    let palette = ColorConfig::default();
+    // exceeds_200k is no longer read by the widget: no ⚠ prefix, no forced
+    // red fill, and (used_pct well under 65%) no '!' marker either.
     let widget = ContextBarWidget {
         context: ContextValues {
             used_pct: 10.0,
@@ -445,10 +487,13 @@ fn context_bar_marks_exceeds_200k_red() {
     };
     let grid = paint_into(&widget, 20, 1, &palette);
     let row0 = row_text(&grid, 0);
-    assert!(row0.contains('⚠'), "got {row0:?}");
-    // used_pct=10% of width 20 -> filled = round(0.10*20) = 2 cells.
-    assert_eq!(grid.get(0, 0).unwrap().style.bg, Some(palette.red));
-    assert_eq!(grid.get(1, 0).unwrap().style.bg, Some(palette.red));
+    assert!(!row0.contains('⚠'), "⚠ prefix should be gone: {row0:?}");
+    assert!(!row0.contains('!'), "no warn marker below 65%: {row0:?}");
+    // fill colour follows the ordinary threshold, not a forced red.
+    assert_eq!(
+        grid.get(0, 0).unwrap().style.bg,
+        Some(palette.threshold(10.0))
+    );
 }
 
 fn quota_widget(model_name: &str, usage_pct: f64, resets_at: Option<i64>, now: u64) -> ModelWidget {
@@ -926,6 +971,8 @@ fn paint_bar_fills_canvas_width_even_with_short_text() {
                 fill: Rgb(1, 2, 3),
                 fill_from_right: false,
                 marker: None,
+                marker_char: '▏',
+                marker_fg: None,
             },
             &palette,
         );
@@ -1269,6 +1316,49 @@ fn api_status_widget_compact_background_covers_leading_space() {
     };
     let grid = paint_into(&widget, 7, 1, &palette);
     assert_eq!(grid.get(0, 0).unwrap().style.bg, Some(palette.green));
+}
+
+/// Regression pin (not a behaviour change): the legacy `render_status_compact`
+/// had a bug where the last char wasn't coloured. The ported
+/// `paint_status_compact` looks correct — every " L" segment (both cells)
+/// fully bg-coloured by its component's status colour, with exactly one
+/// deliberate plain trailing space after the last segment. This pins that,
+/// cell for cell, for all three components (green, red, green).
+#[test]
+fn api_status_widget_compact_all_segment_cells_colored_and_trailing_plain() {
+    let palette = ColorConfig::default();
+    let widget = ApiStatusWidget {
+        components: compact_components(),
+    };
+    let grid = paint_into(&widget, 7, 1, &palette);
+
+    let expected = [
+        palette.green, // claude.ai: operational
+        palette.green,
+        palette.red, // API: major_outage
+        palette.red,
+        palette.green, // CC: operational
+        palette.green,
+    ];
+    for (x, &color) in expected.iter().enumerate() {
+        let cell = grid.get(x, 0).unwrap();
+        assert_eq!(
+            cell.style.bg,
+            Some(color),
+            "cell {x} should carry its status bg"
+        );
+        assert_eq!(cell.style.fg, Some(palette.bar_dark_fg), "cell {x} fg");
+        assert!(cell.style.bold, "cell {x} should be bold");
+    }
+
+    // Exactly one trailing plain cell (col 6): no bg, no fg, not bold.
+    let trailing = grid.get(6, 0).unwrap();
+    assert_eq!(trailing.ch, ' ');
+    assert_eq!(
+        trailing.style,
+        CellStyle::default(),
+        "trailing cell must be plain"
+    );
 }
 
 #[test]
