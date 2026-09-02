@@ -76,21 +76,60 @@ use crate::debug_log;
 
 // ─── toml quoting ───────────────────────────────────────────────────────────
 
-/// Renders `s` as a TOML basic string (quotes + escapes), via `toml`'s own
-/// serializer rather than hand-escaping — a stray `\` or `"` in an exec path
-/// must round-trip exactly, and the serializer already knows TOML's escaping
-/// rules. `toml::Value::String` can't be serialised bare (the format
-/// requires a table at the document root), so it's wrapped in a one-key
-/// table and the `key = ` prefix is stripped back off.
-fn toml_string(s: &str) -> String {
-    let mut table = toml::value::Table::new();
-    table.insert("v".to_string(), toml::Value::String(s.to_string()));
-    let doc = toml::to_string(&toml::Value::Table(table))
-        .expect("a single string value always serialises");
-    doc.strip_prefix("v = ")
-        .expect("toml always serialises a single string field as `v = <value>`")
-        .trim_end()
-        .to_string()
+/// Renders `s` as a TOML **multi-line basic string** (`"""..."""`) — the
+/// readable form a generated expression's `\n`-joined template lines (see
+/// [`tmpl`]) and the gitstats script use. TOML doesn't need a literal
+/// newline escaped inside a multi-line string — it stays a literal newline
+/// in both the source text and the parsed value — so `s`'s own line breaks
+/// pass straight through.
+///
+/// Quotes are left BARE rather than escaped (`\"`): legal per the TOML spec
+/// for one or two adjacent quote characters, and the whole point of the
+/// multi-line form is a jinja string literal like `"claude.ai"` reading as
+/// `"claude.ai"` in the file, not `\"claude.ai\"`. Only three-in-a-row
+/// (`"""`) is ambiguous with the closing delimiter, which is why that case
+/// is asserted against below rather than silently escaped — nothing
+/// scanline generates should ever produce one (audited: none of the twelve
+/// expressions or the gitstats script do), so a future occurrence needs a
+/// real look, not a silent fix-up.
+///
+/// Backslash is escaped (`\\`) since it always begins a TOML escape
+/// sequence — none of scanline's own generated content contains one today,
+/// but a correct emitter escapes it as a matter of course rather than
+/// assuming the input never will. A line ending in an unescaped backslash is
+/// asserted against too: TOML reads that as a line-continuation escape and
+/// would swallow the following newline (and any leading whitespace on the
+/// next line), silently corrupting the value.
+///
+/// TOML trims the newline immediately following the opening `"""` (spec), so
+/// one is inserted here for readability — the file's content starts on its
+/// own line rather than butting up against the delimiter. The closing `"""`
+/// goes directly after `s`'s last character with no newline in between, so
+/// the parsed value's tail matches `s` exactly — no trailing `\n` the caller
+/// didn't ask for.
+fn toml_multiline_string(s: &str) -> String {
+    debug_assert!(
+        !s.contains("\"\"\""),
+        "TOML multi-line basic string content contains a literal triple-quote, which is \
+         ambiguous with the closing delimiter: {s:?}"
+    );
+    debug_assert!(
+        s.lines().all(|l| !l.ends_with('\\')),
+        "TOML multi-line basic string content has a line ending in a trailing backslash — TOML \
+         reads that as a line-continuation escape and would swallow the following newline: {s:?}"
+    );
+    let mut body = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '\\' => body.push_str("\\\\"),
+            '\n' | '\t' | '\r' => body.push(ch),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                body.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => body.push(c),
+        }
+    }
+    format!("\"\"\"\n{body}\"\"\"")
 }
 
 // ─── generate ───────────────────────────────────────────────────────────────
@@ -165,7 +204,7 @@ fn generate_virtual_block(exe: &Path, user_defined_virtual: &BTreeSet<(String, S
         let Some(expr) = generated_virtual_stanza("scanline", field, exe) else {
             continue;
         };
-        lines.push_str(&format!("{field} = {}\n", toml_string(&expr)));
+        lines.push_str(&format!("{field} = {}\n", toml_multiline_string(&expr)));
     }
     if lines.is_empty() {
         return String::new();
@@ -252,7 +291,7 @@ echo \"worktree=$wt\"
 fn generate_gitstats_stanza() -> String {
     format!(
         "\n[providers.gitstats]\nscope = \"path\"\noutput = \"kv\"\ncommand = {command}\nfields = {{ worktree = \"string\" }}\n\n  [providers.gitstats.invalidation]\n  poll = \"30s\"\n  watch = [\".git/index\", \".git/HEAD\"]\n",
-        command = toml_string(GITSTATS_SCRIPT),
+        command = toml_multiline_string(GITSTATS_SCRIPT),
     )
 }
 
@@ -275,16 +314,20 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// parent-based expressions — see `widgets::git`'s module doc; 2026-09-03,
 /// second: every one of the twelve went pure jinja, dropping `exec()`
 /// entirely — see the expression-templates section's "Pure jinja, not
-/// `exec()`"). `resync_if_needed` compares this against the persisted
-/// value and treats a mismatch as a regeneration trigger (alongside the exe
-/// path) — otherwise a binary upgrade would never rewrite a generated file
-/// that's already sitting on disk with content `resync_if_needed`'s other
-/// triggers don't otherwise consider stale (an old-shape file whose virtual
-/// block still byte-matches what the new `generate` would write for that
-/// block alone would never regenerate — its now-orphaned `[providers.
-/// <plugin>]` stanzas, or a missing `[providers.gitstats]`, would sit there
-/// forever without this).
-const GENERATOR_VERSION: u32 = 14;
+/// `exec()`"; 2026-09-03, third: every generated expression (and the
+/// gitstats `command` script) switched from one concatenated single-line
+/// TOML string to a multi-line TOML basic string, one template statement per
+/// line — see [`tmpl`] and [`toml_multiline_string`]; the rendered output is
+/// unchanged, only the on-disk file's readability). `resync_if_needed`
+/// compares this against the persisted value and treats a mismatch as a
+/// regeneration trigger (alongside the exe path) — otherwise a binary
+/// upgrade would never rewrite a generated file that's already sitting on
+/// disk with content `resync_if_needed`'s other triggers don't otherwise
+/// consider stale (an old-shape file whose virtual block still byte-matches
+/// what the new `generate` would write for that block alone would never
+/// regenerate — its now-orphaned `[providers.<plugin>]` stanzas, or a
+/// missing `[providers.gitstats]`, would sit there forever without this).
+const GENERATOR_VERSION: u32 = 15;
 
 /// The twelve row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -425,21 +468,25 @@ fn exe_literal(exe: &Path) -> String {
 /// generated default must defer, measure divergence being the reason.
 const SET_DEFER: &str = "{%- set _w = widget.width -%}";
 
-/// Joins one primitive's template lines into the single-line expression that
-/// goes into the TOML, splicing `exe` (already a quoted string literal) in for
-/// every `@EXE@` marker. No primitive carries that marker any more — all
-/// twelve are pure jinja — so the replacement is a no-op today; it stays as
-/// the vocabulary a future generated default that genuinely must shell out
-/// would use.
+/// Joins one primitive's template lines into the newline-separated
+/// expression that goes into the TOML as a multi-line basic string (one
+/// template statement per line — see [`toml_multiline_string`]), splicing
+/// `exe` (already a quoted string literal) in for every `@EXE@` marker. No
+/// primitive carries that marker any more — all twelve are pure jinja — so
+/// the replacement is a no-op today; it stays as the vocabulary a future
+/// generated default that genuinely must shell out would use.
 ///
-/// The parts are separate `&str`s purely for readability in this file —
-/// nothing is inserted between them, so the emitted expression is exactly
-/// their concatenation and every tag therefore carries its own `{%-`/`-%}`
-/// whitespace control. Built this way rather than with `format!` because a
-/// template body is full of `{%`/`{{`, which `format!` reads as its own
-/// escape syntax.
+/// The parts are separate `&str`s for readability in this file, and every
+/// one of them carries its own `{%-`/`-%}`/`{{-`/`-}}` whitespace control on
+/// BOTH edges (audited across every array element that feeds this function —
+/// none is a bare text fragment relying on juxtaposition with its neighbour),
+/// so the `\n` inserted between them is a whitespace-only seam a trimmed tag
+/// on either side always eats: the rendered output is byte-identical to the
+/// old bare-concatenation form. Built this way rather than with `format!`
+/// because a template body is full of `{%`/`{{`, which `format!` reads as
+/// its own escape syntax.
 fn tmpl(parts: &[&str], exe: &str) -> String {
-    parts.concat().replace("@EXE@", exe)
+    parts.join("\n").replace("@EXE@", exe)
 }
 
 /// `widgets::bar::paint_bar` as `{%- for -%}` lines — the shared fill-bar
