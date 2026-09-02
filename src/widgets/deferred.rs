@@ -9,14 +9,15 @@
 //! deferred override renders into.
 //!
 //! It therefore delegates [`Widget::measure`] to the native of the same
-//! `src` whenever one exists, rather than approximating it: all ten
+//! `src` whenever one exists, rather than approximating it: all eleven
 //! generated defaults are width-deferred (the uniform contract — measure
 //! like the native, paint via the expression), and the natives do not
 //! share one measure rule — `context_bar`/`rate_5h`/`rate_7d` are
-//! `avail.width.unwrap_or(28)`, `api_sparkline` clamps to 7-or-24, and
-//! the git pair measures `top.max(bottom)` across BOTH rows (the
-//! cross-row coupling that made uniform deferral necessary for layout
-//! equality in the first place — see `materialise.rs`'s contract doc).
+//! `avail.width.unwrap_or(28)`, `api_sparkline` clamps to 7-or-24, and the
+//! content-sized stats pair (`claude_changes`/`git_changes`, comb-
+//! model-correction plan Task 5) each measure `max(own, sibling)` — the
+//! cross-widget coupling that made uniform deferral necessary for layout
+//! equality in the first place — see `materialise.rs`'s contract doc.
 //! A virtual field may also override any src at all, including ones
 //! added later. `avail.width.unwrap_or(28)` — the bar rule — remains the
 //! fallback for a src with no native behind it.

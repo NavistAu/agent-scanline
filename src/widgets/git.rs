@@ -1,43 +1,50 @@
 //! The git primitives: `scanline.git_changes` (diff stats + dirty dot) and
 //! `scanline.git_branch` (branch/worktree/ahead-behind), ported cell-for-cell
-//! from the legacy `git_col` column's two rows. Content-sized: each
-//! primitive's `measure` returns the natural width of the wider of the two
-//! rows (not just its own) so CSS min/max on the node clamps both to the
-//! same width — see the cross-row coupling note on [`GitChangesWidget`].
+//! from the legacy `git_col` column's two rows.
+//!
+//! Layout shuffle (comb-model-correction plan Task 5): the two are no longer
+//! column-mates. `git_branch` now pairs with `cwd` in the flex-grow identity
+//! column (col3) — see [`GitBranchWidget`], own-content measure, no
+//! coupling. `git_changes` now pairs with `claude_changes` in the
+//! content-sized stats column (col4) — see [`GitChangesWidget`]'s
+//! cross-widget coupling note.
 
 use crate::color::visible_width;
 use crate::config::ColorConfig;
 use crate::grid::{Canvas, CellStyle};
-use crate::values::GitValues;
+use crate::values::{GitValues, WorkspaceValues};
+use crate::widgets::workspace;
 use crate::widgets::{Avail, PaintCtx, Size2, Widget};
 
 /// A run of same-styled text, in paint order.
 type Run = (String, CellStyle);
 
 /// `scanline.git_changes`: diff stats + dirty dot, as a standalone 1-row
-/// widget. Shares [`top_runs`] with [`GitBranchWidget`] — this is a thin
-/// wrapper, not a reimplementation.
+/// widget.
 ///
-/// **Cross-row coupling** (Task 5): `measure` returns `top.max(bottom)` —
-/// both rows' content width, not just this row's own — so it clamps
-/// through `#git_changes`'s CSS identically to [`GitBranchWidget`]'s
-/// measure. The default layout gives both primitives the same min/max-width
-/// rule; without matching measure formulas the two rows could solve to
-/// different widths (row 0's content is often shorter than row 1's branch
-/// text) and the git column would misalign between the two body rows,
-/// unlike the old aggregate, which measured `top.max(bottom)` once for the
-/// whole two-row unit.
+/// **Cross-widget coupling** (Task 5, comb-model-correction plan): this is
+/// now the content-sized col4 stats pair with [`workspace::ClaudeChangesWidget`],
+/// not with [`GitBranchWidget`] (that coupling moved — see this module's
+/// doc). `measure` returns `max(own, sibling)` — its own [`top_runs`] width,
+/// or [`workspace::content_width`]'s if that's wider — so it clamps through
+/// `#git_changes`'s CSS identically to `ClaudeChangesWidget`'s measure. The
+/// default layout gives both primitives the same min/max-width rule;
+/// without matching measure formulas the two rows could solve to different
+/// widths (one row's content is often shorter than the other's) and the
+/// stats column would misalign between the two body rows.
 pub struct GitChangesWidget {
     pub git: GitValues,
+    pub workspace: WorkspaceValues,
+    pub now: u64,
 }
 
 impl Widget for GitChangesWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
         let palette = ColorConfig::default();
-        let top = top_runs(&self.git, &palette);
-        let bottom = bottom_runs(&self.git, &palette);
+        let own = runs_width(&top_runs(&self.git, &palette));
+        let sibling = workspace::content_width(&self.workspace, self.now, &palette);
         Size2 {
-            w: runs_width(&top).max(runs_width(&bottom)),
+            w: own.max(sibling),
             h: 1,
         }
     }
@@ -49,11 +56,15 @@ impl Widget for GitChangesWidget {
 }
 
 /// `scanline.git_branch`: branch/worktree/ahead-behind, as a standalone
-/// 1-row widget. Shares [`bottom_runs`] with [`GitChangesWidget`] — this is
-/// a thin wrapper, not a reimplementation.
+/// 1-row widget.
 ///
-/// **Cross-row coupling** (Task 5): see [`GitChangesWidget`]'s doc — this
-/// measures `top.max(bottom)` too, for the same reason.
+/// **No coupling** (Task 5, comb-model-correction plan): this is now the
+/// flex-grow col3 identity pair with `CwdWidget`, not [`GitChangesWidget`]
+/// (that coupling moved — see this module's doc). Both `#cwd`/`#git_branch`
+/// get the identical `flex-grow` CSS rule, and every other column already
+/// solves to equal width on both rows, so the two rows' remaining space —
+/// and thus their solved widths — come out equal without measure coupling.
+/// `measure` returns its own content width alone.
 pub struct GitBranchWidget {
     pub git: GitValues,
 }
@@ -61,10 +72,9 @@ pub struct GitBranchWidget {
 impl Widget for GitBranchWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
         let palette = ColorConfig::default();
-        let top = top_runs(&self.git, &palette);
         let bottom = bottom_runs(&self.git, &palette);
         Size2 {
-            w: runs_width(&top).max(runs_width(&bottom)),
+            w: runs_width(&bottom),
             h: 1,
         }
     }
@@ -96,6 +106,15 @@ fn style_dim(fg: Option<crate::color::Rgb>) -> CellStyle {
 
 fn runs_width(runs: &[Run]) -> usize {
     runs.iter().map(|(s, _)| visible_width(s)).sum()
+}
+
+/// `scanline.git_changes`'s own content width — what [`GitChangesWidget`]
+/// would paint, independent of its col4 sibling. Exposed for
+/// [`workspace::ClaudeChangesWidget`]'s half of the cross-widget coupling
+/// (see this module's doc): it needs to know this widget's width without
+/// constructing one.
+pub(crate) fn content_width(git: &GitValues, palette: &ColorConfig) -> usize {
+    runs_width(&top_runs(git, palette))
 }
 
 fn paint_runs(canvas: &mut Canvas, y: usize, runs: &[Run]) {

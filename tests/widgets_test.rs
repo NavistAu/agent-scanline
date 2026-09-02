@@ -682,7 +682,16 @@ fn git_widget_top_shows_diff_stats_and_dirty_dot() {
         dirty: true,
         ..Default::default()
     };
-    let grid = paint_into(&GitChangesWidget { git }, 20, 1, &palette);
+    let grid = paint_into(
+        &GitChangesWidget {
+            git,
+            workspace: WorkspaceValues::default(),
+            now: 0,
+        },
+        20,
+        1,
+        &palette,
+    );
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("+5/1"));
     assert!(row0.contains("-2/1"));
@@ -695,6 +704,8 @@ fn git_widget_top_clean_no_diff_is_blank() {
     let grid = paint_into(
         &GitChangesWidget {
             git: GitValues::default(),
+            workspace: WorkspaceValues::default(),
+            now: 0,
         },
         20,
         1,
@@ -722,56 +733,86 @@ fn git_measure_is_content_width() {
     assert_eq!(size.h, 1);
 }
 
-/// Task 5: `GitChangesWidget`/`GitBranchWidget` both measure
-/// `top.max(bottom)`, not just their own row's content — this is what lets
-/// the default layout's `#git_changes, #git_branch` CSS rule clamp both
-/// primitives to the same width even though each row's own content differs
-/// (row 0 here is empty, row 1 carries the whole branch name). Without this
-/// agreement the git column would misalign between the two body rows.
-/// A fixture where diff stats (row 0 / `top_runs`) measure WIDER than the
-/// branch line (row 1 / `bottom_runs`) — the mirror image of
-/// `git_dirty_ahead_behind_worktree_fixture` (whose bottom row is wider).
-/// Without this, a `GitBranchWidget`-side revert to `runs_width(&bottom)`
-/// alone (dropping the `.max(top)` half of the cross-row-coupling fix)
-/// would still coincidentally agree with `GitChangesWidget` on the
-/// bottom-heavy fixture and go undetected.
-fn git_many_files_short_branch_fixture() -> GitValues {
-    GitValues {
-        branch: Some("main".to_string()),
-        dirty: true,
-        lines_added: 999,
-        lines_removed: 999,
-        files_changed: 99,
-        ..Default::default()
-    }
-}
-
-/// Pins the ABSOLUTE `top.max(bottom)` width for both widgets, at both a
-/// bottom-heavy and a top-heavy fixture — not just that the two widgets
-/// agree with each other (which a one-sided regression on either widget
-/// could still satisfy by coincidence on a single fixture).
+/// comb-model-correction plan Task 5: the layout shuffle moved cross-widget
+/// coupling off `GitChangesWidget`/`GitBranchWidget` (col3, `cwd`/
+/// `git_branch`, is now the flex-grow identity pair — no coupling needed,
+/// see `git_measure_is_content_width` above) and onto `ClaudeChangesWidget`/
+/// `GitChangesWidget` instead (col4, the content-sized stats pair). Each
+/// measures `max(own, sibling)`, not just its own content — this is what
+/// lets `#claude_changes, #git_changes`'s CSS clamp both primitives to the
+/// same width even though their content comes from unrelated sources
+/// (workspace edits vs. git diff). Without this agreement the stats column
+/// would misalign between the two body rows. Replaces the Task-5-era
+/// `git_changes_and_branch_measure_agree` test this coupling moved away
+/// from.
+///
+/// A claude-heavy fixture (long tool name, double-digit agent count) paired
+/// with a minimal one-line git diff, and its mirror image (a large,
+/// many-file git diff paired with a minimal workspace delta) — pins the
+/// ABSOLUTE `max(own, sibling)` width for both widgets at each, not just
+/// that the two widgets agree with each other (a one-sided regression on
+/// either widget's coupling could still satisfy agreement by coincidence on
+/// a single fixture).
 #[test]
-fn git_changes_and_branch_measure_agree() {
+fn claude_changes_and_git_changes_measure_agree() {
     let avail = Avail {
         width: None,
         height: None,
     };
 
-    let bottom_heavy = git_dirty_ahead_behind_worktree_fixture();
-    let changes = GitChangesWidget {
-        git: bottom_heavy.clone(),
+    let claude_heavy_workspace = WorkspaceValues {
+        lines_added: 3,
+        lines_removed: 1,
+        active_tool: Some("SomeVeryLongToolNameHere".to_string()),
+        running_agents: 12,
+        ..Default::default()
     };
-    let branch = GitBranchWidget { git: bottom_heavy };
-    assert_eq!(changes.measure(avail).w, 23);
-    assert_eq!(branch.measure(avail).w, 23);
+    let claude_heavy_git = GitValues {
+        dirty: true,
+        lines_added: 1,
+        lines_removed: 1,
+        files_changed: 1,
+        ..Default::default()
+    };
+    let expected_claude_heavy = visible_width("+3 -1 \u{25d0} SomeVeryLongToolNameHere \u{23f3}12");
+    let changes = ClaudeChangesWidget {
+        workspace: claude_heavy_workspace.clone(),
+        git: claude_heavy_git.clone(),
+        now: 0,
+    };
+    let git_changes = GitChangesWidget {
+        git: claude_heavy_git,
+        workspace: claude_heavy_workspace,
+        now: 0,
+    };
+    assert_eq!(changes.measure(avail).w, expected_claude_heavy);
+    assert_eq!(git_changes.measure(avail).w, expected_claude_heavy);
 
-    let top_heavy = git_many_files_short_branch_fixture();
-    let changes = GitChangesWidget {
-        git: top_heavy.clone(),
+    let git_heavy_workspace = WorkspaceValues {
+        lines_added: 1,
+        lines_removed: 1,
+        ..Default::default()
     };
-    let branch = GitBranchWidget { git: top_heavy };
-    assert_eq!(changes.measure(avail).w, 17);
-    assert_eq!(branch.measure(avail).w, 17);
+    let git_heavy_git = GitValues {
+        dirty: true,
+        lines_added: 999,
+        lines_removed: 999,
+        files_changed: 99,
+        ..Default::default()
+    };
+    let expected_git_heavy = visible_width("+999/99 -999/99 \u{25cf}");
+    let changes = ClaudeChangesWidget {
+        workspace: git_heavy_workspace.clone(),
+        git: git_heavy_git.clone(),
+        now: 0,
+    };
+    let git_changes = GitChangesWidget {
+        git: git_heavy_git,
+        workspace: git_heavy_workspace,
+        now: 0,
+    };
+    assert_eq!(changes.measure(avail).w, expected_git_heavy);
+    assert_eq!(git_changes.measure(avail).w, expected_git_heavy);
 }
 
 #[test]
@@ -799,23 +840,6 @@ fn git_widget_bottom_survives_narrow_clip() {
     );
 }
 
-/// Used by `git_changes_and_branch_measure_agree` above: dirty, ahead/
-/// behind, in a worktree — so both `top_runs` and `bottom_runs` produce
-/// non-trivial, differently-sized content.
-fn git_dirty_ahead_behind_worktree_fixture() -> GitValues {
-    GitValues {
-        branch: Some("feat/x".to_string()),
-        worktree: Some("feat-x".to_string()),
-        ahead: 3,
-        behind: 1,
-        dirty: true,
-        lines_added: 12,
-        lines_removed: 4,
-        files_changed: 2,
-        ..Default::default()
-    }
-}
-
 // ─── workspace ──────────────────────────────────────────────────────────────
 // Ported from workspace_test.rs: workspace_top_lines_and_tools/
 // workspace_top_no_agents, workspace_bottom_shows_dir/appends_subdir/
@@ -832,7 +856,16 @@ fn workspace_widget_top_lines_and_tool() {
         running_agents: 3,
         ..Default::default()
     };
-    let grid = paint_into(&ClaudeChangesWidget { workspace, now: 0 }, 40, 1, &palette);
+    let grid = paint_into(
+        &ClaudeChangesWidget {
+            workspace,
+            git: GitValues::default(),
+            now: 0,
+        },
+        40,
+        1,
+        &palette,
+    );
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("+42"));
     assert!(row0.contains("-7"));
@@ -849,7 +882,16 @@ fn workspace_widget_top_no_agents_no_hourglass() {
         lines_removed: 5,
         ..Default::default()
     };
-    let grid = paint_into(&ClaudeChangesWidget { workspace, now: 0 }, 40, 1, &palette);
+    let grid = paint_into(
+        &ClaudeChangesWidget {
+            workspace,
+            git: GitValues::default(),
+            now: 0,
+        },
+        40,
+        1,
+        &palette,
+    );
     let row0 = row_text(&grid, 0);
     assert!(!row0.contains('\u{23f3}'));
     assert!(row0.contains("+10"));
@@ -868,6 +910,7 @@ fn workspace_widget_top_spinner_cycles_with_now_mod_4() {
     let grid0 = paint_into(
         &ClaudeChangesWidget {
             workspace: workspace.clone(),
+            git: GitValues::default(),
             now: 0,
         },
         40,
@@ -876,7 +919,16 @@ fn workspace_widget_top_spinner_cycles_with_now_mod_4() {
     );
     assert!(row_text(&grid0, 0).starts_with('◐'));
 
-    let grid3 = paint_into(&ClaudeChangesWidget { workspace, now: 3 }, 40, 1, &palette);
+    let grid3 = paint_into(
+        &ClaudeChangesWidget {
+            workspace,
+            git: GitValues::default(),
+            now: 3,
+        },
+        40,
+        1,
+        &palette,
+    );
     assert!(row_text(&grid3, 0).starts_with('◒'));
 }
 

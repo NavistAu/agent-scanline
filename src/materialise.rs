@@ -45,11 +45,13 @@
 //! *non*-deferred generated default binds a
 //! [`RenderableWidget`](crate::widgets::renderable::RenderableWidget), whose
 //! `measure` is the sum of its own painted cells — and several natives
-//! deliberately measure something else. `git::GitChangesWidget::measure`
-//! returns `top.max(bottom)` so the git column's two rows solve to the same
-//! width; a renderable measuring only row 0's own content solves narrower,
-//! and the two rows misalign. Per-widget paint equality does not save you
-//! there, because the divergence happens in the SOLVE, before paint. A
+//! deliberately measure something else. `workspace::ClaudeChangesWidget::measure`/
+//! `git::GitChangesWidget::measure` (the content-sized stats pair, comb-
+//! model-correction plan Task 5) each return `max(own, sibling)` so the
+//! pair's two rows solve to the same width; a renderable measuring only its
+//! own content solves narrower, and the two rows misalign. Per-widget paint
+//! equality does not save you there, because the divergence happens in the
+//! SOLVE, before paint. A
 //! deferred node instead binds
 //! [`DeferredWidget`](crate::widgets::deferred::DeferredWidget), which
 //! delegates `measure` straight to the native of the same `src` — so layout
@@ -776,7 +778,12 @@ fn expr_rate_7d(exe: &str) -> String {
 }
 
 /// `scanline.git_changes` (width-deferred by marker only — its rendering
-/// does not use the width; see the module doc's generated-default contract):
+/// does not use the width; see the module doc's generated-default contract.
+/// The marker matters here more than most: this primitive pairs with
+/// `claude_changes` in the content-sized stats column (col4, comb-
+/// model-correction plan Task 5) — `GitChangesWidget::measure` returns
+/// `max(own, sibling)`, so measuring like the native is what keeps the
+/// column's two rows aligned; see `widgets::git`'s module doc):
 /// `widgets::git::top_runs`, re-pointed at comb's own `git.*` provider for
 /// workdir diffstats/dirty (comb-model-correction plan Task 3 — see the
 /// gitstats module section's doc for exactly which fields comb already
@@ -819,9 +826,10 @@ fn expr_git_changes(exe: &str) -> String {
     )
 }
 
-/// `scanline.git_branch` (width-deferred by marker only; the git pair is
-/// precisely why the contract exists — `GitChangesWidget`/`GitBranchWidget`
-/// both measure `top.max(bottom)` to keep the column's two rows aligned):
+/// `scanline.git_branch` (width-deferred by marker only — this primitive's
+/// own measure is uncoupled: it pairs with `cwd` in the flex-grow identity
+/// column now, and both get the same CSS flex rule instead of a measure
+/// coupling; see `widgets::git`'s module doc):
 /// `widgets::git::bottom_runs`, re-pointed at comb's own `git.branch`/
 /// `git.ahead`/`git.behind` (comb-model-correction plan Task 3) and
 /// `gitstats.worktree` — including the two shapes the first cut collapsed —
@@ -857,7 +865,12 @@ fn expr_git_branch(exe: &str) -> String {
     )
 }
 
-/// `scanline.claude_changes` (width-deferred by marker only):
+/// `scanline.claude_changes` (width-deferred by marker only — its rendering
+/// does not use the width, but the marker still matters: this primitive
+/// pairs with `git_changes` in the content-sized stats column (col4, comb-
+/// model-correction plan Task 5) and `ClaudeChangesWidget::measure` returns
+/// `max(own, sibling)`, so measuring like the native is what keeps the
+/// column's two rows aligned; see `widgets::workspace`'s module doc):
 /// `widgets::workspace::top_runs`. Each separator
 /// space is now conditional on there actually being a run either side of it,
 /// so an idle row is empty rather than one blank cell wide; the spinner frame

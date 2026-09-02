@@ -1,34 +1,47 @@
 /*
  * The default statusline: session accent bar, then context bar, rate bars,
- * git status, workspace path, and API status, in that order.
+ * workspace identity, diff stats, and API status, in that order.
  *
- * The layout is two rows (top: context_bar/rate_5h/git_changes/
- * claude_changes/api_sparkline, bottom: model/rate_7d/git_branch/cwd/
- * api_status) side by side in a column, next to the session_bar widget.
- * Each column's top/bottom primitive pair is given the SAME width rule so
- * their solved widths always come out identical — otherwise the two rows
- * could misalign, since each `<row>` is its own independent flex container
- * and has no way to see the other row's widths.
+ * The layout is two rows (top: context_bar/rate_5h/cwd/claude_changes/
+ * api_sparkline, bottom: model/rate_7d/git_branch/git_changes/api_status)
+ * side by side in a column, next to the session_bar widget. Each column's
+ * top/bottom primitive pair is given the SAME width rule so their solved
+ * widths always come out identical — otherwise the two rows could misalign,
+ * since each `<row>` is its own independent flex container and has no way
+ * to see the other row's widths.
  *
- * A note on the three @container rules below. Let G be the git column's
- * rendered width in cells (it sizes to its content — branch name plus a
- * couple of icon cells — clamped between #git_changes/#git_branch's
- * min-width and max-width below). A @container condition can only see the
- * width of the container it's attached to (here, the whole statusline,
- * never a sibling widget's own width), so the three breakpoint numbers are
- * picked for the worst case, G = 36 (the git pair's max-width) — the widest
- * the git column can ever get. That keeps the row from ever overflowing at
- * any workable terminal width: when G is smaller than 36, the freed-up
- * space goes to the workspace column, and the status column simply steps
- * down (24 -> 7 -> gone) a little earlier than it strictly needed to. Below
- * roughly 90 cells of root width, context_bar/model and rate_5h/rate_7d
- * alone (56 cells, fixed) plus the workspace column's floor leave no room
- * to fit anything else — the terminal is just too narrow for this layout,
- * and clipping takes over instead of a breakpoint.
+ * Two different mechanisms keep a column's pair aligned, matching the
+ * operator's long-with-long, short-with-short pairing (comb-model-
+ * correction plan Task 5):
+ *   - col3 (cwd/git_branch, the LONG identity pair — where you are, what
+ *     branch you're on): both get the identical `flex-grow: 1;
+ *     flex-basis: 0` rule and no cap. Every other visible column already
+ *     solves to equal width on both rows (col1/col2/col5 are fixed widths;
+ *     col4 is coupled below), so the leftover space split between the two
+ *     rows is identical too — cwd and git_branch land on the same solved
+ *     width without any measure coupling between them, same as the old
+ *     workspace column before this shuffle.
+ *   - col4 (claude_changes/git_changes, the SHORT stats pair): `flex-
+ *     shrink: 0`, no cap. CSS alone can't align these two, since their
+ *     content comes from unrelated sources (workspace edits vs. git diff) —
+ *     each widget's `measure` returns `max(own, sibling)` instead (see
+ *     `widgets::workspace`/`widgets::git`'s module docs).
  *
- * The three numbers below are the tunables: narrow them for a wider
- * personal git-branch-name budget, or widen them to keep more visible on a
- * narrower terminal.
+ * A note on the three @container rules below. Below roughly 90 cells of
+ * root width, context_bar/model and rate_5h/rate_7d alone (56 cells, fixed)
+ * plus col3's 20-cell floor leave no room to fit anything else — the
+ * terminal is just too narrow for this layout, and clipping takes over
+ * instead of a breakpoint. Above that floor, the first two rules step the
+ * status column down (24 -> 7 -> gone) same as always; the third hides col4
+ * (claude_changes/git_changes) entirely at the narrowest point, keeping
+ * col3 (cwd/git_branch — identity info) visible as long as possible. That's
+ * the opposite of the pre-shuffle default, which hid the git pair (then a
+ * content-sized column of its own) at the same threshold — now that branch
+ * and cwd share the flex-grow column, col4 is the only content-sized column
+ * left to drop.
+ *
+ * The three numbers below are the tunables: narrow them to keep more
+ * visible on a narrower terminal, or widen them to free up room sooner.
  */
 
 statusline {
@@ -63,16 +76,14 @@ row {
   flex-shrink: 0;
 }
 
-#git_changes, #git_branch {
-  min-width: 18;
-  max-width: 36;
-  flex-shrink: 0;
-}
-
-#claude_changes, #cwd {
+#cwd, #git_branch {
   flex-grow: 1;
   flex-basis: 0;
   min-width: 20;
+  flex-shrink: 0;
+}
+
+#claude_changes, #git_changes {
   flex-shrink: 0;
 }
 
@@ -85,8 +96,8 @@ row {
 @container (max-width: 159) { #api_sparkline, #api_status { width: 7; } }
 /* tunable: below this root width, the status column is hidden entirely */
 @container (max-width: 142) { #api_sparkline, #api_status { display: none; } }
-/* tunable: below this root width, the git column is hidden entirely */
-@container (max-width: 130) { #git_changes, #git_branch { display: none; } }
+/* tunable: below this root width, the stats column (col4) is hidden entirely */
+@container (max-width: 130) { #claude_changes, #git_changes { display: none; } }
 
 /* The old [display] column_borders = true look, now CSS — uncomment:
 widget { border: 1; border-color: var(--session-color-dim) }

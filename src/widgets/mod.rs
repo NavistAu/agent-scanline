@@ -95,12 +95,15 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
         })),
         "scanline.git_changes" => Some(Box::new(git::GitChangesWidget {
             git: values.git.clone(),
+            workspace: values.workspace.clone(),
+            now: values.now,
         })),
         "scanline.git_branch" => Some(Box::new(git::GitBranchWidget {
             git: values.git.clone(),
         })),
         "scanline.claude_changes" => Some(Box::new(workspace::ClaudeChangesWidget {
             workspace: values.workspace.clone(),
+            git: values.git.clone(),
             now: values.now,
         })),
         "scanline.cwd" => Some(Box::new(workspace::CwdWidget {

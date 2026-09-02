@@ -2,11 +2,19 @@
 //! tool, running-agent count) and `scanline.cwd` (the project path with the
 //! activity subdir) — ported cell-for-cell from the legacy `workspace`
 //! column's two rows.
+//!
+//! Layout shuffle (comb-model-correction plan Task 5): the two are no
+//! longer column-mates. `cwd` now pairs with `git_branch` in the flex-grow
+//! identity column (col3) — see [`CwdWidget`], own-content measure,
+//! unchanged. `claude_changes` now pairs with `git_changes` in the
+//! content-sized stats column (col4) — see [`ClaudeChangesWidget`]'s
+//! cross-widget coupling note.
 
 use crate::color::visible_width;
 use crate::config::ColorConfig;
 use crate::grid::{Canvas, CellStyle};
-use crate::values::WorkspaceValues;
+use crate::values::{GitValues, WorkspaceValues};
+use crate::widgets::git;
 use crate::widgets::{Avail, PaintCtx, Size2, Widget};
 
 type Run = (String, CellStyle);
@@ -14,19 +22,28 @@ type Run = (String, CellStyle);
 const SPINNER_CHARS: [char; 4] = ['◐', '◓', '◑', '◒'];
 
 /// `scanline.claude_changes`: `+N -N`, spinner + tool, running-agent count,
-/// as a standalone 1-row widget. Shares [`top_runs`] with [`CwdWidget`] —
-/// this is a thin wrapper, not a reimplementation.
+/// as a standalone 1-row widget.
+///
+/// **Cross-widget coupling** (Task 5, comb-model-correction plan): this is
+/// now the content-sized col4 stats pair with [`git::GitChangesWidget`], not
+/// with [`CwdWidget`] (they were never coupled, and still aren't — col3's
+/// alignment comes from identical flex CSS, see [`CwdWidget`]'s doc).
+/// `measure` returns `max(own, sibling)` — its own [`top_runs`] width, or
+/// [`git::content_width`]'s if that's wider — so it clamps through
+/// `#claude_changes`'s CSS identically to `GitChangesWidget`'s measure.
 pub struct ClaudeChangesWidget {
     pub workspace: WorkspaceValues,
+    pub git: GitValues,
     pub now: u64,
 }
 
 impl Widget for ClaudeChangesWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
         let palette = ColorConfig::default();
-        let top = top_runs(&self.workspace, self.now, &palette);
+        let own = runs_width(&top_runs(&self.workspace, self.now, &palette));
+        let sibling = git::content_width(&self.git, &palette);
         Size2 {
-            w: runs_width(&top),
+            w: own.max(sibling),
             h: 1,
         }
     }
@@ -38,8 +55,11 @@ impl Widget for ClaudeChangesWidget {
 }
 
 /// `scanline.cwd`: the project path with the activity subdir, as a
-/// standalone 1-row widget. Shares [`bottom_runs`] with
-/// [`ClaudeChangesWidget`] — this is a thin wrapper, not a reimplementation.
+/// standalone 1-row widget.
+///
+/// **No coupling**: this is now the flex-grow col3 identity pair with
+/// `GitBranchWidget` (see this module's doc) — same as before the shuffle,
+/// this primitive was never cross-coupled either way.
 pub struct CwdWidget {
     pub workspace: WorkspaceValues,
 }
@@ -86,6 +106,18 @@ fn style_fg(fg: crate::color::Rgb) -> CellStyle {
 
 fn runs_width(runs: &[Run]) -> usize {
     runs.iter().map(|(s, _)| visible_width(s)).sum()
+}
+
+/// `scanline.claude_changes`'s own content width — what
+/// [`ClaudeChangesWidget`] would paint, independent of its col4 sibling.
+/// Exposed for [`git::GitChangesWidget`]'s half of the cross-widget coupling
+/// (see this module's doc): it needs to know this widget's width without
+/// constructing one. `now` only ever selects a spinner glyph — all four are
+/// one cell wide — so it never actually changes this width, but it's
+/// threaded through anyway rather than assumed, in case that stops being
+/// true.
+pub(crate) fn content_width(workspace: &WorkspaceValues, now: u64, palette: &ColorConfig) -> usize {
+    runs_width(&top_runs(workspace, now, palette))
 }
 
 fn paint_runs(canvas: &mut Canvas, y: usize, runs: &[Run]) {

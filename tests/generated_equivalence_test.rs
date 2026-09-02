@@ -746,9 +746,10 @@ const PRIMITIVES: &[&str] = &[
 /// `src`, so the solve is native-identical by construction and the expression
 /// owns paint alone. A non-deferred one binds a `RenderableWidget` instead,
 /// which measures the sum of its own painted cells — and that is NOT what
-/// several natives measure (`GitChangesWidget::measure` returns
-/// `top.max(bottom)` to keep the git column's two rows the same width), so it
-/// misaligns the layout even when every cell it paints is correct.
+/// several natives measure (`ClaudeChangesWidget::measure`/
+/// `GitChangesWidget::measure` each return `max(own, sibling)` to keep the
+/// content-sized stats column's two rows the same width), so it misaligns
+/// the layout even when every cell it paints is correct.
 ///
 /// Five of the eleven do not use the width for anything and carry
 /// `{%- set _w = widget.width -%}` purely as the marker. Six read it for
@@ -782,12 +783,13 @@ fn every_generated_default_is_width_deferred() {
 // `CombBinder` reading the real generated file and once through a
 // `NativeBinder`, and demands the two grids be identical cell for cell.
 
-/// The widths this compares at. 200 is the reported divergence (wide enough
-/// that the git column's `max-width: 36` is not the binding constraint, so
-/// `GitChangesWidget`'s `top.max(bottom)` measure is what decides the column
-/// width); 150 puts the status column on its compact 7-cell breakpoint; 100
-/// is below the git and status breakpoints, so both are `display: none` and
-/// the deferred pass must skip them.
+/// The widths this compares at. 200 and 150 both keep the content-sized
+/// stats column (col4: `claude_changes`/`git_changes`) visible — that pair
+/// has no clamp at all now, so `max(own, sibling)` is what decides the
+/// column width at either, not just the wider one; 150 additionally puts
+/// the status column on its compact 7-cell breakpoint; 100 is below both
+/// the stats and status breakpoints, so both are `display: none` and the
+/// deferred pass must skip them.
 const LAYOUT_WIDTHS: [usize; 3] = [200, 150, 100];
 
 fn layout_rows_comb(engine: &TemplateEngine, values: &ScanlineValues, width: usize) -> CellGrid {
@@ -868,22 +870,28 @@ fn default_layout_matches_native_end_to_end() {
     }
 }
 
-/// The reviewer's reproduction, pinned on its own: at width 200 with a branch
-/// name long enough that the git column's own content — not its `max-width` —
-/// decides how wide it solves, row 0's `git_changes` is narrower than row 1's
-/// `git_branch`. The natives keep the pair aligned by both measuring
-/// `top.max(bottom)`; a `RenderableWidget` measuring only its own cells does
-/// not, and row 0 shifts.
+/// The reviewer's reproduction, pinned on its own — comb-model-correction
+/// plan Task 5 moved this from the git pair (col3, `cwd`/`git_branch`, now
+/// uncoupled — flex-grow handles its alignment instead) to the new coupled
+/// pair (col4, `claude_changes`/`git_changes`): at width 200 with a diff
+/// stat line long enough that `git_changes`'s own content — col4 has no
+/// clamp at all — decides how wide it solves, row 1's `git_changes` would
+/// be wider than row 0's `claude_changes` if either widget only measured
+/// its own row. The natives keep the pair aligned by both measuring
+/// `max(own, sibling)`; a `RenderableWidget` measuring only its own cells
+/// does not, and row 0 shifts.
 #[test]
-fn wide_layout_with_a_long_branch_keeps_the_git_column_aligned() {
+fn wide_layout_with_heavy_diffstats_keeps_the_stats_column_aligned() {
     let dir = tempfile::tempdir().unwrap();
     let engine = engine_in(dir.path());
     let mut values = busy_values();
-    values.git.branch = Some("feat/a-branch-name-of-some-length".to_string());
-    values.git.worktree = None;
-    values.git.lines_added = 7;
-    values.git.lines_removed = 2;
-    values.git.files_changed = 1;
+    values.git.lines_added = 12345;
+    values.git.lines_removed = 6789;
+    values.git.files_changed = 42;
+    values.workspace.lines_added = 3;
+    values.workspace.lines_removed = 1;
+    values.workspace.active_tool = None;
+    values.workspace.running_agents = 0;
 
     let got = layout_rows_comb(&engine, &values, 200);
     let want = layout_rows_native(&values, 200);
@@ -891,7 +899,7 @@ fn wide_layout_with_a_long_branch_keeps_the_git_column_aligned() {
         assert_eq!(
             render_cells(got.row_cells(y)),
             render_cells(want.row_cells(y)),
-            "row {y} text differs — the git column measured differently"
+            "row {y} text differs — the stats column measured differently"
         );
         assert_eq!(got.row_cells(y), want.row_cells(y), "row {y} cells differ");
     }

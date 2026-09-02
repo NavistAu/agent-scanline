@@ -666,7 +666,7 @@ fn default_style_long_workspace_path_never_displaces_status() {
         "status should end exactly at the root edge, got {status_rect:?}"
     );
 
-    // "workspace" is now claude_changes (row 0) / cwd (row 1) — cwd is the
+    // "workspace" is now cwd (row 0) / git_branch (row 1) — cwd is the
     // one that actually paints the long path, so it's the relevant column.
     let workspace_idx = find_by_id(&tree, "cwd");
     let workspace_rect = solved.rects[workspace_idx];
@@ -685,21 +685,30 @@ fn default_style_long_workspace_path_never_displaces_status() {
     );
 }
 
+/// comb-model-correction plan Task 5: this used to sweep `git_branch`'s
+/// content (branch name length) inside the OLD content-sized, 18..=36-
+/// clamped git column. The shuffle moved `git_branch` into col3 (paired
+/// with `cwd`, flex-grow, no cap) — its solved width now tracks available
+/// leftover space, not its own content, so sweeping branch length no longer
+/// pins anything meaningful there. The analogous unclamped, content-driven
+/// risk moved to col4 (`claude_changes`/`git_changes`, `flex-shrink: 0`, no
+/// cap either) instead, so this sweeps `git_changes`'s diff-stat content —
+/// the new pair's coupled measure — over increasing digit counts.
 #[test]
-fn default_style_never_overflows_for_any_git_width() {
+fn default_style_never_overflows_for_any_diffstat_width() {
     let root = parse_layout(DEFAULT_LAYOUT).unwrap();
     let sheet = parse_stylesheet(DEFAULT_STYLE).unwrap();
     let defaults = default_defaults(Rgb(0x7a, 0xa2, 0xf7));
 
     // The floor below which no stylesheet choice can help: context_bar/
     // model and rate_5h/rate_7d are `flex-shrink: 0` at 28 cells each
-    // (matching legacy's never-shrinks fixed columns), and claude_changes/
-    // cwd can't go below their 20-cell `min-width` even with both the git
-    // and status columns dropped. That's 28 + 28 + 20 = 76 content cells
-    // plus two 5-cell gaps (status and git already display:none below this
-    // floor, so only 2 gaps remain among 3 visible items) = 86, plus the
-    // 4-cell session_bar+padding inset = 90. A terminal narrower than that
-    // can't show this layout without overflow no matter what the
+    // (matching legacy's never-shrinks fixed columns), and cwd/git_branch
+    // (col3) can't go below their 20-cell `min-width` even with both the
+    // stats and status columns dropped. That's 28 + 28 + 20 = 76 content
+    // cells plus two 5-cell gaps (status and stats already display:none
+    // below this floor, so only 2 gaps remain among 3 visible items) = 86,
+    // plus the 4-cell session_bar+padding inset = 90. A terminal narrower
+    // than that can't show this layout without overflow no matter what the
     // breakpoints say — same as legacy, which never renders anything
     // sensible that narrow either.
     const MIN_VIABLE_WIDTH: usize = 90;
@@ -708,17 +717,24 @@ fn default_style_never_overflows_for_any_git_width() {
         let cascade = compute(&root, &sheet, &defaults, &root_widths(width)).unwrap();
         assert!(!cascade.needs_tier2);
         let tree = &cascade.tree;
-        // Both git/status row primitives share the same width/display rule
-        // as their column partner, so either id stands in for its column.
+        // Both status row primitives share the same width/display rule as
+        // their column partner, so either id stands in for its column.
         let status_idx = find_by_id(tree, "api_status");
-        let git_idx = find_by_id(tree, "git_branch");
+        let stats_idx = find_by_id(tree, "git_changes");
 
-        // G = branch.len() + 2 (branch glyph + reserved icon slot), swept
-        // over the full clamp range the default stylesheet allows (18..=36).
-        for branch_len in 16..=34usize {
+        // `files` sweeps the diff-stat pair's digit count from idle (blank,
+        // clean-tree fallback) up to a many-file, many-line diff — the
+        // content-length dimension col4 no longer caps.
+        for files in [0usize, 1, 9, 99, 999] {
+            let dirty = files > 0;
+            let lines_added = (files as u64) * 11;
+            let lines_removed = (files as u64) * 7;
             let values = ScanlineValues {
                 git: GitValues {
-                    branch: Some("b".repeat(branch_len)),
+                    dirty,
+                    lines_added,
+                    lines_removed,
+                    files_changed: files as u32,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -733,19 +749,28 @@ fn default_style_never_overflows_for_any_git_width() {
                 let rect = solved.rects[idx];
                 assert!(
                     rect.x + rect.w <= width,
-                    "width={width} branch_len={branch_len} node={idx} rect={rect:?} overflowed the root"
+                    "width={width} files={files} node={idx} rect={rect:?} overflowed the root"
                 );
             }
 
-            // Pins that G actually moves with branch_len: without this, the
-            // rect-stays-in-bounds check above would pass even if #git's
-            // width were stuck at some constant, silently sweeping nothing.
-            if tree.nodes[git_idx].layout.display != Display::None {
-                let git_w = solved.rects[git_idx].w;
+            // Pins that the stats width actually tracks the diff-stat
+            // content: without this, the rect-stays-in-bounds check above
+            // would pass even if #git_changes's width were stuck at some
+            // constant, silently sweeping nothing. Workspace stays at
+            // defaults (blank), so `max(own, sibling)` resolves to
+            // git_changes's own content every time.
+            if tree.nodes[stats_idx].layout.display != Display::None {
+                let expected_w = if dirty {
+                    visible_width(&format!(
+                        "+{lines_added}/{files} -{lines_removed}/{files} \u{25cf}"
+                    ))
+                } else {
+                    0
+                };
+                let stats_w = solved.rects[stats_idx].w;
                 assert_eq!(
-                    git_w,
-                    branch_len + 2,
-                    "width={width} branch_len={branch_len}: git width {git_w} should track the branch length"
+                    stats_w, expected_w,
+                    "width={width} files={files}: stats width {stats_w} should track the diff-stat content"
                 );
             }
 
@@ -753,7 +778,7 @@ fn default_style_never_overflows_for_any_git_width() {
                 let status_w = solved.rects[status_idx].w;
                 assert!(
                     status_w == 24 || status_w == 7,
-                    "width={width} branch_len={branch_len}: status width {status_w} is neither 24 nor 7"
+                    "width={width} files={files}: status width {status_w} is neither 24 nor 7"
                 );
             }
         }

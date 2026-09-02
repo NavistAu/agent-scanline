@@ -1,13 +1,15 @@
 <!--
   Available widget src values: scanline.context_bar, scanline.model,
-  scanline.rate_5h, scanline.rate_7d, scanline.git_changes,
-  scanline.git_branch, scanline.claude_changes, scanline.cwd,
-  scanline.api_sparkline, scanline.api_status, scanline.vim_mode,
-  scanline.messages, scanline.session_bar, scanline.cache. Reorder, drop,
-  or duplicate <widget> elements below, or start new rows, to rearrange
-  them; style.css controls their sizing. scanline.cache (prompt-cache hit
-  rate + churn) isn't placed by default — add <widget src="scanline.cache"/>
-  to place it.
+  scanline.rate_5h, scanline.rate_7d, scanline.cwd, scanline.git_branch,
+  scanline.claude_changes, scanline.git_changes, scanline.api_sparkline,
+  scanline.api_status, scanline.vim_mode, scanline.messages,
+  scanline.session_bar, scanline.cache. Reorder, drop, or duplicate
+  <widget> elements below, or start new rows, to rearrange them; style.css
+  controls their sizing. cwd/git_branch are the long identity pair (col3,
+  flex-grow); claude_changes/git_changes are the short stats pair (col4,
+  content-sized, cross-measured — see style.css's header comment).
+  scanline.cache (prompt-cache hit rate + churn) isn't placed by default —
+  add <widget src="scanline.cache"/> to place it.
 -->
 <statusline>
   <widget id="session_bar" src="scanline.session_bar"/>
@@ -15,7 +17,7 @@
     <row>
       <widget id="context_bar" src="scanline.context_bar"/>
       <widget id="rate_5h" src="scanline.rate_5h"/>
-      <widget id="git_changes" src="scanline.git_changes"/>
+      <widget id="cwd" src="scanline.cwd"/>
       <widget id="claude_changes" src="scanline.claude_changes"/>
       <widget id="api_sparkline" src="scanline.api_sparkline"/>
     </row>
@@ -23,7 +25,7 @@
       <widget id="model" src="scanline.model"/>
       <widget id="rate_7d" src="scanline.rate_7d"/>
       <widget id="git_branch" src="scanline.git_branch"/>
-      <widget id="cwd" src="scanline.cwd"/>
+      <widget id="git_changes" src="scanline.git_changes"/>
       <widget id="api_status" src="scanline.api_status"/>
     </row>
   </box>
