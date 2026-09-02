@@ -170,7 +170,7 @@ fn every_generated_expression_compiles() {
 
 #[test]
 fn generate_includes_virtual_block_for_all_ten_primitives() {
-    let out = generate(&test_exe(), &BTreeSet::new());
+    let out = generate(&test_exe(), &BTreeSet::new(), &BTreeSet::new());
     let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
     let virtual_table = parsed["providers"]["scanline"]["virtual"]
         .as_table()
@@ -191,7 +191,7 @@ fn generate_skips_user_defined_virtual_field() {
         [("scanline".to_string(), "context_bar".to_string())]
             .into_iter()
             .collect();
-    let out = generate(&test_exe(), &user_defined_virtual);
+    let out = generate(&test_exe(), &user_defined_virtual, &BTreeSet::new());
     let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
     let virtual_table = parsed["providers"]["scanline"]["virtual"]
         .as_table()
@@ -206,8 +206,53 @@ fn generate_omits_virtual_table_entirely_when_every_primitive_is_shadowed() {
         .iter()
         .map(|f| ("scanline".to_string(), f.to_string()))
         .collect();
-    let out = generate(&test_exe(), &user_defined_virtual);
+    let out = generate(&test_exe(), &user_defined_virtual, &BTreeSet::new());
     assert!(!out.contains("[providers.scanline.virtual]"));
+}
+
+// ─── generate: gitstats provider stanza ─────────────────────────────────────
+
+#[test]
+fn generate_includes_gitstats_provider_stanza() {
+    let out = generate(&test_exe(), &BTreeSet::new(), &BTreeSet::new());
+    let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
+    let gitstats = parsed["providers"]["gitstats"]
+        .as_table()
+        .expect("providers.gitstats must be a table");
+    assert_eq!(gitstats["scope"].as_str(), Some("path"));
+    assert_eq!(gitstats["output"].as_str(), Some("kv"));
+    assert!(
+        gitstats["command"]
+            .as_str()
+            .unwrap()
+            .contains("delta_added")
+    );
+    let fields = gitstats["fields"]
+        .as_table()
+        .expect("fields must be a table");
+    for field in ["delta_added", "delta_removed", "worktree"] {
+        assert_eq!(fields[field].as_str(), Some("string"), "field {field}");
+    }
+    let invalidation = gitstats["invalidation"]
+        .as_table()
+        .expect("invalidation must be a table");
+    assert_eq!(invalidation["poll"].as_str(), Some("30s"));
+    assert_eq!(
+        invalidation["watch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec![".git/index", ".git/HEAD"]
+    );
+}
+
+#[test]
+fn generate_skips_user_defined_gitstats_provider() {
+    let user_defined_providers: BTreeSet<String> = ["gitstats".to_string()].into_iter().collect();
+    let out = generate(&test_exe(), &BTreeSet::new(), &user_defined_providers);
+    assert!(!out.contains("[providers.gitstats]"));
 }
 
 // ─── resync: virtual-field generation and skip semantics ───────────────────
@@ -249,6 +294,28 @@ fn resync_generates_virtual_defaults_and_a_stale_generated_file_never_self_block
         let generated = fs::read_to_string(generated_path().unwrap()).unwrap();
         assert!(!generated.contains("context_bar = "));
         assert!(generated.contains("model = "));
+    });
+}
+
+#[test]
+fn resync_skips_user_defined_gitstats_provider() {
+    let root = TempDir::new().unwrap();
+    with_xdg(root.path(), || {
+        let beachcomber_dir = comb_config::beachcomber_config_dir().unwrap();
+        fs::create_dir_all(&beachcomber_dir).unwrap();
+        fs::write(
+            beachcomber_dir.join("config.toml"),
+            "[providers.gitstats]\ncommand = \"echo worktree=mine\"\noutput = \"kv\"\n",
+        )
+        .unwrap();
+
+        let state_p = state_path().unwrap();
+        let mut state = load_state(&state_p);
+        assert!(resync_if_needed(&mut state, &state_p).ran);
+
+        let generated = fs::read_to_string(generated_path().unwrap()).unwrap();
+        assert!(!generated.contains("[providers.gitstats]"));
+        assert!(generated.contains("[providers.scanline.virtual]"));
     });
 }
 

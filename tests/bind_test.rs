@@ -283,6 +283,56 @@ fn values_with_branch() -> ScanlineValues {
     }
 }
 
+/// A `MapSource` serving `git.branch` (matching [`values_with_branch`]'s
+/// `GitValues`) plus the rest of the generated `git_branch`/`git_changes`
+/// defaults' comb refs at their zero/absent defaults — needed since Task 3
+/// re-pointed those generated defaults at comb's own `git.*`/`gitstats.*`
+/// refs rather than the in-process `scanline.git.*` payload: a test that
+/// wants the real generated expression to reach its `exec()` (rather than
+/// render blank on an unresolved ref) must mirror the branch into the
+/// source too.
+fn source_with_branch() -> MapSource {
+    let mut source = MapSource::default();
+    source.insert(
+        "git",
+        json!({"branch": "main", "ahead": 0, "behind": 0, "dirty": false, "lines_added": 0, "lines_removed": 0, "staged": 0, "unstaged": 0}),
+    );
+    source.insert(
+        "gitstats",
+        json!({"worktree": "", "delta_added": "0", "delta_removed": "0"}),
+    );
+    source
+}
+
+/// A `Source` whose every `get` reports [`Fetch::Unavailable`] — no daemon
+/// session at all, mirroring `CombSource::get` with no session (`self.session
+/// == None`). Used to prove the daemon-down carve-out fix (comb-model-
+/// correction plan Task 3): a widget-grade fetch must fail the eval on a
+/// genuine outage, not render blank, so the generated-default carve-out can
+/// catch it and fall back to the native.
+#[derive(Default)]
+struct UnavailableSource;
+
+impl Source for UnavailableSource {
+    fn put(
+        &mut self,
+        _key: &str,
+        _data: serde_json::Value,
+        _ttl: Option<&str>,
+        _path: Option<&str>,
+    ) -> bool {
+        false
+    }
+
+    fn get(&mut self, _key: &str) -> (Option<serde_json::Value>, Fetch) {
+        (None, Fetch::Unavailable)
+    }
+
+    fn available(&self) -> bool {
+        false
+    }
+}
+
 fn engine_for(dir: &std::path::Path) -> TemplateEngine {
     TemplateEngine::from_config(
         claude_scanline::comb_config::user_virtual_fields_in_sourced(dir),
@@ -408,12 +458,20 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
     let conf_d = dir.path().join("conf.d");
     std::fs::create_dir_all(&conf_d).unwrap();
     let bogus = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
-    let content = materialise::generate(&bogus, &std::collections::BTreeSet::new());
+    let content = materialise::generate(
+        &bogus,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    );
     std::fs::write(conf_d.join("10-scanline.toml"), content).unwrap();
 
     let values = values_with_branch();
     let local = collect::put_payload(&values, "", &AppConfig::default());
-    let mut source = MapSource::default();
+    // `git_branch`'s generated default now reads `git.branch` from the
+    // daemon (Task 3) — populate it so the expression actually reaches its
+    // `exec()` (and so fails on the bogus exe) instead of evaluating to an
+    // empty string without ever spawning anything.
+    let mut source = source_with_branch();
     let templates = engine_for(dir.path()).with_exe(bogus);
 
     // EVERY generated default references `widget.width` (the generated-default
@@ -509,7 +567,10 @@ fn user_authored_copy_of_a_generated_default_is_loud() {
 
     let values = values_with_branch();
     let local = collect::put_payload(&values, "", &AppConfig::default());
-    let mut source = MapSource::default();
+    // Same reasoning as the sibling test above: the copied expression must
+    // actually reach its `exec()` (and fail on the bogus exe) for this to
+    // prove anything about provenance rather than about an unresolved ref.
+    let mut source = source_with_branch();
     let templates = engine_for(dir.path()).with_exe(bogus);
     let mut binder = CombBinder {
         values: &values,
@@ -523,6 +584,64 @@ fn user_authored_copy_of_a_generated_default_is_loud() {
             .is_err(),
         "a user-file copy of the generated default is an override like any other"
     );
+}
+
+#[test]
+fn daemon_unavailable_falls_through_to_the_native_not_blank() {
+    // Task 3's daemon-down correctness fix: `git_branch`'s generated default
+    // now reads `git.branch` from the daemon. With NO daemon at all
+    // (`Fetch::Unavailable`, not a mere miss), the widget-grade fetch must
+    // fail the eval so the generated-default carve-out falls back to the
+    // native — rendering the branch it already has in memory — rather than
+    // silently rendering nothing (an outage must not be indistinguishable
+    // from "no branch").
+    let dir = tempfile::TempDir::new().unwrap();
+    let conf_d = dir.path().join("conf.d");
+    std::fs::create_dir_all(&conf_d).unwrap();
+    // A real exe: an outage — not a bogus exec() spawn failure — is what
+    // must trigger the fallback here.
+    let exe = std::env::current_exe().unwrap();
+    let content = materialise::generate(
+        &exe,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    );
+    std::fs::write(conf_d.join("10-scanline.toml"), content).unwrap();
+
+    let values = values_with_branch();
+    let local = collect::put_payload(&values, "", &AppConfig::default());
+    let mut source = UnavailableSource;
+    let templates = engine_for(dir.path()).with_exe(exe);
+    let mut binder = CombBinder {
+        values: &values,
+        local,
+        source: &mut source,
+        templates: &templates,
+    };
+
+    match binder
+        .resolve_deferred("scanline", "git_branch", 40, 1, 1)
+        .unwrap()
+    {
+        // The native measures "main"'s branch text — a non-zero width is
+        // enough to prove it is the real `GitBranchWidget`, not an inert
+        // placeholder (an outage with nothing to fall back to would be
+        // `Fallback(None)`, checked below).
+        DeferredOutcome::Fallback(Some(widget)) => {
+            let size = widget.measure(Avail {
+                width: None,
+                height: None,
+            });
+            assert!(size.w > 0, "expected the native to measure real content");
+        }
+        DeferredOutcome::Fallback(None) => {
+            panic!("the carve-out fired but handed back no native to fall back to")
+        }
+        DeferredOutcome::Evaluated(_) => panic!(
+            "a daemon outage must not evaluate as if the ref were merely a miss — it must fail \
+             the eval and trigger the carve-out"
+        ),
+    }
 }
 
 #[test]
@@ -621,7 +740,11 @@ fn deferred_generated_default_falls_back_to_the_native_in_its_reserved_rect() {
     let conf_d = dir.path().join("conf.d");
     std::fs::create_dir_all(&conf_d).unwrap();
     let bogus = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
-    let content = materialise::generate(&bogus, &std::collections::BTreeSet::new());
+    let content = materialise::generate(
+        &bogus,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    );
     std::fs::write(conf_d.join("10-scanline.toml"), content).unwrap();
 
     let values = ScanlineValues::default();

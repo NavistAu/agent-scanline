@@ -21,7 +21,7 @@
 //! field renders a coloured widget while a `<text>` template stays plain.
 
 use crate::ansi;
-use crate::comb::Source;
+use crate::comb::{Fetch, Source};
 use crate::comb_config::SourcedVirtualField;
 use crate::materialise;
 use crate::widgets::renderable::RenderableWidget;
@@ -270,20 +270,28 @@ impl TemplateEngine {
     ) -> Result<Vec<crate::grid::Cell>, String> {
         let refs = eval::daemon_refs(expr, &self.vf)?;
 
-        // Same `Infallible` closure contract as `render`: every miss is
-        // `Ok(None)`, so the `unwrap` can't panic.
-        let mut daemon_data = eval::fetch_daemon_data::<Infallible>(&refs, |key| {
-            Ok(if is_widget_key(key) {
+        // Unlike `render`'s text-grade fetch (a miss never errors — see that
+        // function's doc), a widget-grade fetch distinguishes a genuine
+        // `Fetch::Miss` (silently falsy, exactly as before) from
+        // `Fetch::Unavailable` (no daemon, or a transport failure): an
+        // outage must fail the eval rather than silently rendering blank, so
+        // spec §3.1's generated-default carve-out can catch it and fall back
+        // to the native (comb-model-correction plan Task 3) — a daemon-down
+        // git widget must show the native's in-memory answer, not nothing.
+        let mut daemon_data = eval::fetch_daemon_data::<String>(&refs, |key| {
+            if is_widget_key(key) {
                 // Supplied by `extra` below, never fetched.
-                None
+                Ok(None)
             } else if is_scanline_key(key) {
-                scanline_local(local, key).map(sanitize_value)
+                Ok(scanline_local(local, key).map(sanitize_value))
             } else {
-                let (value, _fetch) = source.get(key);
-                value.map(sanitize_value)
-            })
-        })
-        .unwrap();
+                let (value, fetch) = source.get(key);
+                if matches!(fetch, Fetch::Unavailable) {
+                    return Err(format!("{key}: daemon unavailable"));
+                }
+                Ok(value.map(sanitize_value))
+            }
+        })?;
         for (key, value) in extra {
             daemon_data.insert(key.clone(), value.clone());
         }

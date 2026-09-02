@@ -143,9 +143,9 @@ fn put_payload_theme_has_expected_hex_values() {
 // ─── session_payload / global_payload (comb-model-correction plan Task 1) ──
 
 /// Session-relevant fields land in `session_payload`; the global fields
-/// (`rate`, `api_status`, `theme`) and `git` (which leaves the publish
-/// entirely — comb's own git provider owns path-keyed git facts) are
-/// excluded.
+/// (`rate`, `api_status`, `theme`) are excluded — and `git`, which
+/// `put_payload` drops from its output entirely (comb's own git provider
+/// owns path-keyed git facts), was never there to begin with.
 #[test]
 fn session_payload_excludes_global_fields_and_git() {
     let mut values = ScanlineValues::default();
@@ -158,6 +158,7 @@ fn session_payload_excludes_global_fields_and_git() {
 
     assert_eq!(session["context"]["used_pct"], json!(42.5));
     assert_eq!(session["stdin"], json!(r#"{"a":1}"#));
+    assert!(local.get("git").is_none());
     assert!(session.get("git").is_none());
     assert!(session.get("rate").is_none());
     assert!(session.get("api_status").is_none());
@@ -190,9 +191,11 @@ fn global_payload_includes_only_rate_api_status_and_theme() {
 }
 
 /// `session_payload` and `global_payload` partition `put_payload`'s output
-/// with no overlap and no field dropped except `git`.
+/// with no overlap and nothing dropped — `git` is already gone from `local`
+/// itself (`put_payload` strips it), so there is no third bucket to account
+/// for here.
 #[test]
-fn session_and_global_payloads_partition_the_local_payload_minus_git() {
+fn session_and_global_payloads_partition_the_local_payload() {
     let mut values = ScanlineValues::default();
     values.git.branch = Some("main".to_string());
     let config = AppConfig::default();
@@ -221,9 +224,8 @@ fn session_and_global_payloads_partition_the_local_payload_minus_git() {
         .collect();
 
     assert!(session_keys.is_disjoint(&global_keys));
-    let mut reunited: std::collections::BTreeSet<&str> =
+    let reunited: std::collections::BTreeSet<&str> =
         session_keys.union(&global_keys).copied().collect();
-    reunited.insert("git");
     assert_eq!(reunited, local_keys);
 }
 

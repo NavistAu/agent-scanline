@@ -137,6 +137,17 @@ pub struct GitValues {
     /// Total changed file count: staged + unstaged (from comb, 0 on subprocess fallback).
     pub files_changed: u32,
     pub worktree: Option<String>,
+    /// Lines added on the current branch since it diverged from the default
+    /// branch (`merge-base(origin/HEAD|main|master, HEAD)..HEAD`) — the
+    /// branch-vs-default delta `GitChangesWidget` falls back to showing when
+    /// the working tree is clean (comb-model-correction plan Task 3).
+    /// `git::branch_delta`'s local computation; `0` when there is no default
+    /// branch, no merge base, or the workdir isn't clean (never computed).
+    #[serde(default)]
+    pub delta_added: u64,
+    /// Lines removed on the same delta — see [`Self::delta_added`].
+    #[serde(default)]
+    pub delta_removed: u64,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]

@@ -82,6 +82,18 @@ fn style_fg(fg: crate::color::Rgb) -> CellStyle {
     }
 }
 
+/// A dim run, optionally coloured — the branch-vs-default delta fallback's
+/// styling (comb-model-correction plan Task 3): dim distinguishes "branch
+/// total vs default branch" from the bright, undimmed "uncommitted work"
+/// styling [`top_runs`] otherwise uses.
+fn style_dim(fg: Option<crate::color::Rgb>) -> CellStyle {
+    CellStyle {
+        fg,
+        dim: true,
+        ..Default::default()
+    }
+}
+
 fn runs_width(runs: &[Run]) -> usize {
     runs.iter().map(|(s, _)| visible_width(s)).sum()
 }
@@ -93,10 +105,14 @@ fn paint_runs(canvas: &mut Canvas, y: usize, runs: &[Run]) {
     }
 }
 
-/// Ported from the legacy `render_git_top`.
+/// Ported from the legacy `render_git_top`. A clean working tree (not dirty,
+/// no unstaged diff lines — the same three-number check the early return
+/// always used; `files_changed > 0` is impossible here too, since any
+/// counted file implies `dirty`) falls back to the branch-vs-default delta
+/// (comb-model-correction plan Task 3) instead of rendering nothing.
 fn top_runs(git: &GitValues, palette: &ColorConfig) -> Vec<Run> {
     if !git.dirty && git.lines_added == 0 && git.lines_removed == 0 {
-        return vec![];
+        return delta_runs(git, palette);
     }
 
     let mut runs: Vec<Run> = Vec::new();
@@ -121,6 +137,30 @@ fn top_runs(git: &GitValues, palette: &ColorConfig) -> Vec<Run> {
     }
 
     runs
+}
+
+/// The branch-vs-default-branch delta [`top_runs`] falls back to on a clean
+/// working tree (comb-model-correction plan Task 3, operator decision
+/// 2026-09-02): `⎇ +N -N`, dim throughout so it reads as "branch total"
+/// rather than the bright, undimmed "uncommitted work" the dirty-tree runs
+/// above use. Empty when the branch has no delta either (fresh branch, clean
+/// tree) — the existing blank-collapse behaviour.
+fn delta_runs(git: &GitValues, palette: &ColorConfig) -> Vec<Run> {
+    if git.delta_added == 0 && git.delta_removed == 0 {
+        return vec![];
+    }
+    vec![
+        ("\u{2387} ".to_string(), style_dim(None)),
+        (
+            format!("+{}", git.delta_added),
+            style_dim(Some(palette.green)),
+        ),
+        (" ".to_string(), style_dim(None)),
+        (
+            format!("-{}", git.delta_removed),
+            style_dim(Some(palette.red)),
+        ),
+    ]
 }
 
 /// Ported from the legacy `render_git_bottom`.

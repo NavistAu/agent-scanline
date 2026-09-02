@@ -1,4 +1,7 @@
 {
+  "git": {
+    "branch": "feat/golden-fixture-with-a-long-name"
+  },
   "chronoclaude": {
     "value": "\u001b[31mCH\u001b[32mRONO\u001b[0m"
   },

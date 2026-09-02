@@ -470,6 +470,8 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
             lines_removed: git_info.lines_removed,
             files_changed: git_info.files_changed,
             worktree: worktree_name,
+            delta_added: git_info.delta_added,
+            delta_removed: git_info.delta_removed,
         },
         workspace: WorkspaceValues {
             project_root,
@@ -649,21 +651,23 @@ fn extract_components(data: &serde_json::Value) -> Vec<(String, String)> {
 /// `scanline.stdin` as text, not a nested object of Claude Code's own stdin
 /// shape), plus `"theme"` (spec §3.3, plan Task 7): `config`'s `[colors]`
 /// palette and the resolved session colour pair, as `#rrggbb` strings — see
-/// [`Theme`](crate::config::Theme).
+/// [`Theme`](crate::config::Theme). `"git"` is dropped: comb's own git
+/// provider owns path-keyed git facts (decisions of record), and since
+/// Task 3 re-pointed the generated git-widget virtual defaults
+/// (`materialise.rs`'s `expr_git_changes`/`expr_git_branch`) at that
+/// provider's `git.*`/`gitstats.*` refs instead of `scanline.git.*`, nothing
+/// left needs it in the in-process eval context either — so the eval
+/// context now matches the publish exactly.
 ///
 /// This is a superset of both comb puts, not a put payload itself
 /// (comb-model-correction plan Task 1): it is what `main.rs` hands to the
 /// template engine as `local`, so in-process `scanline.*` template
 /// resolution (`template::scanline_local`) can answer any ref regardless of
-/// which comb slot it would end up in — including `scanline.git.*`, which
-/// leaves both actual puts (see [`session_payload`]/[`global_payload`]) but
-/// stays resolvable here because the generated git-widget virtual defaults
-/// (`materialise.rs`'s `expr_git_changes`/`expr_git_branch`) still reference
-/// it; Task 3 re-points those at comb's own `git.*` provider and removes
-/// this remnant. `main.rs` derives the two real put payloads from this
-/// value's output via [`session_payload`]/[`global_payload`], rather than
-/// building them independently, so there is exactly one place that
-/// assembles `values` into JSON.
+/// which comb slot it would end up in. `main.rs` derives the two real put
+/// payloads from this value's output via
+/// [`session_payload`]/[`global_payload`], rather than building them
+/// independently, so there is exactly one place that assembles `values`
+/// into JSON.
 pub fn put_payload(
     values: &ScanlineValues,
     raw_stdin: &str,
@@ -671,6 +675,7 @@ pub fn put_payload(
 ) -> serde_json::Value {
     let mut payload = serde_json::to_value(values).unwrap_or(serde_json::Value::Null);
     if let Some(obj) = payload.as_object_mut() {
+        obj.remove("git");
         obj.insert(
             "stdin".to_string(),
             serde_json::Value::String(raw_stdin.to_string()),
@@ -694,22 +699,19 @@ const GLOBAL_KEYS: &[&str] = &["rate", "api_status", "theme"];
 
 /// The session put's payload (comb-model-correction plan Task 1): every
 /// field of [`put_payload`]'s output except the global fields
-/// ([`GLOBAL_KEYS`]) and `git` — context, model, session identity
-/// (colour/name/agent), workspace (locus path info plus transcript-derived
-/// changes/tool/agent counts, and the lines-added/removed derived from
-/// Claude Code's `cost` stdin field), vim mode, messages, pr/remote-session
-/// info, and the raw stdin string. Filtering by exclusion (rather than an
-/// enumerated allow-list) means a future session-scoped field — e.g. a
-/// later cache-stats field — lands here automatically without a code
-/// change, as long as it isn't added to `GLOBAL_KEYS`.
-///
-/// `git` is excluded even though it stays in `put_payload`'s output — see
-/// that function's doc comment: comb's own git provider is meant to own
-/// path-keyed git facts, so scanline never publishes it (decisions of
-/// record), even though the in-process eval context still needs it until
-/// Task 3.
+/// ([`GLOBAL_KEYS`]) — context, model, session identity (colour/name/agent),
+/// workspace (locus path info plus transcript-derived changes/tool/agent
+/// counts, and the lines-added/removed derived from Claude Code's `cost`
+/// stdin field), vim mode, messages, pr/remote-session info, and the raw
+/// stdin string. `put_payload` already drops `git` entirely — comb's own
+/// git provider owns path-keyed git facts, so scanline never publishes it
+/// (decisions of record) — so there is nothing left to exclude for it here.
+/// Filtering by exclusion (rather than an enumerated allow-list) means a
+/// future session-scoped field — e.g. a later cache-stats field — lands
+/// here automatically without a code change, as long as it isn't added to
+/// `GLOBAL_KEYS`.
 pub fn session_payload(local: &serde_json::Value) -> serde_json::Value {
-    filter_object(local, |key| key != "git" && !GLOBAL_KEYS.contains(&key))
+    filter_object(local, |key| !GLOBAL_KEYS.contains(&key))
 }
 
 /// The global put's payload: exactly the [`GLOBAL_KEYS`] fields. This data

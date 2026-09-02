@@ -1,4 +1,4 @@
-use claude_scanline::git::{GitInfo, parse_porcelain_v2};
+use claude_scanline::git::{GitInfo, branch_delta, parse_porcelain_v2};
 
 #[test]
 fn parse_clean_repo() {
@@ -208,4 +208,135 @@ fn main_repo_from_gitdir_parses() {
     );
     assert_eq!(main_repo_from_gitdir("gitdir: /home/u/repo/.git\n"), None);
     assert_eq!(main_repo_from_gitdir("junk"), None);
+}
+
+// ─── branch_delta (comb-model-correction plan Task 3) ──────────────────────
+
+/// Runs `git <args>` in `cwd`, panicking with stderr on failure — a test-only
+/// helper, unrelated to `git.rs`'s own defensive `git_cmd` (private to the
+/// crate, so tests can't reuse it; the extra env vars it sets don't matter
+/// for a throwaway local repo).
+fn git(cwd: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("git must be on PATH to run this test");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn write(path: &std::path::Path, contents: &str) {
+    std::fs::write(path, contents).unwrap();
+}
+
+/// A repo on `main` with one commit, then a `feature` branch two commits
+/// ahead (each appending one line to `file.txt`, no removals) — so the
+/// branch-vs-default delta is a known, small (+2, -0).
+fn delta_fixture() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    git(root, &["checkout", "-q", "-b", "main"]);
+    write(&root.join("file.txt"), "line1\n");
+    git(root, &["add", "file.txt"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "initial",
+        ],
+    );
+    git(root, &["checkout", "-q", "-b", "feature"]);
+    write(&root.join("file.txt"), "line1\nline2\n");
+    git(root, &["add", "file.txt"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "add line2",
+        ],
+    );
+    write(&root.join("file.txt"), "line1\nline2\nline3\n");
+    git(root, &["add", "file.txt"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "add line3",
+        ],
+    );
+    tmp
+}
+
+#[test]
+fn branch_delta_sums_lines_since_default_branch_diverged() {
+    let tmp = delta_fixture();
+    assert_eq!(branch_delta(tmp.path().to_str().unwrap()), (2, 0));
+}
+
+#[test]
+fn branch_delta_zero_on_the_default_branch_itself() {
+    let tmp = delta_fixture();
+    git(tmp.path(), &["checkout", "-q", "main"]);
+    assert_eq!(branch_delta(tmp.path().to_str().unwrap()), (0, 0));
+}
+
+#[test]
+fn branch_delta_zero_with_no_default_branch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    git(root, &["checkout", "-q", "-b", "custom"]);
+    write(&root.join("f.txt"), "x\n");
+    git(root, &["add", "f.txt"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "only commit",
+        ],
+    );
+    assert_eq!(branch_delta(root.to_str().unwrap()), (0, 0));
+}
+
+#[test]
+fn branch_delta_zero_outside_a_repo() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_eq!(branch_delta(tmp.path().to_str().unwrap()), (0, 0));
 }

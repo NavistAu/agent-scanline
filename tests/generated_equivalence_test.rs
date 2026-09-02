@@ -48,7 +48,7 @@ fn exe() -> PathBuf {
 /// back the way `main.rs` does. `generated_path` is `None` on purpose — see
 /// the module doc.
 fn engine_in(dir: &Path) -> TemplateEngine {
-    let content = m::generate(&exe(), &BTreeSet::new());
+    let content = m::generate(&exe(), &BTreeSet::new(), &BTreeSet::new());
     let path = materialise::generated_path_in(dir);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, &content).unwrap();
@@ -64,7 +64,7 @@ fn engine_in(dir: &Path) -> TemplateEngine {
 /// The same engine with the carve-out ARMED (`generated_path` pointing at the
 /// file that was actually written), i.e. exactly what `main.rs` builds.
 fn engine_with_carve_out(dir: &Path) -> TemplateEngine {
-    let content = m::generate(&exe(), &BTreeSet::new());
+    let content = m::generate(&exe(), &BTreeSet::new(), &BTreeSet::new());
     let path = materialise::generated_path_in(dir);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, &content).unwrap();
@@ -119,6 +119,51 @@ fn native_row(field: &str, values: &ScanlineValues, width: usize) -> Vec<Cell> {
     paint_row(widget.as_ref(), width, &ColorConfig::default())
 }
 
+/// A `MapSource` serving `git.*`/`gitstats.*` consistent with `values.git`
+/// (comb-model-correction plan Task 3): `git_changes`/`git_branch`'s
+/// generated defaults now read comb's own `git.*` provider (branch/ahead/
+/// behind/dirty/lines_added/lines_removed/staged/unstaged) and the
+/// `gitstats` prototype provider (delta_added/delta_removed/worktree)
+/// instead of the in-process `scanline.git.*` payload, so proving
+/// generated == native requires the fixture to serve both.
+///
+/// `staged`/`unstaged` are synthesised as `(0, files_changed)` rather than
+/// derived from `GitValues::added`/`modified`: the fixtures below set
+/// `files_changed` directly, independent of `added`/`modified` (as real
+/// `git::try_comb` output never would, `files_changed` there is exactly
+/// `staged + unstaged`) — this keeps the fixture's own invariant
+/// (`fc == staged + unstaged`, the formula `expr_git_changes` uses) true
+/// for whatever `files_changed` a fixture (or a test mutating one) sets, the
+/// split between the two comb fields being otherwise unobserved by the
+/// widget. `gitstats`'s two numeric fields are strings, matching its real
+/// `output = "kv"` wire shape.
+fn git_source_for(values: &ScanlineValues) -> MapSource {
+    let g = &values.git;
+    let mut source = MapSource::default();
+    source.insert(
+        "git",
+        serde_json::json!({
+            "branch": g.branch,
+            "ahead": g.ahead,
+            "behind": g.behind,
+            "dirty": g.dirty,
+            "lines_added": g.lines_added,
+            "lines_removed": g.lines_removed,
+            "staged": 0,
+            "unstaged": g.files_changed,
+        }),
+    );
+    source.insert(
+        "gitstats",
+        serde_json::json!({
+            "delta_added": g.delta_added.to_string(),
+            "delta_removed": g.delta_removed.to_string(),
+            "worktree": g.worktree.clone().unwrap_or_default(),
+        }),
+    );
+    source
+}
+
 /// Evaluates the generated default for `field` with `widget.width` bound to
 /// `width`, fragment-parses it, and paints it into a `width`-wide row.
 fn generated_row(
@@ -128,7 +173,7 @@ fn generated_row(
     width: usize,
 ) -> Vec<Cell> {
     let local = collect::put_payload(values, "raw-stdin-placeholder", &AppConfig::default());
-    let mut source = MapSource::default();
+    let mut source = git_source_for(values);
     let mut extra = HashMap::new();
     extra.insert("widget.width".to_string(), serde_json::json!(width));
 
@@ -148,7 +193,7 @@ fn generated_text(field: &str, values: &ScanlineValues, width: usize) -> String 
     let dir = tempfile::tempdir().unwrap();
     let engine = engine_in(dir.path());
     let local = collect::put_payload(values, "raw-stdin-placeholder", &AppConfig::default());
-    let mut source = MapSource::default();
+    let mut source = git_source_for(values);
     let mut extra = HashMap::new();
     extra.insert("widget.width".to_string(), serde_json::json!(width));
     match engine.render_widget("scanline", field, &local, &mut source, &extra) {
@@ -288,6 +333,8 @@ fn busy_values() -> ScanlineValues {
             lines_removed: 42,
             files_changed: 9,
             worktree: Some("widget-platform".to_string()),
+            delta_added: 0,
+            delta_removed: 0,
         },
         workspace: WorkspaceValues {
             project_root: "/Users/x/ws/claude".to_string(),
@@ -393,6 +440,8 @@ fn overage_values() -> ScanlineValues {
             lines_removed: 0,
             files_changed: 0,
             worktree: Some("hotfix".to_string()),
+            delta_added: 0,
+            delta_removed: 0,
         },
         workspace: WorkspaceValues {
             project_root: "/Users/x/ws/other".to_string(),
@@ -553,6 +602,22 @@ fn git_branch_matches_native() {
     check("git_branch", [40, 12]);
 }
 
+/// Comb-model-correction plan Task 3's branch-delta fallback: `quiet_values`
+/// already exercises the "workdir AND delta both zero -> nothing" arm (its
+/// `GitValues` is all defaults past `branch`), so this pins the OTHER arm —
+/// a clean workdir with a non-zero delta renders `⎇ +N -N` dim, cell for
+/// cell identical between the native and the generated default.
+#[test]
+fn git_changes_delta_fallback_matches_native() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_in(dir.path());
+    let mut values = quiet_values();
+    values.git.delta_added = 12;
+    values.git.delta_removed = 3;
+    assert_equivalent(&engine, "git_changes", "clean-with-delta", &values, 40);
+    assert_equivalent(&engine, "git_changes", "clean-with-delta", &values, 12);
+}
+
 #[test]
 fn claude_changes_matches_native() {
     check("claude_changes", [40, 12]);
@@ -608,7 +673,7 @@ fn carve_out_is_live_for_every_primitive() {
     let values = busy_values();
     let local = collect::put_payload(&values, "raw-stdin-placeholder", &AppConfig::default());
     for field in PRIMITIVES {
-        let mut source = MapSource::default();
+        let mut source = git_source_for(&values);
         let mut extra = HashMap::new();
         extra.insert("widget.width".to_string(), serde_json::json!(24));
         match engine.render_widget("scanline", field, &local, &mut source, &extra) {
@@ -687,7 +752,7 @@ const LAYOUT_WIDTHS: [usize; 3] = [200, 150, 100];
 
 fn layout_rows_comb(engine: &TemplateEngine, values: &ScanlineValues, width: usize) -> CellGrid {
     let local = collect::put_payload(values, "raw-stdin-placeholder", &AppConfig::default());
-    let mut source = MapSource::default();
+    let mut source = git_source_for(values);
     let defaults = default_defaults(values.session.color);
     let mut binder = CombBinder {
         values,

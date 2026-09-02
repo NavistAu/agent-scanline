@@ -19,16 +19,34 @@ pub struct GitInfo {
     pub lines_removed: u64,
     /// Total changed file count: staged + unstaged (from comb, 0 on subprocess fallback).
     pub files_changed: u32,
+    /// Branch-vs-default-branch delta — see [`crate::values::GitValues::delta_added`].
+    pub delta_added: u64,
+    /// See [`Self::delta_added`].
+    pub delta_removed: u64,
 }
 
 /// Returns git info, trying beachcomber first, falling back to `git status`.
+///
+/// The branch-vs-default delta (comb-model-correction plan Task 3) is always
+/// computed locally — never through comb, which has no equivalent field —
+/// and only when the working tree is otherwise clean (not dirty, no
+/// unstaged diff lines): that is the only state `GitChangesWidget` ever
+/// shows it in, so a dirty tree never pays the extra `git merge-base`/`git
+/// diff` subprocess cost.
 pub fn get_git_info(cwd: &str) -> GitInfo {
-    if let Some(info) = try_comb(cwd) {
+    let mut info = if let Some(info) = try_comb(cwd) {
         debug_log!("git: comb hit — branch={:?}", info.branch);
-        return info;
+        info
+    } else {
+        debug_log!("git: comb miss, falling back to subprocess");
+        get_git_info_subprocess(cwd)
+    };
+    if !info.dirty && info.lines_added == 0 && info.lines_removed == 0 {
+        let (added, removed) = branch_delta(cwd);
+        info.delta_added = added;
+        info.delta_removed = removed;
     }
-    debug_log!("git: comb miss, falling back to subprocess");
-    get_git_info_subprocess(cwd)
+    info
 }
 
 /// Runs `git status --porcelain=v2 --branch` in `cwd` and returns parsed git state.
@@ -47,6 +65,81 @@ fn git_cmd(cwd: &str) -> Command {
         .env("GCM_INTERACTIVE", "Never")
         .current_dir(cwd);
     cmd
+}
+
+/// Resolves the default branch's ref for `cwd`: `origin/HEAD`, then `main`,
+/// then `master` — the first that exists. `None` when none do (or `cwd`
+/// isn't a git repo at all). Mirrors the gitstats generated provider's shell
+/// script (`materialise::GITSTATS_SCRIPT`) — kept in lockstep by hand, since
+/// there is no shared implementation between a Rust binary and a POSIX
+/// shell one-liner.
+fn default_branch_ref(cwd: &str) -> Option<&'static str> {
+    const CANDIDATES: [(&str, &str); 3] = [
+        ("refs/remotes/origin/HEAD", "origin/HEAD"),
+        ("refs/heads/main", "main"),
+        ("refs/heads/master", "master"),
+    ];
+    for (verify_ref, rev) in CANDIDATES {
+        let exists = git_cmd(cwd)
+            .args(["rev-parse", "--verify", "-q", verify_ref])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if exists {
+            return Some(rev);
+        }
+    }
+    None
+}
+
+/// Lines added/removed on the current branch since it diverged from the
+/// default branch (`merge-base(default, HEAD)..HEAD`) — see
+/// [`crate::values::GitValues::delta_added`]. `(0, 0)` when there is no
+/// default branch, no merge base, or any step fails.
+pub fn branch_delta(cwd: &str) -> (u64, u64) {
+    let Some(default_ref) = default_branch_ref(cwd) else {
+        return (0, 0);
+    };
+    let Ok(mb_output) = git_cmd(cwd)
+        .args(["merge-base", default_ref, "HEAD"])
+        .output()
+    else {
+        return (0, 0);
+    };
+    if !mb_output.status.success() {
+        return (0, 0);
+    }
+    let merge_base = String::from_utf8_lossy(&mb_output.stdout)
+        .trim()
+        .to_string();
+    if merge_base.is_empty() {
+        return (0, 0);
+    }
+
+    let range = format!("{merge_base}..HEAD");
+    let Ok(diff_output) = git_cmd(cwd).args(["diff", "--numstat", &range]).output() else {
+        return (0, 0);
+    };
+    if !diff_output.status.success() {
+        return (0, 0);
+    }
+    parse_numstat_totals(&String::from_utf8_lossy(&diff_output.stdout))
+}
+
+/// Sums `git diff --numstat`'s `<added>\t<removed>\t<path>` lines. A binary
+/// file's `-` placeholder parses as `0`, same as `parse_int().unwrap_or(0)`
+/// everywhere else in this module.
+fn parse_numstat_totals(output: &str) -> (u64, u64) {
+    let mut added = 0u64;
+    let mut removed = 0u64;
+    for line in output.lines() {
+        let mut parts = line.splitn(3, '\t');
+        if let (Some(a), Some(r)) = (parts.next(), parts.next()) {
+            added += a.parse::<u64>().unwrap_or(0);
+            removed += r.parse::<u64>().unwrap_or(0);
+        }
+    }
+    (added, removed)
 }
 
 fn get_git_info_subprocess(cwd: &str) -> GitInfo {
@@ -103,6 +196,8 @@ fn try_comb(cwd: &str) -> Option<GitInfo> {
                 lines_added: data.get_i64("lines_added").unwrap_or(0) as u64,
                 lines_removed: data.get_i64("lines_removed").unwrap_or(0) as u64,
                 files_changed: (staged + unstaged) as u32,
+                delta_added: 0,
+                delta_removed: 0,
             })
         }
         Ok(CombResult::Miss) => {
