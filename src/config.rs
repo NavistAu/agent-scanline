@@ -337,7 +337,8 @@ pub fn session_color_defaults(color: Rgb) -> Vec<(String, String)> {
 
 // ─── scanline.theme (put payload) ────────────────────────────────────────────
 
-/// The `scanline.theme` object `collect::put_payload` publishes (spec §3.3's
+/// The `scanline.theme` object `collect::put_payload` builds and
+/// `collect::global_payload` routes to the global put (spec §3.3's
 /// `scanline.theme.<colour>` refs, plan Task 7): the eleven `[colors]`
 /// palette values plus the session colour pair, each as a `#rrggbb` string.
 /// Field names are the same snake_case names [`ColorConfig`] and

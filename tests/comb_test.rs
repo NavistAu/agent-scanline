@@ -1,4 +1,4 @@
-use claude_scanline::collect::{publish_scanline, put_payload};
+use claude_scanline::collect::{global_payload, publish_scanline, put_payload, session_payload};
 use claude_scanline::comb::{CombSource, Fetch, MapSource, Source, fetch_of_error};
 use claude_scanline::config::AppConfig;
 use claude_scanline::values::ScanlineValues;
@@ -140,34 +140,124 @@ fn put_payload_theme_has_expected_hex_values() {
     assert_eq!(payload["theme"]["session_color_dim"], json!("#081018"));
 }
 
-// ─── publish_scanline (dual put, session-keyed) ─────────────────────────────
+// ─── session_payload / global_payload (comb-model-correction plan Task 1) ──
 
-/// spec §3.4 / plan Task 7: one render publishes the identical payload
-/// twice — once under the session-keyed path, once pathless — so the
-/// session slot separates concurrent sessions while the pathless mirror
-/// keeps comb's global slot (what the generated plugin providers read)
-/// current.
+/// Session-relevant fields land in `session_payload`; the global fields
+/// (`rate`, `api_status`, `theme`) and `git` (which leaves the publish
+/// entirely — comb's own git provider owns path-keyed git facts) are
+/// excluded.
 #[test]
-fn publish_scanline_puts_same_payload_session_keyed_and_pathless() {
+fn session_payload_excludes_global_fields_and_git() {
+    let mut values = ScanlineValues::default();
+    values.context.used_pct = 42.5;
+    values.git.branch = Some("main".to_string());
+    let config = AppConfig::default();
+    let local = put_payload(&values, r#"{"a":1}"#, &config);
+
+    let session = session_payload(&local);
+
+    assert_eq!(session["context"]["used_pct"], json!(42.5));
+    assert_eq!(session["stdin"], json!(r#"{"a":1}"#));
+    assert!(session.get("git").is_none());
+    assert!(session.get("rate").is_none());
+    assert!(session.get("api_status").is_none());
+    assert!(session.get("theme").is_none());
+}
+
+/// `global_payload` carries exactly `rate`, `api_status`, and `theme` —
+/// nothing session-relevant, and not `git` either.
+#[test]
+fn global_payload_includes_only_rate_api_status_and_theme() {
+    let mut values = ScanlineValues::default();
+    values.context.used_pct = 42.5;
+    values.git.branch = Some("main".to_string());
+    let config = AppConfig::default();
+    let local = put_payload(&values, "{}", &config);
+
+    let global = global_payload(&local);
+
+    let mut keys: Vec<&str> = global
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort();
+    assert_eq!(keys, vec!["api_status", "rate", "theme"]);
+    assert!(global.get("context").is_none());
+    assert!(global.get("git").is_none());
+    assert!(global.get("stdin").is_none());
+}
+
+/// `session_payload` and `global_payload` partition `put_payload`'s output
+/// with no overlap and no field dropped except `git`.
+#[test]
+fn session_and_global_payloads_partition_the_local_payload_minus_git() {
+    let mut values = ScanlineValues::default();
+    values.git.branch = Some("main".to_string());
+    let config = AppConfig::default();
+    let local = put_payload(&values, "{}", &config);
+
+    let session = session_payload(&local);
+    let global = global_payload(&local);
+
+    let local_keys: std::collections::BTreeSet<&str> = local
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let session_keys: std::collections::BTreeSet<&str> = session
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let global_keys: std::collections::BTreeSet<&str> = global
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+
+    assert!(session_keys.is_disjoint(&global_keys));
+    let mut reunited: std::collections::BTreeSet<&str> =
+        session_keys.union(&global_keys).copied().collect();
+    reunited.insert("git");
+    assert_eq!(reunited, local_keys);
+}
+
+// ─── publish_scanline (session-keyed session put + pathless global put) ────
+
+/// comb-model-correction plan Task 1: a render publishes two DIFFERENT
+/// payloads — the session-filtered one at the session-keyed path, the
+/// global-filtered one pathless. A path-keyed put and a pathless put on the
+/// same provider name land in different slots, so the two payloads need not
+/// (and here, do not) match.
+#[test]
+fn publish_scanline_puts_session_and_global_payloads_at_distinct_slots() {
     let mut values = ScanlineValues::default();
     values.context.used_pct = 42.5;
     let config = AppConfig::default();
-    let payload = put_payload(&values, "{}", &config);
+    let local = put_payload(&values, "{}", &config);
+    let session = session_payload(&local);
+    let global = global_payload(&local);
 
     let mut src = MapSource::default();
-    let (session_ok, latest_ok) = publish_scanline(&mut src, &payload, "/repo/root", "sess-42");
+    let (session_ok, global_ok) =
+        publish_scanline(&mut src, &session, &global, "/repo/root", "sess-42");
 
     assert!(session_ok);
-    assert!(latest_ok);
+    assert!(global_ok);
     assert_eq!(
         src.puts,
         vec![
             (
                 "scanline".to_string(),
-                payload.clone(),
+                session,
                 Some("/repo/root#sess-42".to_string())
             ),
-            ("scanline".to_string(), payload, None),
+            ("scanline".to_string(), global, None),
         ]
     );
 }

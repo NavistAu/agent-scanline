@@ -187,18 +187,21 @@ fn main() {
         Some(e) => debug_log!("comb: connect unavailable ({e})"),
     }
     let local = collect::put_payload(&values, &input, &config);
+    let session_payload = collect::session_payload(&local);
+    let global_payload = collect::global_payload(&local);
     let t_put = Instant::now();
-    let (put_session_ok, put_latest_ok) = collect::publish_scanline(
+    let (put_session_ok, put_global_ok) = collect::publish_scanline(
         &mut comb_source,
-        &local,
+        &session_payload,
+        &global_payload,
         &values.workspace.project_root,
         &values.session.id,
     );
     let put_us = t_put.elapsed().as_micros();
     debug_log!(
-        "comb: put session={} latest={}",
+        "comb: put session={} global={}",
         if put_session_ok { "ok" } else { "failed" },
-        if put_latest_ok { "ok" } else { "failed" }
+        if put_global_ok { "ok" } else { "failed" }
     );
 
     let mut source = CachedSource::new(&mut comb_source);

@@ -643,13 +643,27 @@ fn extract_components(data: &serde_json::Value) -> Vec<(String, String)> {
     results
 }
 
-/// Builds the `scanline.*` put payload: `values` flattened to a JSON object,
-/// plus the raw stdin text under `"stdin"` as a string (spec §6 "Stdin is
-/// republished as a string, not an object" — templates get `scanline.stdin`
-/// as text, not a nested object of Claude Code's own stdin shape), plus
-/// `"theme"` (spec §3.3, plan Task 7): `config`'s `[colors]` palette and the
-/// resolved session colour pair, as `#rrggbb` strings — see
+/// Builds the full `scanline.*` local payload: `values` flattened to a JSON
+/// object, plus the raw stdin text under `"stdin"` as a string (spec §6
+/// "Stdin is republished as a string, not an object" — templates get
+/// `scanline.stdin` as text, not a nested object of Claude Code's own stdin
+/// shape), plus `"theme"` (spec §3.3, plan Task 7): `config`'s `[colors]`
+/// palette and the resolved session colour pair, as `#rrggbb` strings — see
 /// [`Theme`](crate::config::Theme).
+///
+/// This is a superset of both comb puts, not a put payload itself
+/// (comb-model-correction plan Task 1): it is what `main.rs` hands to the
+/// template engine as `local`, so in-process `scanline.*` template
+/// resolution (`template::scanline_local`) can answer any ref regardless of
+/// which comb slot it would end up in — including `scanline.git.*`, which
+/// leaves both actual puts (see [`session_payload`]/[`global_payload`]) but
+/// stays resolvable here because the generated git-widget virtual defaults
+/// (`materialise.rs`'s `expr_git_changes`/`expr_git_branch`) still reference
+/// it; Task 3 re-points those at comb's own `git.*` provider and removes
+/// this remnant. `main.rs` derives the two real put payloads from this
+/// value's output via [`session_payload`]/[`global_payload`], rather than
+/// building them independently, so there is exactly one place that
+/// assembles `values` into JSON.
 pub fn put_payload(
     values: &ScanlineValues,
     raw_stdin: &str,
@@ -670,28 +684,87 @@ pub fn put_payload(
     payload
 }
 
-/// Publishes `payload` under two comb coordinates in one render (spec §3.4,
-/// plan Task 7): a session-keyed slot (`"<project_root>#<session_id>"`) that
-/// separates concurrent sessions sharing one cwd, and a pathless "latest"
-/// mirror of the identical payload. The mirror exists because a path-keyed
-/// put writes only its own slot — the generated plugin providers exec
-/// daemon-side with no session context and read comb's pathless global slot
-/// (`comb eval '{{ scanline.stdin }}'`); without this second put they would
-/// see a stale/empty global slot forever once puts become session-keyed
-/// (spec §3.4's stated "plugin providers see the global slot" limit).
-/// Returns `(session_put_ok, latest_put_ok)`; a failed put degrades
-/// silently here, same as the pre-Task-7 single put — the caller is
-/// expected to debug-log, not abort the render, on `false`.
+/// Top-level keys of [`put_payload`]'s output that are genuinely global —
+/// account/world/config-level data, not scoped to any one session
+/// (decisions of record, 2026-09-02): the 5h/7d rate windows (and, nested
+/// inside `rate`, the credit-balance overage estimate — there is no
+/// separate top-level credits/exchange field), API status, and the
+/// resolved theme palette.
+const GLOBAL_KEYS: &[&str] = &["rate", "api_status", "theme"];
+
+/// The session put's payload (comb-model-correction plan Task 1): every
+/// field of [`put_payload`]'s output except the global fields
+/// ([`GLOBAL_KEYS`]) and `git` — context, model, session identity
+/// (colour/name/agent), workspace (locus path info plus transcript-derived
+/// changes/tool/agent counts, and the lines-added/removed derived from
+/// Claude Code's `cost` stdin field), vim mode, messages, pr/remote-session
+/// info, and the raw stdin string. Filtering by exclusion (rather than an
+/// enumerated allow-list) means a future session-scoped field — e.g. a
+/// later cache-stats field — lands here automatically without a code
+/// change, as long as it isn't added to `GLOBAL_KEYS`.
+///
+/// `git` is excluded even though it stays in `put_payload`'s output — see
+/// that function's doc comment: comb's own git provider is meant to own
+/// path-keyed git facts, so scanline never publishes it (decisions of
+/// record), even though the in-process eval context still needs it until
+/// Task 3.
+pub fn session_payload(local: &serde_json::Value) -> serde_json::Value {
+    filter_object(local, |key| key != "git" && !GLOBAL_KEYS.contains(&key))
+}
+
+/// The global put's payload: exactly the [`GLOBAL_KEYS`] fields. This data
+/// is genuinely global — not a "latest" mirror of the session payload —
+/// which is the whole rationale for a pathless put now that every other put
+/// is session-keyed.
+pub fn global_payload(local: &serde_json::Value) -> serde_json::Value {
+    filter_object(local, |key| GLOBAL_KEYS.contains(&key))
+}
+
+/// Shared filtering helper behind [`session_payload`]/[`global_payload`]:
+/// copies `value`'s top-level object entries whose key passes `keep`.
+/// `value` not being an object (never happens for [`put_payload`]'s output)
+/// yields an empty object rather than panicking.
+fn filter_object(value: &serde_json::Value, keep: impl Fn(&str) -> bool) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    if let Some(obj) = value.as_object() {
+        for (k, v) in obj {
+            if keep(k.as_str()) {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    serde_json::Value::Object(out)
+}
+
+/// Publishes a render's two comb puts (comb-model-correction plan Task 1,
+/// superseding spec §3.4's "identical payload twice" design): `session`
+/// (built by [`session_payload`]) goes to the session-keyed slot
+/// (`"<project_root>#<session_id>"`), which separates concurrent sessions
+/// sharing one cwd; `global` (built by [`global_payload`]) goes to the
+/// pathless slot. The pathless put is no longer a "latest" mirror kept
+/// alive for session-blind daemon-side readers (the plugin subsystem those
+/// readers belonged to is decommissioned in the next task, untouched here)
+/// — it is a separate, smaller payload, because this data (rate windows,
+/// API status, theme) is genuinely global. A path-keyed put and a pathless
+/// put on the same provider name land in different slots: the global slot
+/// holds only `global`'s fields, the session slot only `session`'s — a
+/// reader of one must not expect the other's fields, and that is the
+/// intended model, not a bug.
+///
+/// Returns `(session_put_ok, global_put_ok)`; a failed put degrades
+/// silently here, same as before — the caller is expected to debug-log,
+/// not abort the render, on `false`.
 pub fn publish_scanline(
     source: &mut dyn Source,
-    payload: &serde_json::Value,
+    session: &serde_json::Value,
+    global: &serde_json::Value,
     project_root: &str,
     session_id: &str,
 ) -> (bool, bool) {
     let session_path = format!("{project_root}#{session_id}");
-    let session_ok = source.put("scanline", payload.clone(), Some("5s"), Some(&session_path));
-    let latest_ok = source.put("scanline", payload.clone(), Some("5s"), None);
-    (session_ok, latest_ok)
+    let session_ok = source.put("scanline", session.clone(), Some("5s"), Some(&session_path));
+    let global_ok = source.put("scanline", global.clone(), Some("5s"), None);
+    (session_ok, global_ok)
 }
 
 /// The `~` substitution half of [`shorten_path`], split out so

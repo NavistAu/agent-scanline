@@ -99,8 +99,8 @@ pub fn fetch_of_error(e: &CombError) -> Fetch {
 /// scanline's workspace, not the daemon's cwd or the global slot. `put`'s
 /// path is unrelated to `self.path`: it is supplied explicitly per call by
 /// the caller (`Source::put`'s `path` argument), so `collect::publish_scanline`
-/// can put the same payload once under a session-keyed coordinate and once
-/// pathless (spec §3.4).
+/// can put the session payload under a session-keyed coordinate and the
+/// (distinct) global payload pathless (comb-model-correction plan Task 1).
 pub struct CombSource {
     session: Option<Session>,
     path: Option<String>,
@@ -198,8 +198,9 @@ pub struct MapSource {
     pub data: serde_json::Map<String, serde_json::Value>,
     /// Every `put` this source has received, in call order, as
     /// `(key, data, path)` — lets a test assert both of
-    /// `collect::publish_scanline`'s puts happened with the identical
-    /// payload and only the path differing (spec §3.4, plan Task 7).
+    /// `collect::publish_scanline`'s puts happened, each with its own
+    /// payload (session-filtered at the session-keyed path, global-filtered
+    /// pathless — comb-model-correction plan Task 1).
     pub puts: Vec<(String, serde_json::Value, Option<String>)>,
 }
 
