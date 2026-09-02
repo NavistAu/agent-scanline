@@ -520,8 +520,10 @@ fn context_bar_label_shifts_left_on_marker_collision() {
 #[test]
 fn context_bar_exceeds_200k_no_longer_forces_warning() {
     let palette = ColorConfig::default();
-    // exceeds_200k is no longer read by the widget: no ⚠ prefix, no forced
-    // red fill, and (used_pct well under 65%) no '!' marker either.
+    // exceeds_200k is no longer read by the widget: no ⚠ prefix and no
+    // forced red fill. (The '!' threshold tick is persistent at every
+    // usage level and unrelated to exceeds_200k — asserted separately in
+    // context_bar_marker_persists_below_65_pct.)
     let widget = ContextBarWidget {
         context: ContextValues {
             used_pct: 10.0,
@@ -532,7 +534,9 @@ fn context_bar_exceeds_200k_no_longer_forces_warning() {
     let grid = paint_into(&widget, 20, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(!row0.contains('⚠'), "⚠ prefix should be gone: {row0:?}");
-    assert!(!row0.contains('!'), "no warn marker below 65%: {row0:?}");
+    // The persistent tick sits at the 65% column ((0.65 * 20) = col 13)
+    // regardless of exceeds_200k; the label right-aligns at cols 16..20.
+    assert_eq!(grid.get(13, 0).unwrap().ch, '!');
     // fill colour follows the ordinary threshold, not a forced red.
     assert_eq!(
         grid.get(0, 0).unwrap().style.bg,
