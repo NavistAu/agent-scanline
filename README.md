@@ -201,10 +201,17 @@ consumer that evaluates it — no Rust change, no rebuild:
 ```toml
 # ~/.config/beachcomber/conf.d/20-mine.toml
 [providers.scanline.virtual]
-git_branch = "{{ exec(\"/path/to/claude-scanline\", \"render\", \"span\", \"--fg\", \"#ff00ff\", \"--bold\", \"on \" ~ (git.branch | default(\"\")), timeout_ms=1000) }}"
+git_branch = "{{ (\"on \" ~ (git.branch | default(\"\"))) | fg(\"#ff00ff\") | bold }}"
 ```
 
 The expression is beachcomber's usual `{{ }}` syntax (`comb eval` syntax).
+`fg`/`bg` wrap text in a truecolor SGR escape and `bold`/`dim` in the
+matching attribute — they compose in any order, and an empty string passes
+through untouched, so a conditional segment can stay a plain ternary. That
+is how scanline's own generated defaults paint; every one of them is pure
+jinja and spawns nothing. An override that genuinely needs a subprocess can
+still call `exec(...)` (see [Writing a widget](#writing-a-widget)), but pay
+attention to the cost — it is one process spawn per render, per call.
 `scanline.*` refs resolve straight from scanline's own last-published
 values, no round trip needed, so those keep working even if the beachcomber
 daemon is down; `git.*` (as used above — git isn't published under
@@ -221,8 +228,9 @@ fails to evaluate is a loud, positioned error — same as a broken
 
 `claude-scanline render bar|spark|span` are three generic SGR fragment
 renderers, usable standalone (no scanline config/stdin/cache involved) —
-what the generated default overrides above compose via `exec()`, and handy
-for previewing a fragment before dropping it into a virtual field:
+for a widget written as a shell script, where there is no jinja to compose
+in, and handy for previewing a fragment before dropping it into a virtual
+field:
 
 ```sh
 # a 20-cell usage bar, 65% filled, green

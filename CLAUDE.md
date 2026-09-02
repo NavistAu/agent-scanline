@@ -407,8 +407,9 @@ design) — twelve as of the comb-model-correction batch's Task 4 addendum,
 which split `cache` into the `cache_hit`/`cache_churn` pair (Task 4 itself
 made it eleven, adding the single `cache` to the original ten) —
 skipping any name the user's own `config.toml` already defines. Every
-expression composes `claude-scanline render bar|spark|span` via
-beachcomber's `exec()` jinja function; ten of the twelve do so against
+expression is **pure jinja** — no `exec()`, no process spawn anywhere (see
+"Cost" below) — composing its own SGR escapes through libbeachcomber's
+`fg`/`bg`/`bold`/`dim` filters; ten of the twelve do so against
 bare `scanline.*`/`scanline.theme.*` refs only — resolved in-process from
 the local put payload, never a daemon round trip — while
 `git_changes`/`git_branch` also reference real daemon refs
@@ -446,16 +447,25 @@ cell-for-cell identically to the native it stands in for
 (`tests/generated_equivalence_test.rs`, extended in Task 3 with a
 `git`/`gitstats` `MapSource` fixture now that two of them fetch through
 the daemon-ref path; live-verified against a real isolated daemon in the
-revision's E2E, not just the in-process test harness). **Cost**: not
-small, and not re-measured by this batch (the render-path exec cost
-remains an open operator item — see the handover) — measured on an
-M-series Mac, release build, warm cache (Task 11 E2E, 5-run medians):
-54ms/render with natives vs. 123ms with these defaults active (13-16
-`exec()` spawns for the default two-row layout, which doesn't place
-`cache` — a rate row alone spawns three). Most of the delta is not spawn
-cost itself but `libbeachcomber::exec::run`'s 1ms→10ms doubling poll
-backoff for child collection; a lower poll floor is a `libbeachcomber`
-question, not this generator's.
+revision's E2E, not just the in-process test harness). **Cost**: the
+generated defaults used to paint by spawning this binary again
+(`exec("<abs path>", "render", "bar"|"spark"|"span", …)`) — 21 `exec()`
+sites, 13-16 spawns per render, and ~128ms/render against ~54ms for the
+natives, almost all of it `libbeachcomber::exec::run`'s 1ms→10ms doubling
+poll backoff for child collection rather than spawn cost. 2026-09-03 they
+went **pure jinja**, which closed that gap: the coloured-string primitives
+became one `~`-joined chain of `(segment | fg(colour))` per row, and the
+bars/sparkline a `{%- for -%}` emitting one styled cell per column
+(`materialise::BAR_CELLS` reproduces `widgets::bar::paint_bar`'s cell
+rules). This works because a widget's fragment is ANSI text parsed back
+into cells by `ansi::parse_fragment` either way — an expression only has
+to produce a string that PARSES to the same cells, not the same bytes —
+and because the filters short-circuit an empty segment to nothing at all,
+so a conditional segment stays a plain ternary. Same M-series Mac, release
+build, warm cache, 5-run averages: **128ms → 53ms** on the Task 11 E2E
+fixture, and **186ms → 94ms** live against the operator's real config at
+`COLUMNS=200`, with output byte-identical to the exec-based binary's at
+the same instant.
 
 **Render CLI (`render_cli.rs`, `claude-scanline render bar|spark|span`)**:
 three generic, scanline-agnostic SGR fragment renderers, dispatched
@@ -468,14 +478,16 @@ STR] [--marker N] [--fill-from-right] [--bar-empty/--bar-dark-fg/--bar-label-fg
 #rrggbb]` paints one fill bar. `render spark --width N [--color #rrggbb]
 V...` paints one row of the 4-level sparkline ramp (▁▃▅█), one glyph per
 0-3 value; a bare `-` positional splices whitespace-separated tokens from
-stdin in at that argv position (`stdin=` in an `exec()` call) — how a
-generated default supplies a value count only known at eval time (e.g.
-`api_sparkline`'s per-hour severities). `render span [--fg #rrggbb] [--bg
+stdin in at that argv position (`stdin=` in an `exec()` call) — a value
+count only known at eval time. `render span [--fg #rrggbb] [--bg
 #rrggbb] [--bold] [--dim] TEXT...` paints styled segments concatenated on
 one row, each flag styling the TEXT immediately following it. All three
-are the vocabulary the generated defaults compose (§3.3a) but are
-explicitly generic — extraction to a standalone binary/crate later is
-unforeclosed, so the CLI contract carries nothing scanline-specific.
+were the vocabulary the generated defaults composed until they went pure
+jinja (2026-09-03, see "Cost" above); they stay as a **public surface for
+a widget author writing in a shell script**, where there is no jinja to
+compose in. They are explicitly generic — extraction to a standalone
+binary/crate later is unforeclosed, so the CLI contract carries nothing
+scanline-specific.
 
 **Publish split (`collect::publish_scanline`/`session_payload`/
 `global_payload`/`put_payload`, comb-model-correction plan Task 1,
@@ -534,13 +546,18 @@ never a per-node CSS override (which still applies to it the way it
 applies to any renderable — `color:`/`background-color` still work, they
 just can't re-theme what the jinja expression itself already consulted).
 
-**Upstream dependency**: the deferred/exec path needs beachcomber's
-`exec()` jinja function, landing in the *next* beachcomber release
-(0.10.0-to-be) — not yet on crates.io. `Cargo.toml` is path-patched to the
-exec()-bearing `develop` branch of the sibling `beachcomber` repo
+**Upstream dependency**: the generated defaults need libbeachcomber's
+`fg`/`bg`/`bold`/`dim` jinja filters (and the deferred path still needs
+`exec()`, for a *user's* own virtual field), all landing in the *next*
+beachcomber release (0.10.0-to-be) — not yet on crates.io. `Cargo.toml` is
+path-patched to the `develop` branch of the sibling `beachcomber` repo
 (symlinked, gitignored, at `./beachcomber`) for the duration of this
 development; swapping back to a crates.io `libbeachcomber` pin (and
 scanline's minimum-comb-version bump) is gated on that upstream release.
+Note the filters are needed by whoever *evaluates* a generated expression:
+scanline itself always does (in-process, via the path-patched
+libbeachcomber), but a `comb get scanline.model` against an older daemon
+would fail on the unknown filter — the same 0.10.0 gate.
 
 ### Config surface
 

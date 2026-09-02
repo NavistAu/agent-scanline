@@ -24,15 +24,17 @@
 //! byte-compares a field's effective expression against it to tell a
 //! generated default apart from a user override. [`split_virtual_key`] is
 //! the one src→`(provider, field)` split shared by generation here, the
-//! carve-out's lookup, and its comparison. Every expression composes
-//! `claude-scanline render bar|spark|span` (`render_cli.rs`) via
-//! beachcomber's `exec()` jinja function against `scanline.*`/
-//! `scanline.theme.*` refs the engine resolves in-process from the local put
-//! payload — never a daemon round trip for those refs. Every one of the
+//! carve-out's lookup, and its comparison. Every expression is **pure
+//! jinja** — string composition over `scanline.*`/`scanline.theme.*` refs
+//! the engine resolves in-process from the local put payload (never a
+//! daemon round trip for those refs), coloured by libbeachcomber's
+//! `fg`/`bg`/`bold`/`dim` filters. Not one of them spawns a process; see
+//! "Pure jinja, not `exec()`" in the expression-templates section below.
+//! Every one of the
 //! twelve renders CELL-FOR-CELL identically to the native it stands in for,
 //! which is what `tests/generated_equivalence_test.rs` asserts (three
-//! fixtures × two widths each, against the real binary through `exec()`,
-//! plus a whole-statusline comparison of the real default layout bound
+//! fixtures × two widths each, plus a whole-statusline comparison of the
+//! real default layout bound
 //! through a `CombBinder` against the same layout bound through a
 //! `NativeBinder`); the one residual assumption is named in [`expr_model`]'s
 //! doc.
@@ -103,8 +105,12 @@ fn toml_string(s: &str) -> String {
 /// in `10-scanline.toml` is never mistaken for a user override — see the
 /// module doc; `user_defined_providers` is `comb_config::user_provider_names`,
 /// the equivalent skip source for a whole provider name rather than a
-/// virtual field). `exe` is spliced into every generated expression as
-/// `exec()`'s absolute command path.
+/// virtual field). `exe` is the absolute path a generated expression would
+/// splice in as `exec()`'s command — no expression does today (they are all
+/// pure jinja), but it stays plumbed through: it is the resync trigger and
+/// the carve-out's comparison key, and a future generated default that does
+/// need to spawn something has the `@EXE@` marker waiting for it (see
+/// [`tmpl`]).
 ///
 /// Before returning, the whole text is round-tripped through
 /// `toml::from_str` — an unparsable drop-in would block beachcomber's
@@ -266,8 +272,10 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// `gitstats.*`; Task 4: a new `cache` primitive was added; Task 4 addendum:
 /// `cache` split into the `cache_hit`/`cache_churn` column pair; 2026-09-03:
 /// `git_changes`/`git_branch`/`claude_changes` re-pointed at the glyph-aligned,
-/// parent-based expressions — see `widgets::git`'s module doc).
-/// `resync_if_needed` compares this against the persisted
+/// parent-based expressions — see `widgets::git`'s module doc; 2026-09-03,
+/// second: every one of the twelve went pure jinja, dropping `exec()`
+/// entirely — see the expression-templates section's "Pure jinja, not
+/// `exec()`"). `resync_if_needed` compares this against the persisted
 /// value and treats a mismatch as a regeneration trigger (alongside the exe
 /// path) — otherwise a binary upgrade would never rewrite a generated file
 /// that's already sitting on disk with content `resync_if_needed`'s other
@@ -276,7 +284,7 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// block alone would never regenerate — its now-orphaned `[providers.
 /// <plugin>]` stanzas, or a missing `[providers.gitstats]`, would sit there
 /// forever without this).
-const GENERATOR_VERSION: u32 = 13;
+const GENERATOR_VERSION: u32 = 14;
 
 /// The twelve row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -314,11 +322,13 @@ pub fn split_virtual_key(src: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// A JSON string literal for `exe`'s absolute path, spliced directly into a
-/// generated expression as `exec()`'s first argument. JSON string escaping
-/// (`\"`, `\\`, ...) is valid minijinja double-quoted string syntax too, so
-/// this round-trips exactly for any path — apostrophes included: these are
-/// jinja expressions in TOML strings, not shell words.
+/// A JSON string literal for `exe`'s absolute path, for splicing into a
+/// generated expression as `exec()`'s first argument. No expression uses it
+/// today — every one of the twelve is pure jinja — but it stays with
+/// [`tmpl`]'s `@EXE@` marker as the escaping half of that vocabulary: JSON
+/// string escaping (`\"`, `\\`, ...) is valid minijinja double-quoted string
+/// syntax too, so this round-trips exactly for any path — apostrophes
+/// included: these are jinja expressions in TOML strings, not shell words.
 fn exe_literal(exe: &Path) -> String {
     serde_json::to_string(&exe.to_string_lossy()).expect("a string always serialises")
 }
@@ -326,7 +336,7 @@ fn exe_literal(exe: &Path) -> String {
 // ─── expression templates ───────────────────────────────────────────────────
 //
 // Every primitive below is written in the **template form** of
-// libbeachcomber's one expression syntax (`{%- set -%}` … `{{- exec(…) -}}`),
+// libbeachcomber's one expression syntax (`{%- set -%}` … `{{- … -}}`),
 // not the bare-expression form the first cut used. Three reasons, each of
 // them load-bearing for cell-parity with the natives:
 //
@@ -372,18 +382,38 @@ fn exe_literal(exe: &Path) -> String {
 // primitive they replace used to, unchanged by the split — see
 // `expr_cache_hit`'s own doc.
 //
-// **Cost, and it is not small.** Each `exec()` is one process spawn per
-// render. Seven primitives spawn one apiece; a rate row spawns three (left
-// bar, centre label, right bar) and `api_status` one per component — so the
-// default two-row layout is 13–16 spawns per render rather than the 10 the
-// first cut needed. Measured on an M-series mac, release build, warm cache:
-// ~145ms per render with these defaults against ~44ms with the natives.
-// Most of that ~100ms is NOT spawn cost (a bare `render span` measures
-// ~3.4ms): `libbeachcomber::exec::run` polls the child with a doubling
-// 1ms→10ms backoff, so a ~3ms child is typically collected only on the 7ms
-// tick. Reducing it is a libbeachcomber question (a shorter poll floor, or
-// waiting on the pid), not one this generator can answer — but the operator
-// should know the price before shipping these as the shipped defaults.
+// **Pure jinja, not `exec()`** (2026-09-03). Every expression here composes
+// its own SGR escapes in-process. Nothing below spawns a process.
+//
+// The first cut painted through `exec("<abs path>", "render",
+// "bar"|"spark"|"span", …)` — `render_cli.rs`'s generic fragment renderers,
+// reached by spawning this same binary again. That cost one process per
+// fragment: 21 `exec()` sites across the twelve expressions, 13–16 actual
+// spawns for the default two-row layout, measured at ~128ms per render
+// against ~54ms for the natives. Almost none of that was spawn cost — a
+// bare `render span` measures ~3.4ms standalone — but
+// `libbeachcomber::exec::run` polls a child with a doubling 1ms→10ms
+// backoff, so a ~3ms child is typically only collected on the 7ms tick, and
+// the deferred stage alone accounted for ~92ms of the ~128.
+//
+// What made the conversion possible is that a widget's rendered fragment is
+// ANSI text, parsed back into cells by `ansi::parse_fragment` either way —
+// so an expression only has to produce a string that PARSES to the same
+// cells, not the same bytes. libbeachcomber's `fg`/`bg`/`bold`/`dim` filters
+// emit exactly the SGR forms `grid::sgr_for` does, each closing with a full
+// reset, so segments concatenate with `~` without style leaking across a
+// join, and an empty segment contributes nothing at all (the filters
+// short-circuit on empty input before even parsing their colour) — which is
+// what lets every conditional `("…" if cond else "")` segment stay a plain
+// ternary. The coloured-string primitives are then direct: one `~`-joined
+// chain per row. The bars need one `{%- for -%}` per bar, walking columns
+// and emitting a styled cell each — see [`BAR_CELLS`], which reproduces
+// `widgets::bar::paint_bar`'s cell rules; `api_sparkline` the same, one
+// `(glyph | fg(colour))` per bucket.
+//
+// `render_cli.rs` itself stays: `claude-scanline render bar|spark|span` is a
+// documented public surface for a plugin author writing their own widget in
+// a shell script, where there is no jinja to compose in.
 
 /// The deferral marker for a generated default whose own rendering does NOT
 /// depend on the solved width. Seven of the twelve read `widget.width` for
@@ -397,7 +427,10 @@ const SET_DEFER: &str = "{%- set _w = widget.width -%}";
 
 /// Joins one primitive's template lines into the single-line expression that
 /// goes into the TOML, splicing `exe` (already a quoted string literal) in for
-/// every `@EXE@` marker.
+/// every `@EXE@` marker. No primitive carries that marker any more — all
+/// twelve are pure jinja — so the replacement is a no-op today; it stays as
+/// the vocabulary a future generated default that genuinely must shell out
+/// would use.
 ///
 /// The parts are separate `&str`s purely for readability in this file —
 /// nothing is inserted between them, so the emitted expression is exactly
@@ -409,12 +442,114 @@ fn tmpl(parts: &[&str], exe: &str) -> String {
     parts.concat().replace("@EXE@", exe)
 }
 
-/// The three palette flags every `render bar` call forwards, so a `[colors]`
-/// override reaches a generated bar exactly as it reaches the native's
-/// `ColorConfig`. `context_bar` passes its own `--bar-label-fg` instead (the
-/// native colours the label with the *fill* colour there, not `bar_label_fg`)
-/// and so spells the other two out itself.
-const BAR_PALETTE: &str = "\"--bar-empty\", th.bar_empty, \"--bar-dark-fg\", th.bar_dark_fg, \"--bar-label-fg\", th.bar_label_fg, ";
+/// `widgets::bar::paint_bar` as `{%- for -%}` lines — the shared fill-bar
+/// primitive every generated bar paints through, one styled cell per column,
+/// accumulated into `@O@ns.s` and emitted by the trailing `{{- -}}`.
+///
+/// It reproduces `paint_bar`'s cell rules exactly (see that function's doc):
+/// filled cells get `bg fill, fg bar_dark_fg, bold`; unfilled cells get `bg
+/// bar_empty`, with non-space text (and the marker cell) additionally `fg
+/// bar_label_fg, bold`; past the end of the text every remaining column is a
+/// plain `bar_empty` space with the marker IGNORED — which is why `@O@h`
+/// ("is there a text character for this column at all") gates the first two
+/// arms rather than just selecting the character.
+///
+/// **Column cursor, not character index.** `@O@ns.c` is the column and
+/// `@O@ns.i` the character index; they diverge the moment a width-2
+/// character appears, exactly as `paint_bar`'s own `col`/`idx` do. The
+/// width rule here is one column per character except for the two width-2
+/// glyphs [`expr_model`]'s name field can append (`⚡`, `💭`) — the same
+/// display-width assumption that function's doc already names, now shared
+/// by the painting half. The `{%- if @O@ns.c < @W@ -%}` guard is
+/// `paint_bar`'s `while col < width`: `range(@W@)` is an upper bound on the
+/// iteration count (each pass advances the column by at least one), and the
+/// guard turns the surplus passes into no-ops.
+///
+/// A marker index equal to the bar's own width can never match a column,
+/// which is what lets a caller with no marker pass the width as the index —
+/// see [`dual_bar`]'s doc, where that convention is spelled out.
+const BAR_CELLS: &[&str] = &[
+    "{%- set @O@fl = [@FILLED@, @W@] | min -%}",
+    "{%- set @O@ns = namespace(s=\"\", c=0, i=0) -%}",
+    "{%- for @O@z in range(@W@) -%}",
+    "{%- if @O@ns.c < @W@ -%}",
+    "{%- set @O@t = @T@[@O@ns.i:@O@ns.i + 1] -%}",
+    "{%- set @O@h = @O@t != \"\" -%}",
+    "{%- set @O@m = @O@ns.c == (@MK@) -%}",
+    "{%- set @O@d = (@MC@) if (@O@m and @O@h) else (@O@t if @O@h else \" \") -%}",
+    "{%- set @O@ns.s = @O@ns.s ~ ((@O@d | fg(@FFG@) | bg(@FILL@) | bold) if (@O@h and (@FTEST@)) else ((@O@d | fg(@EFG@) | bg(th.bar_empty) | bold) if (@O@h and (@O@m or (@O@d != \" \"))) else (@O@d | bg(th.bar_empty)))) -%}",
+    "{%- set @O@ns.c = @O@ns.c + (2 if ((@O@d == \"\u{26a1}\") or (@O@d == \"\u{1f4ad}\")) else 1) -%}",
+    "{%- set @O@ns.i = @O@ns.i + 1 -%}",
+    "{%- endif -%}",
+    "{%- endfor -%}",
+    "{{- @O@ns.s -}}",
+];
+
+/// One [`BAR_CELLS`] call site's parameters. `th.bar_empty`/`th.bar_dark_fg`
+/// are baked into the template rather than passed — every bar uses the
+/// palette's own two — while `label_fg` varies (`context_bar` colours label
+/// text with the *fill* colour, not `bar_label_fg`).
+struct BarCells<'a> {
+    /// Prefix for this bar's seven scratch variables, so two bars in one
+    /// template (a rate row's usage and time halves) never collide.
+    o: &'a str,
+    /// Total width, filled-cell count, and fill colour — each an expression
+    /// in the enclosing template. `filled` need not be pre-clamped to `w`;
+    /// the template clamps it, as `paint_bar` does.
+    w: &'a str,
+    filled: &'a str,
+    fill: &'a str,
+    /// Fill grows from the right edge rather than the left.
+    from_right: bool,
+    /// Marker cell index, its glyph (a jinja string literal), and the fg
+    /// override that glyph forces — `None` leaves the marker cell taking
+    /// its region's ordinary fg, which is every caller but `context_bar`.
+    marker: &'a str,
+    marker_char: &'a str,
+    marker_fg: Option<&'a str>,
+    /// The overlay text, and the fg its non-space characters take over the
+    /// UNFILLED region.
+    text: &'a str,
+    label_fg: &'a str,
+}
+
+/// [`BAR_CELLS`] with one call site's parameters substituted in.
+fn bar_cells(b: &BarCells) -> Vec<String> {
+    let (o, w) = (b.o, b.w);
+    let filled_fg = match b.marker_fg {
+        Some(c) => format!("({c} if {o}m else th.bar_dark_fg)"),
+        None => "th.bar_dark_fg".to_string(),
+    };
+    let label = b.label_fg;
+    let empty_fg = match b.marker_fg {
+        Some(c) => format!("({c} if {o}m else {label})"),
+        None => label.to_string(),
+    };
+    let fill_test = if b.from_right {
+        format!("{o}ns.c >= ({w} - {o}fl)")
+    } else {
+        format!("{o}ns.c < {o}fl")
+    };
+    BAR_CELLS
+        .iter()
+        .map(|l| {
+            l.replace("@O@", o)
+                .replace("@W@", w)
+                .replace("@FILLED@", b.filled)
+                .replace("@FILL@", b.fill)
+                .replace("@MK@", b.marker)
+                .replace("@MC@", b.marker_char)
+                .replace("@T@", b.text)
+                .replace("@FFG@", &filled_fg)
+                .replace("@EFG@", &empty_fg)
+                .replace("@FTEST@", &fill_test)
+        })
+        .collect()
+}
+
+/// The pace marker's historical glyph (`▏`), as a jinja string literal —
+/// every bar but `context_bar`'s warning marker uses it.
+const PACE_MARKER: &str = "\"\u{258f}\"";
 
 /// `usage_color` (`config::ColorConfig`) as `{%- set -%}` lines, leaving the
 /// colour in `ucol`. `@P@`/`@TP@` are the usage- and time-percent variable
@@ -488,13 +623,13 @@ const SET_PARSE_ISO: &[&str] = &[
 /// where that convention is spelled out at length) — so `collides` needs no
 /// separate "is a marker even present" guard.
 ///
-/// `--text` is always built to exactly `w` characters (`pstart` leading
+/// `text` is always built to exactly `w` characters (`pstart` leading
 /// spaces, then `label` sliced to `span = pend - pstart` chars, then
 /// trailing spaces out to `w`) — a deliberate uniform shape, not just the
-/// non-colliding case's incidental one: it guarantees `render bar`'s own
-/// per-column walk (`widgets::bar::paint_bar`) never runs past the end of
-/// `--text` before reaching `mcol`, which matters because `paint_bar` only
-/// honours `--marker` on a column it still has a `--text` character for —
+/// non-colliding case's incidental one: it guarantees [`BAR_CELLS`]'
+/// per-column walk (`widgets::bar::paint_bar`'s, reproduced) never runs past
+/// the end of the text before reaching `mcol`, which matters because that
+/// walk only honours the marker on a column it still has a text character for —
 /// past the end of a too-short string it silently falls back to a plain
 /// `bar_empty` cell, marker included. Slicing `label` to `span` (rather than
 /// splicing it in whole) reproduces the native's own truncation for a bar
@@ -502,27 +637,40 @@ const SET_PARSE_ISO: &[&str] = &[
 /// `i < pct_end`, so a label that would overhang `pend` loses its tail in
 /// the native too, not just at the marker's own cell.
 fn expr_context_bar(exe: &str) -> String {
-    tmpl(
-        &[
-            "{%- set w = widget.width -%}",
-            "{%- set c = scanline.context -%}",
-            "{%- set th = scanline.theme -%}",
-            "{%- set p = c.used_pct | float -%}",
-            "{%- set col = th.green if p < 50 else (th.orange if p <= 80 else th.red) -%}",
-            "{%- set filled = [((p / 100 * w) | round | int), w] | min -%}",
-            "{%- set label = (\"%.0f\" | format(p)) ~ \"% \" -%}",
-            "{%- set pl = label | length -%}",
-            "{%- set mcol = ([((65.0 / 100 * w) | int), w - 1] | min) if (w > 0) else w -%}",
-            "{%- set right_start = [0, w - pl] | max -%}",
-            "{%- set collides = (mcol >= right_start) and (mcol < w) -%}",
-            "{%- set pstart = ([mcol - pl, 0] | max) if collides else right_start -%}",
-            "{%- set pend = mcol if collides else w -%}",
-            "{%- set lbl = label[0:(pend - pstart)] -%}",
-            "{%- set text = (\" \" * pstart) ~ lbl ~ (\" \" * ([0, w - pend] | max)) -%}",
-            "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", w, \"--filled\", filled, \"--fill\", col, \"--bar-empty\", th.bar_empty, \"--bar-dark-fg\", th.bar_dark_fg, \"--bar-label-fg\", col, \"--text\", text, \"--marker\", mcol, \"--marker-char\", \"!\", \"--marker-fg\", th.red, timeout_ms=1000) -}}",
-        ],
-        exe,
-    )
+    let mut parts: Vec<String> = [
+        "{%- set w = widget.width -%}",
+        "{%- set c = scanline.context -%}",
+        "{%- set th = scanline.theme -%}",
+        "{%- set p = c.used_pct | float -%}",
+        "{%- set col = th.green if p < 50 else (th.orange if p <= 80 else th.red) -%}",
+        "{%- set filled = [((p / 100 * w) | round | int), w] | min -%}",
+        "{%- set label = (\"%.0f\" | format(p)) ~ \"% \" -%}",
+        "{%- set pl = label | length -%}",
+        "{%- set mcol = ([((65.0 / 100 * w) | int), w - 1] | min) if (w > 0) else w -%}",
+        "{%- set right_start = [0, w - pl] | max -%}",
+        "{%- set collides = (mcol >= right_start) and (mcol < w) -%}",
+        "{%- set pstart = ([mcol - pl, 0] | max) if collides else right_start -%}",
+        "{%- set pend = mcol if collides else w -%}",
+        "{%- set lbl = label[0:(pend - pstart)] -%}",
+        "{%- set text = (\" \" * pstart) ~ lbl ~ (\" \" * ([0, w - pend] | max)) -%}",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    parts.extend(bar_cells(&BarCells {
+        o: "b",
+        w: "w",
+        filled: "filled",
+        fill: "col",
+        from_right: false,
+        marker: "mcol",
+        marker_char: "\"!\"",
+        marker_fg: Some("th.red"),
+        text: "text",
+        label_fg: "col",
+    }));
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    tmpl(&refs, exe)
 }
 
 /// `scanline.model` (width-deferred). Reproduces `widgets::context::
@@ -599,12 +747,18 @@ fn expr_model(exe: &str) -> String {
         .iter()
         .map(|s| s.to_string()),
     );
-    parts.push(format!(
-        "{}{}{}",
-        "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", w, \"--filled\", filled, \"--fill\", col, \"--marker\", (mk if hasmk else w), ",
-        BAR_PALETTE,
-        "\"--text\", text, timeout_ms=1000) -}}"
-    ));
+    parts.extend(bar_cells(&BarCells {
+        o: "b",
+        w: "w",
+        filled: "filled",
+        fill: "col",
+        from_right: false,
+        marker: "mk if hasmk else w",
+        marker_char: PACE_MARKER,
+        marker_fg: None,
+        text: "text",
+        label_fg: "th.bar_label_fg",
+    }));
     parts.extend(
         [
             "{%- else -%}",
@@ -616,7 +770,7 @@ fn expr_model(exe: &str) -> String {
             "{%- set ag = s.agent -%}",
             "{%- set agn = \"\" if (not ag) else (ag if ((ag | length) <= 8) else (ag[0:7] ~ \"\u{2026}\")) -%}",
             "{%- set sn = s.name -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", name, \"--dim\", tag, ((\" \" ~ agn) if ag else \"\"), (\" \" if sn else \"\"), \"--bold\", (sn if sn else \"\"), timeout_ms=1000) -}}",
+            "{{- name ~ (tag | dim) ~ ((\" \" ~ agn) if ag else \"\") ~ (\" \" if sn else \"\") ~ ((sn if sn else \"\") | bold) -}}",
             "{%- endif -%}",
         ]
         .iter()
@@ -658,14 +812,14 @@ const RATE_PREAMBLE: &[&str] = &[
     "{%- set scol = (lw > 0) and (stp > 0) and (smk >= sst) and (smk < (sst + spl)) -%}",
 ];
 
-/// `paint_dual_bar` (`widgets::rate`) as three `exec()` calls concatenated:
-/// the right-to-left usage bar with its pace marker, the `  LABEL  ` centre
+/// `paint_dual_bar` (`widgets::rate`) as three fragments concatenated: the
+/// right-to-left usage bar with its pace marker, the `  LABEL  ` centre
 /// strip, and the left-to-right time bar. Concatenating fragments is sound
-/// because `CellGrid::to_ansi_rows` opens every non-default run with
-/// `\x1b[0m` and closes the row with one, so no style leaks across a join.
+/// because every `fg`/`bg`/`bold` filter closes its segment with `\x1b[0m`,
+/// so no style leaks across a join.
 ///
-/// `--marker` has no "absent" spelling, so a row with no pace marker passes
-/// the bar's own width as the index: `paint_bar` only ever compares the
+/// The marker index has no "absent" spelling, so a row with no pace marker
+/// passes the bar's own width as the index: a bar only ever compares the
 /// marker against columns `0..width`, so an index *equal to* the width can
 /// never match. `@P@`/`@R@`/`@TP@` are the usage-percent, remaining-seconds
 /// and time-percent variable names; `@L@` is the two-character row label.
@@ -701,22 +855,31 @@ fn dual_bar(pct: &str, rem: &str, tp: &str, label: &str) -> Vec<String> {
         "{%- set rtext = \" \" ~ bts ~ (\" \" * ([0, ([0, rw - 1] | max) - (bts | length)] | max)) -%}"
             .to_string(),
     );
-    parts.push(format!(
-        "{}{}{}",
-        "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", lw, \"--filled\", lfill, \"--fill\", ucol, \"--fill-from-right\", \"--marker\", (mk if hasmk else lw), ",
-        BAR_PALETTE,
-        "\"--text\", ltext, timeout_ms=1000) -}}"
-    ));
-    parts.push(
-        "{{- exec(@EXE@, \"render\", \"span\", \"--bg\", th.bar_empty, \"--fg\", th.bar_label_fg, \"--bold\", \"  @L@  \", timeout_ms=1000) -}}"
-            .to_string(),
-    );
-    parts.push(format!(
-        "{}{}{}",
-        "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", rw, \"--filled\", rfill, \"--fill\", tcol, \"--marker\", rw, ",
-        BAR_PALETTE,
-        "\"--text\", rtext, timeout_ms=1000) -}}"
-    ));
+    parts.extend(bar_cells(&BarCells {
+        o: "ba",
+        w: "lw",
+        filled: "lfill",
+        fill: "ucol",
+        from_right: true,
+        marker: "mk if hasmk else lw",
+        marker_char: PACE_MARKER,
+        marker_fg: None,
+        text: "ltext",
+        label_fg: "th.bar_label_fg",
+    }));
+    parts.push("{{- (\"  @L@  \" | fg(th.bar_label_fg) | bg(th.bar_empty) | bold) -}}".to_string());
+    parts.extend(bar_cells(&BarCells {
+        o: "bb",
+        w: "rw",
+        filled: "rfill",
+        fill: "tcol",
+        from_right: false,
+        marker: "rw",
+        marker_char: PACE_MARKER,
+        marker_fg: None,
+        text: "rtext",
+        label_fg: "th.bar_label_fg",
+    }));
     parts
         .into_iter()
         .map(|l| {
@@ -728,7 +891,7 @@ fn dual_bar(pct: &str, rem: &str, tp: &str, label: &str) -> Vec<String> {
         .collect()
 }
 
-/// `paint_overage_bar` (`widgets::rate`) as two `exec()` calls: the red bold
+/// `paint_overage_bar` (`widgets::rate`) as two fragments: the red bold
 /// `OVER…` label, then a green elapsed-time bar with the remaining time
 /// CENTRED in it (Rust's `{:^n}` puts the odd column on the right, which the
 /// `ogap // 2` split reproduces).
@@ -752,17 +915,23 @@ fn overage_bar() -> Vec<String> {
             "{%- set ogap = orw - (ots | length) -%}",
             "{%- set olp = [0, ogap // 2] | max -%}",
             "{%- set otext = (\" \" * olp) ~ ots ~ (\" \" * ([0, ogap - olp] | max)) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.red, \"--bold\", lbl, timeout_ms=1000) -}}",
+            "{{- (lbl | fg(th.red) | bold) -}}",
         ]
         .iter()
         .map(|s| s.to_string()),
     );
-    parts.push(format!(
-        "{}{}{}",
-        "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", orw, \"--filled\", ofill, \"--fill\", th.green, \"--marker\", orw, ",
-        BAR_PALETTE,
-        "\"--text\", otext, timeout_ms=1000) -}}"
-    ));
+    parts.extend(bar_cells(&BarCells {
+        o: "bc",
+        w: "orw",
+        filled: "ofill",
+        fill: "th.green",
+        from_right: false,
+        marker: "orw",
+        marker_char: PACE_MARKER,
+        marker_fg: None,
+        text: "otext",
+        label_fg: "th.bar_label_fg",
+    }));
     parts
 }
 
@@ -832,8 +1001,9 @@ fn expr_rate_7d(exe: &str) -> String {
 ///
 /// A tree that is neither dirty nor has any changed lines, with no parent
 /// delta either, renders as a genuinely EMPTY row (zero cells) — `show`/
-/// `showdelta` both false leaves every argument to the one `exec()` call
-/// below an empty string.
+/// `showdelta` both false leaves every segment of the chain below an empty
+/// string, and `fg` short-circuits an empty segment to nothing at all rather
+/// than a stray escape pair.
 fn expr_git_changes(exe: &str) -> String {
     tmpl(
         &[
@@ -849,7 +1019,7 @@ fn expr_git_changes(exe: &str) -> String {
             "{%- set da = git.lines_added_parent | default(0) | int -%}",
             "{%- set dr = git.lines_removed_parent | default(0) | int -%}",
             "{%- set showdelta = (not show) and ((da > 0) or (dr > 0)) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.yellow, (\"\u{25cf} \" if dot else \"\"), \"--fg\", th.green, ((\"+\" ~ la ~ \"/\" ~ fc) if stats else \"\"), (\" \" if stats else \"\"), \"--fg\", th.red, ((\"-\" ~ lr ~ \"/\" ~ fc) if stats else \"\"), \"--fg\", th.blue, (\"\u{e0a0} \" if showdelta else \"\"), \"--fg\", th.green, ((\"+\" ~ da) if showdelta else \"\"), (\" \" if showdelta else \"\"), \"--fg\", th.red, ((\"-\" ~ dr) if showdelta else \"\"), timeout_ms=1000) -}}",
+            "{{- ((\"\u{25cf} \" if dot else \"\") | fg(th.yellow)) ~ (((\"+\" ~ la ~ \"/\" ~ fc) if stats else \"\") | fg(th.green)) ~ (\" \" if stats else \"\") ~ (((\"-\" ~ lr ~ \"/\" ~ fc) if stats else \"\") | fg(th.red)) ~ ((\"\u{e0a0} \" if showdelta else \"\") | fg(th.blue)) ~ (((\"+\" ~ da) if showdelta else \"\") | fg(th.green)) ~ (\" \" if showdelta else \"\") ~ (((\"-\" ~ dr) if showdelta else \"\") | fg(th.red)) -}}",
         ],
         exe,
     )
@@ -894,9 +1064,9 @@ fn expr_git_branch(exe: &str) -> String {
             "{%- set post = (parts[1] if ((parts | length) > 1) else \"\") if inb else \"\" -%}",
             "{%- set tail = (wt != \"\") and (not inb) -%}",
             "{%- set showp = (bp != \"\") and (bp != br) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.purple, \"\u{e0a0}\", \"--fg\", th.cyan, (\"\u{2325}\" if (wt != \"\") else \"\"), (\" \" if (wt == \"\") else \"\"), \"--fg\", th.purple, pre, \"--fg\", th.cyan, (wt if inb else \"\"), \"--fg\", th.purple, post, ((\" +\" ~ ahead ~ \"\u{2191}\") if (ahead > 0) else \"\"), ((\" -\" ~ behind ~ \"\u{2193}\") if (behind > 0) else \"\"), (\" \" if tail else \"\"), \"--fg\", th.cyan, (wt if tail else \"\"), \"--fg\", th.blue, ((\" (\" ~ bp ~ \")\") if showp else \"\"), timeout_ms=1000) -}}",
+            "{{- (\"\u{e0a0}\" | fg(th.purple)) ~ ((\"\u{2325}\" if (wt != \"\") else \"\") | fg(th.cyan)) ~ (\" \" if (wt == \"\") else \"\") ~ (pre | fg(th.purple)) ~ ((wt if inb else \"\") | fg(th.cyan)) ~ (post | fg(th.purple)) ~ ((\" +\" ~ ahead ~ \"\u{2191}\") if (ahead > 0) else \"\") ~ ((\" -\" ~ behind ~ \"\u{2193}\") if (behind > 0) else \"\") ~ (\" \" if tail else \"\") ~ ((wt if tail else \"\") | fg(th.cyan)) ~ (((\" (\" ~ bp ~ \")\") if showp else \"\") | fg(th.blue)) -}}",
             "{%- elif wt != \"\" -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.cyan, (\"\u{2325}\" ~ wt), timeout_ms=1000) -}}",
+            "{{- ((\"\u{2325}\" ~ wt) | fg(th.cyan)) -}}",
             "{%- endif -%}",
         ],
         exe,
@@ -930,7 +1100,7 @@ fn expr_claude_changes(exe: &str) -> String {
             "{%- set ag = ws.running_agents > 0 -%}",
             "{%- set show = stats or tool or ag -%}",
             "{%- set sp = [\"\u{25d0}\", \"\u{25d3}\", \"\u{25d1}\", \"\u{25d2}\"][scanline.now % 4] -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", (\"\u{270e} \" if show else \"\"), \"--fg\", th.green, ((\"+\" ~ ws.lines_added) if stats else \"\"), (\" \" if stats else \"\"), \"--fg\", th.red, ((\"-\" ~ ws.lines_removed) if stats else \"\"), (\" \" if (tool and stats) else \"\"), \"--fg\", th.blue, ((sp ~ \" \" ~ tool) if tool else \"\"), (\" \" if (ag and (stats or tool)) else \"\"), ((\"\u{23f3}\" ~ ws.running_agents) if ag else \"\"), timeout_ms=1000) -}}",
+            "{{- (\"\u{270e} \" if show else \"\") ~ (((\"+\" ~ ws.lines_added) if stats else \"\") | fg(th.green)) ~ (\" \" if stats else \"\") ~ (((\"-\" ~ ws.lines_removed) if stats else \"\") | fg(th.red)) ~ (\" \" if (tool and stats) else \"\") ~ (((sp ~ \" \" ~ tool) if tool else \"\") | fg(th.blue)) ~ (\" \" if (ag and (stats or tool)) else \"\") ~ ((\"\u{23f3}\" ~ ws.running_agents) if ag else \"\") -}}",
         ],
         exe,
     )
@@ -964,7 +1134,7 @@ fn expr_cwd(exe: &str) -> String {
             "{%- set fits = (full | length) <= w -%}",
             "{%- set proj = ws.path_full if fits else ws.path -%}",
             "{%- set sub = sd if fits else short -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.dir, proj, \"--fg\", (th.cyan if ws.in_worktree else th.dir), \"--dim\", ((\"/\" ~ sub) if sd else \"\"), timeout_ms=1000) -}}",
+            "{{- (proj | fg(th.dir)) ~ (((\"/\" ~ sub) if sd else \"\") | fg(th.cyan if ws.in_worktree else th.dir) | dim) -}}",
         ],
         exe,
     )
@@ -1008,7 +1178,7 @@ fn expr_cache_hit(exe: &str) -> String {
             "{%- set show = not (c.hit_pct is none) -%}",
             "{%- set hp = (c.hit_pct | float) if show else 0.0 -%}",
             "{%- set col = th.green if (hp >= 80) else (th.orange if (hp >= 50) else th.red) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--dim\", (\"\u{25b9}\" if show else \"\"), \"--fg\", col, (((\"%.0f\" | format(hp)) ~ \"%\") if show else \"\"), timeout_ms=1000) -}}",
+            "{{- ((\"\u{25b9}\" if show else \"\") | dim) ~ (((((\"%.0f\" | format(hp)) ~ \"%\") if show else \"\")) | fg(col)) -}}",
         ],
         exe,
     )
@@ -1030,7 +1200,7 @@ fn expr_cache_churn(exe: &str) -> String {
             "{%- set show = not (c.churn is none) -%}",
             "{%- set chn = (c.churn | int) if show else 0 -%}",
             "{%- set abbr = ((\"%.1f\" | format(chn / 1000000.0)) ~ \"M\") if (chn >= 1000000) else (((\"%.1f\" | format(chn / 1000.0)) ~ \"k\") if (chn >= 1000) else (chn ~ \"\")) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--dim\", ((\"+\" ~ abbr) if show else \"\"), timeout_ms=1000) -}}",
+            "{{- (((\"+\" ~ abbr) if show else \"\") | dim) -}}",
         ],
         exe,
     )
@@ -1038,17 +1208,17 @@ fn expr_cache_churn(exe: &str) -> String {
 
 /// `scanline.api_sparkline` (width-deferred): `widgets::api_status::
 /// paint_sparkline_row`, buckets and all — the first cut could only emit a
-/// fixed row of quiet cells because a bare expression can neither loop over
-/// `incidents` nor spell out a `--width`-long argument list.
+/// fixed row of quiet cells because a bare expression cannot loop over
+/// `incidents`.
 ///
-/// Two things make it expressible here. `{%- for -%}` walks the incidents
+/// `{%- for -%}` is what makes it expressible: one loop walks the incidents
 /// (parsing each ISO timestamp inline, see [`SET_PARSE_ISO`]) into a list of
-/// `[rank, first_bucket, last_bucket]` triples, then walks the buckets
-/// resolving each cell's severity — the same `max(rank)` overlap rule
-/// `build_hourly_buckets` applies, arrived at from the other side. And
-/// `render spark`'s `-` positional splices the resulting value stream in from
-/// stdin, which is what lets one `exec()` carry a cell count that is only
-/// known at evaluation time.
+/// `[rank, first_bucket, last_bucket]` triples, and a second walks the
+/// buckets, resolving each cell's severity — the same `max(rank)` overlap
+/// rule `build_hourly_buckets` applies, arrived at from the other side — and
+/// appending one `(glyph | fg(colour))` per bucket. The glyph ramp is
+/// `widgets::api_status::spark_glyph`'s, spelled out: `▁ ▃ ▅ █` for ranks
+/// 0-3.
 fn expr_api_sparkline(exe: &str) -> String {
     let mut parts: Vec<String> = vec![
         "{%- set w = widget.width -%}".to_string(),
@@ -1091,9 +1261,10 @@ fn expr_api_sparkline(exe: &str) -> String {
             "{%- if (e[0] > b.r) and (i >= e[1]) and (i <= e[2]) -%}{%- set b.r = e[0] -%}{%- endif -%}",
             "{%- endfor -%}",
             "{%- set c = th.green if b.r == 0 else (th.yellow if b.r == 1 else (th.orange if b.r == 2 else th.red)) -%}",
-            "{%- set out.s = out.s ~ \" --color \" ~ c ~ \" \" ~ b.r -%}",
+            "{%- set g = \"\u{2581}\" if b.r == 0 else (\"\u{2583}\" if b.r == 1 else (\"\u{2585}\" if b.r == 2 else \"\u{2588}\")) -%}",
+            "{%- set out.s = out.s ~ (g | fg(c)) -%}",
             "{%- endfor -%}",
-            "{{- exec(@EXE@, \"render\", \"spark\", \"--width\", w, \"-\", stdin=out.s, timeout_ms=1000) -}}",
+            "{{- out.s -}}",
         ]
         .iter()
         .map(|s| s.to_string()),
@@ -1111,11 +1282,11 @@ fn expr_api_sparkline(exe: &str) -> String {
 /// label API's status as claude.ai's.
 ///
 /// The compact variant's one trailing plain space is emitted as literal
-/// template text rather than a fourth `exec()`. That is sound, not a
-/// shortcut: every preceding fragment ends with `\x1b[0m` (each section's
-/// cells carry a background, so `to_ansi_rows` always closes the row), so the
-/// literal space parses back as a default-styled cell — which is exactly what
-/// `paint_status_compact` writes there.
+/// template text, unstyled. That is sound, not a shortcut: every preceding
+/// section ends with `\x1b[0m` (each carries a background, so its `bg`
+/// filter always closes it), so the literal space parses back as a
+/// default-styled cell — which is exactly what `paint_status_compact` writes
+/// there.
 fn expr_api_status(exe: &str) -> String {
     let section_color = SET_STATUS_COLOR.replace("@S@", "c[1]");
     tmpl(
@@ -1128,13 +1299,13 @@ fn expr_api_status(exe: &str) -> String {
             &section_color,
             "{%- set icon = \"\u{25cf}\" if c[0] == \"claude.ai\" else (\"\u{25c6}\" if c[0] == \"API\" else (\"\u{25a0}\" if c[0] == \"CC\" else \"\u{25cf}\")) -%}",
             "{%- set abbr = \"WEB\" if c[0] == \"claude.ai\" else (\"API\" if c[0] == \"API\" else (\"CLI\" if c[0] == \"CC\" else c[0])) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--bg\", col, \"--fg\", th.bar_dark_fg, \"--bold\", (\"  \" ~ icon ~ abbr ~ \"  \"), timeout_ms=1000) -}}",
+            "{{- ((\"  \" ~ icon ~ abbr ~ \"  \") | fg(th.bar_dark_fg) | bg(col) | bold) -}}",
             "{%- endfor -%}",
             "{%- else -%}",
             "{%- for c in comps -%}",
             &section_color,
             "{%- set ch = \"W\" if c[0] == \"claude.ai\" else (\"A\" if c[0] == \"API\" else (\"C\" if c[0] == \"CC\" else (c[0][0] | upper))) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--bg\", col, \"--fg\", th.bar_dark_fg, \"--bold\", (\" \" ~ ch), timeout_ms=1000) -}}",
+            "{{- ((\" \" ~ ch) | fg(th.bar_dark_fg) | bg(col) | bold) -}}",
             "{%- endfor -%}",
             "{%- if comps %} {% endif -%}",
             "{%- endif -%}",
@@ -1228,9 +1399,13 @@ pub fn generated_path() -> Option<PathBuf> {
 #[derive(Default, Serialize, Deserialize)]
 pub struct ResyncState {
     /// `std::env::current_exe()` as of the last resync — a regeneration
-    /// trigger: the generated virtual fields embed this path as `exec()`'s
-    /// command, so a binary that's moved (or a fresh install at a new path)
-    /// must rewrite it even though nothing else changed.
+    /// trigger, kept for a generated virtual field that embeds this path as
+    /// `exec()`'s command, so a binary that's moved (or a fresh install at a
+    /// new path) rewrites it even though nothing else changed. No generated
+    /// default embeds it today (all twelve are pure jinja), which makes this
+    /// trigger inert-but-harmless rather than wrong: it fires a regeneration
+    /// that produces identical bytes, and `write_if_changed` then does
+    /// nothing.
     pub exe_path: Option<PathBuf>,
     /// [`GENERATOR_VERSION`] as of the last resync — a regeneration trigger:
     /// a binary upgrade that only fixes a generated expression's text (or

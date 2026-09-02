@@ -445,31 +445,45 @@ fn broken_user_override_aborts_with_a_positioned_error() {
     );
 }
 
+/// A put payload whose theme carries an unparseable colour, so any generated
+/// default that colours a non-empty segment (`| fg(th.…)`) fails to evaluate.
+///
+/// This is the lever the two carve-out tests below use to force a *generated*
+/// expression to fail. It replaced pointing `exec()` at a nonexistent binary,
+/// which stopped failing anything once the generated defaults went pure-jinja
+/// and spawn nothing at all. `fg`/`bg` raise on an unparseable colour by
+/// design (libbeachcomber `filters.rs`) — a typo'd colour must be visible —
+/// which makes it the one reliable failure a payload alone can provoke.
+fn poisoned_theme(mut payload: serde_json::Value) -> serde_json::Value {
+    payload["theme"]["purple"] = serde_json::json!("not-a-colour");
+    payload
+}
+
 #[test]
 fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
-    // The real generated file, written for an exe path that doesn't exist:
-    // every expression's `exec()` fails to spawn. Provenance (the generated
-    // filename) plus byte equality against `generated_virtual_stanza` is the
-    // carve-out — the statusline must fall back to the native silently.
+    // The real generated file, evaluated against a payload whose theme
+    // carries an unparseable colour: `git_branch`'s `| fg(th.purple)` raises,
+    // so the expression fails. Provenance (the generated filename) plus byte
+    // equality against `generated_virtual_stanza` is the carve-out — the
+    // statusline must fall back to the native silently.
     let dir = tempfile::TempDir::new().unwrap();
     let conf_d = dir.path().join("conf.d");
     std::fs::create_dir_all(&conf_d).unwrap();
-    let bogus = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
+    let exe = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
     let content = materialise::generate(
-        &bogus,
+        &exe,
         &std::collections::BTreeSet::new(),
         &std::collections::BTreeSet::new(),
     );
-    std::fs::write(conf_d.join("10-scanline.toml"), content).unwrap();
+    std::fs::write(conf_d.join("10-scanline.toml"), &content).unwrap();
 
     let values = values_with_branch();
-    let local = collect::put_payload(&values, "", &AppConfig::default());
-    // `git_branch`'s generated default now reads `git.branch` from the
-    // daemon (Task 3) — populate it so the expression actually reaches its
-    // `exec()` (and so fails on the bogus exe) instead of evaluating to an
-    // empty string without ever spawning anything.
+    let local = poisoned_theme(collect::put_payload(&values, "", &AppConfig::default()));
+    // `git_branch`'s generated default reads `git.branch` from the daemon
+    // (Task 3) — populate it so the expression actually reaches the colour
+    // filter that fails, instead of evaluating to an empty string.
     let mut source = source_with_branch();
-    let templates = engine_for(dir.path()).with_exe(bogus);
+    let templates = engine_for(dir.path()).with_exe(exe);
 
     // EVERY generated default references `widget.width` (the generated-default
     // contract — see `materialise`'s module doc), so `resolve` answers
@@ -504,7 +518,7 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
             panic!("the carve-out fired but handed back no native to fall back to")
         }
         DeferredOutcome::Evaluated(_) => {
-            panic!("a bogus exe cannot have evaluated — the carve-out did not fire")
+            panic!("an unparseable theme colour cannot have evaluated — the carve-out did not fire")
         }
     }
 
@@ -520,11 +534,23 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
     assert_eq!(out.rows.len(), 1);
 
     // The other half of the carve-out, and the proof the definition above is
-    // really being found and evaluated rather than silently absent: pin a
-    // *different* exe, so the same generated file no longer byte-equals what
-    // this binary would generate, and the identical failure becomes loud.
-    let mismatched =
-        engine_for(dir.path()).with_exe(std::path::PathBuf::from("/nonexistent/other"));
+    // really being found and evaluated rather than silently absent: the same
+    // file with one whitespace-only hand edit in every expression, so it no
+    // longer byte-equals what this binary would generate, and the identical
+    // failure becomes loud.
+    let edited = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir_all(edited.path().join("conf.d")).unwrap();
+    std::fs::write(
+        edited.path().join("conf.d").join("10-scanline.toml"),
+        content.replace(
+            "{%- set th = scanline.theme -%}",
+            "{%- set th  = scanline.theme -%}",
+        ),
+    )
+    .unwrap();
+    let mismatched = engine_for(edited.path()).with_exe(std::path::PathBuf::from(
+        "/nonexistent/claude-scanline-bogus",
+    ));
     let mut binder = CombBinder {
         values: &values,
         local,
@@ -546,8 +572,8 @@ fn user_authored_copy_of_a_generated_default_is_loud() {
     // Asserted at `resolve_deferred` because every generated default now
     // references `widget.width` — see the sibling test above.
     let dir = tempfile::TempDir::new().unwrap();
-    let bogus = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
-    let expr = materialise::generated_virtual_stanza("scanline", "git_branch", &bogus).unwrap();
+    let exe = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
+    let expr = materialise::generated_virtual_stanza("scanline", "git_branch", &exe).unwrap();
     let mut table = toml::value::Table::new();
     let mut virt = toml::value::Table::new();
     virt.insert("git_branch".to_string(), toml::Value::String(expr));
@@ -563,12 +589,12 @@ fn user_authored_copy_of_a_generated_default_is_loud() {
     .unwrap();
 
     let values = values_with_branch();
-    let local = collect::put_payload(&values, "", &AppConfig::default());
+    let local = poisoned_theme(collect::put_payload(&values, "", &AppConfig::default()));
     // Same reasoning as the sibling test above: the copied expression must
-    // actually reach its `exec()` (and fail on the bogus exe) for this to
-    // prove anything about provenance rather than about an unresolved ref.
+    // actually reach the colour filter that fails for this to prove anything
+    // about provenance rather than about an unresolved ref.
     let mut source = source_with_branch();
-    let templates = engine_for(dir.path()).with_exe(bogus);
+    let templates = engine_for(dir.path()).with_exe(exe);
     let mut binder = CombBinder {
         values: &values,
         local,
