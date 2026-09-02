@@ -44,12 +44,11 @@ Claude Code JSON (stdin)
                        stdin data itself, all in one pass)
     → render.rs      (the pipeline: markup + stylesheet parse, bind,
                        cascade, taffy solve, paint — see below)
-      → markup.rs        (layout.html → Node tree, six whitelisted tags)
+      → markup.rs        (layout.html → Node tree, five whitelisted tags)
       → bind.rs          (resolves every <widget>, renders every <text>
-                           template, expands every <widgets-auto/> — must
-                           run before the cascade, which needs to know
-                           which widgets collapsed; load-bearing order, not
-                           incidental)
+                           template — must run before the cascade, which
+                           needs to know which widgets collapsed;
+                           load-bearing order, not incidental)
       → style/*          (style.css + inline style="" → cascade → StyledTree)
       → layout.rs::solve  (StyledTree → taffy flexbox solve → absolute Rects)
       → widgets/*        (native widget registry: measure + paint per src)
@@ -101,8 +100,12 @@ the missing half.
 ### The layout engine (`render.rs`, `markup.rs`, `style/`, `layout.rs`, `grid.rs`, `paint.rs`)
 
 `render::render` runs the pipeline once per statusline: parse `layout.html`
-(`markup::parse_layout`, six tags — `statusline`, `row`, `box`, `widget`,
-`text`, `widgets-auto`) and `style.css` (`style::parse::parse_stylesheet`),
+(`markup::parse_layout`, five tags — `statusline`, `row`, `box`, `widget`,
+`text`; `widgets-auto` was a sixth until comb-model-correction plan Task 2
+deleted it along with the plugin-discovery subsystem it fed — see "Comb
+integration" below — a layout that still contains it now gets a
+positioned, actionable parse error instead of being parsed) and `style.css`
+(`style::parse::parse_stylesheet`),
 cascade them into a `StyledTree` (`style::cascade::compute` — selectors,
 `var()` custom properties, `@container` queries against known container
 widths), solve the flexbox layout with `taffy` (`layout::solve` — new code
