@@ -17,6 +17,12 @@ pub struct ScanlineValues {
     pub api_status: ApiStatusValues,
     pub vim_mode: Option<String>,
     pub messages: Vec<String>,
+    /// Prompt-cache hit rate + churn from the transcript's most recent
+    /// usage block (comb-model-correction plan Task 4). `#[serde(default)]`
+    /// so pre-existing fixture JSON (golden/equivalence) without a `cache`
+    /// key still deserialises.
+    #[serde(default)]
+    pub cache: CacheValues,
     /// The current branch's pull/merge request, when known (spec §9 — new
     /// input, no default widget).
     #[serde(default)]
@@ -175,4 +181,18 @@ pub struct WorkspaceValues {
 pub struct ApiStatusValues {
     pub components: Vec<(String, String)>,
     pub incidents: Vec<serde_json::Value>,
+}
+
+/// Prompt-cache hit rate + churn (comb-model-correction plan Task 4),
+/// derived in `collect::collect` from `transcript::UsageStats`. Both fields
+/// are `None` together — never one without the other — when no usage has
+/// been seen for this session yet; `scanline.cache` renders nothing in that
+/// case (mirrors the git-widget blank-collapse convention).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct CacheValues {
+    /// `cache_read / (cache_read + cache_creation + input) * 100`, from the
+    /// most recent assistant usage block seen in the transcript.
+    pub hit_pct: Option<f64>,
+    /// The last call's `cache_creation_input_tokens` (prompt-cache churn).
+    pub churn: Option<u64>,
 }

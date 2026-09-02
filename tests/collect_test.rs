@@ -216,6 +216,7 @@ fn values_round_trip_serde() {
         api_status: ApiStatusValues::default(),
         vim_mode: None,
         messages: vec![],
+        cache: CacheValues::default(),
         pr: None,
         remote_session_id: None,
     };
@@ -481,5 +482,73 @@ fn collect_seeds_color_without_touching_activity() {
             before_bytes, after_bytes,
             "agent-pos file must be untouched by color seeding"
         );
+    });
+}
+
+// ─── prompt-cache stats persistence (comb-model-correction plan Task 4) ────
+
+#[test]
+fn collect_persists_cache_usage_across_renders() {
+    let session_id = "collect-cache-persist";
+    with_collect_env(json!({"limits": []}), || {
+        let tmp = TempDir::new().unwrap();
+        let transcript_path = tmp.path().join("transcript.jsonl");
+        std::fs::write(
+            &transcript_path,
+            format!(
+                "{}\n",
+                json!({
+                    "type": "assistant",
+                    "message": {
+                        "usage": {
+                            "input_tokens": 2,
+                            "cache_creation_input_tokens": 1184,
+                            "cache_read_input_tokens": 588187
+                        }
+                    }
+                })
+            ),
+        )
+        .unwrap();
+
+        let data = stdin_with_transcript(session_id, &transcript_path);
+        let config = AppConfig::default();
+
+        let values = collect(&data, &config);
+        assert_eq!(values.cache.churn, Some(1184));
+        assert!(values.cache.hit_pct.unwrap() > 99.0);
+
+        let cache_home = std::env::var("XDG_CACHE_HOME").unwrap();
+        let usage_path = Path::new(&cache_home)
+            .join("claude-scanline")
+            .join(format!("cache-usage-{session_id}.json"));
+        assert!(usage_path.exists());
+
+        // Second render: the transcript delta is empty (nothing new since
+        // the last offset). The stats must still come from the persisted
+        // cache entry, not silently go blank.
+        let values2 = collect(&data, &config);
+        assert_eq!(values2.cache.churn, Some(1184));
+    });
+}
+
+#[test]
+fn collect_cache_blank_when_no_usage_seen() {
+    let session_id = "collect-cache-blank";
+    with_collect_env(json!({"limits": []}), || {
+        let tmp = TempDir::new().unwrap();
+        let transcript_path = tmp.path().join("transcript.jsonl");
+        std::fs::write(
+            &transcript_path,
+            format!("{}\n", json!({"type": "custom-title", "title": "hi"})),
+        )
+        .unwrap();
+
+        let data = stdin_with_transcript(session_id, &transcript_path);
+        let config = AppConfig::default();
+        let values = collect(&data, &config);
+
+        assert!(values.cache.hit_pct.is_none());
+        assert!(values.cache.churn.is_none());
     });
 }

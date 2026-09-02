@@ -1,6 +1,7 @@
 //! Generates `<beachcomber config dir>/conf.d/10-scanline.toml` — a
-//! `[providers.scanline.virtual]` default expression for each of the ten row
-//! primitives (spec §3.3a) — and decides, once per render, whether that file
+//! `[providers.scanline.virtual]` default expression for each of the eleven
+//! row primitives (spec §3.3a; `cache` added by comb-model-correction plan
+//! Task 4) — and decides, once per render, whether that file
 //! needs regenerating (spec §6 "Materialisation"). `main.rs` calls
 //! `resync_if_needed` before comb is contacted, since writing the file makes
 //! beachcomber restart itself.
@@ -26,18 +27,20 @@
 //! `claude-scanline render bar|spark|span` (`render_cli.rs`) via
 //! beachcomber's `exec()` jinja function against `scanline.*`/
 //! `scanline.theme.*` refs the engine resolves in-process from the local put
-//! payload — never a daemon round trip for those refs. Every one of the ten
-//! renders CELL-FOR-CELL identically to the native it stands in for, which
-//! is what `tests/generated_equivalence_test.rs` asserts (three fixtures ×
-//! two widths each, against the real binary through `exec()`, plus a
-//! whole-statusline comparison of the real default layout bound through a
-//! `CombBinder` against the same layout bound through a `NativeBinder`); the
-//! one residual assumption is named in [`expr_model`]'s doc.
+//! payload — never a daemon round trip for those refs. Every one of the
+//! eleven renders CELL-FOR-CELL identically to the native it stands in for,
+//! which is what `tests/generated_equivalence_test.rs` asserts (three
+//! fixtures × two widths each, against the real binary through `exec()`,
+//! plus a whole-statusline comparison of the real default layout bound
+//! through a `CombBinder` against the same layout bound through a
+//! `NativeBinder`); the one residual assumption is named in [`expr_model`]'s
+//! doc.
 //!
 //! **The generated-default contract: measure like the native, paint via the
-//! expression.** All ten reference `widget.width`, so all ten take spec
-//! §3.1's width-deferred path — including the four whose rendering does not
-//! actually depend on the width and only carry [`SET_DEFER`] as a marker.
+//! expression.** All eleven reference `widget.width`, so all eleven take
+//! spec §3.1's width-deferred path — including the five whose rendering does
+//! not actually depend on the width and only carry [`SET_DEFER`] as a
+//! marker.
 //! That uniformity is not tidiness, it is the correctness property. A
 //! *non*-deferred generated default binds a
 //! [`RenderableWidget`](crate::widgets::renderable::RenderableWidget), whose
@@ -258,7 +261,8 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// Task 2: the `[providers.<plugin>]` stanzas stopped being emitted; Task 3:
 /// a `[providers.gitstats]` stanza started being emitted, and
 /// `git_changes`/`git_branch`'s expressions re-pointed at `git.*`/
-/// `gitstats.*`). `resync_if_needed` compares this against the persisted
+/// `gitstats.*`; Task 4: a new `cache` primitive was added).
+/// `resync_if_needed` compares this against the persisted
 /// value and treats a mismatch as a regeneration trigger (alongside the exe
 /// path) — otherwise a binary upgrade would never rewrite a generated file
 /// that's already sitting on disk with content `resync_if_needed`'s other
@@ -267,9 +271,9 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// block alone would never regenerate — its now-orphaned `[providers.
 /// <plugin>]` stanzas, or a missing `[providers.gitstats]`, would sit there
 /// forever without this).
-const GENERATOR_VERSION: u32 = 8;
+const GENERATOR_VERSION: u32 = 9;
 
-/// The ten row primitives `generate` writes a default virtual field for.
+/// The eleven row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
 /// rendering is height-dependent and only `widget.width` is ever bound, so
 /// its native stays the only default; a user virtual field can still
@@ -285,6 +289,7 @@ const GENERATED_ROW_PRIMITIVES: &[&str] = &[
     "cwd",
     "api_sparkline",
     "api_status",
+    "cache",
 ];
 
 /// First `.` splits `src` into `(provider, field)` — beachcomber virtual
@@ -365,9 +370,9 @@ fn exe_literal(exe: &Path) -> String {
 // should know the price before shipping these as the shipped defaults.
 
 /// The deferral marker for a generated default whose own rendering does NOT
-/// depend on the solved width. Six of the ten read `widget.width` for real
-/// (and bind it as `w`); these four bind it and never read it, purely to
-/// satisfy `TemplateEngine::widget_defers` — see the uniform-deferral
+/// depend on the solved width. Six of the eleven read `widget.width` for
+/// real (and bind it as `w`); these five bind it and never read it, purely
+/// to satisfy `TemplateEngine::widget_defers` — see the uniform-deferral
 /// contract in this module's doc for why every generated default must defer,
 /// measure divergence being the reason.
 const SET_DEFER: &str = "{%- set _w = widget.width -%}";
@@ -907,6 +912,42 @@ fn expr_cwd(exe: &str) -> String {
     )
 }
 
+/// `scanline.cache` (width-deferred by marker only — content-sized, like the
+/// `git_changes`/`git_branch` pair; see the module doc's generated-default
+/// contract): `widgets::cache_stats::runs`.
+///
+/// `scanline.cache` is this virtual field's OWN `(provider, field)` name, so
+/// — per this section's "canonical bare refs, with one exception" note — it
+/// is read back through the `cache.` prefix (`cache.scanline.cache`, a
+/// `Ref::CacheField`), not bare, to avoid the virtual-field self-cycle a
+/// bare `scanline.cache.hit_pct` would recurse into (same trap
+/// `expr_model`/`expr_api_status` avoid for their own enclosing names).
+///
+/// `hp`/`chn` default to `0.0`/`0` when unset (never read past the `show`
+/// guard) rather than comparing a possibly-null field directly — a bare
+/// `hp >= 80` on a JSON `null` is a MiniJinja comparison error, not a falsy
+/// value, so the default must land before the first comparison, mirroring
+/// `expr_model`'s `hast` guard around `q.resets_at`.
+///
+/// Renders nothing when no usage has been seen yet (`hit_pct`/`churn` both
+/// null) — mirrors the native's blank-collapse convention.
+fn expr_cache(exe: &str) -> String {
+    tmpl(
+        &[
+            SET_DEFER,
+            "{%- set th = scanline.theme -%}",
+            "{%- set c = cache.scanline.cache -%}",
+            "{%- set show = (not (c.hit_pct is none)) and (not (c.churn is none)) -%}",
+            "{%- set hp = (c.hit_pct | float) if show else 0.0 -%}",
+            "{%- set chn = (c.churn | int) if show else 0 -%}",
+            "{%- set col = th.green if (hp >= 80) else (th.orange if (hp >= 50) else th.red) -%}",
+            "{%- set abbr = ((\"%.1f\" | format(chn / 1000000.0)) ~ \"M\") if (chn >= 1000000) else (((\"%.1f\" | format(chn / 1000.0)) ~ \"k\") if (chn >= 1000) else (chn ~ \"\")) -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--dim\", (\"\u{25b9}\" if show else \"\"), \"--fg\", col, (((\"%.0f\" | format(hp)) ~ \"%\") if show else \"\"), (\" \" if show else \"\"), \"--dim\", ((\"+\" ~ abbr) if show else \"\"), timeout_ms=1000) -}}",
+        ],
+        exe,
+    )
+}
+
 /// `scanline.api_sparkline` (width-deferred): `widgets::api_status::
 /// paint_sparkline_row`, buckets and all — the first cut could only emit a
 /// fixed row of quiet cells because a bare expression can neither loop over
@@ -1037,6 +1078,7 @@ pub fn generated_virtual_stanza(provider: &str, field: &str, exe: &Path) -> Opti
         "cwd" => Some(expr_cwd(&exe)),
         "api_sparkline" => Some(expr_api_sparkline(&exe)),
         "api_status" => Some(expr_api_status(&exe)),
+        "cache" => Some(expr_cache(&exe)),
         _ => None,
     }
 }

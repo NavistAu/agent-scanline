@@ -374,6 +374,11 @@ fn busy_values() -> ScanlineValues {
         },
         vim_mode: Some("INSERT".to_string()),
         messages: Vec::new(),
+        // High hit rate (green band, >= 80) with a k-abbreviated churn.
+        cache: CacheValues {
+            hit_pct: Some(93.0),
+            churn: Some(1834),
+        },
         pr: None,
         remote_session_id: None,
     }
@@ -467,6 +472,11 @@ fn overage_values() -> ScanlineValues {
         },
         vim_mode: None,
         messages: Vec::new(),
+        // Low hit rate (red band, < 50) with a plain (sub-1000) churn.
+        cache: CacheValues {
+            hit_pct: Some(42.0),
+            churn: Some(950),
+        },
         pr: None,
         remote_session_id: None,
     }
@@ -506,6 +516,8 @@ fn quiet_values() -> ScanlineValues {
         api_status: ApiStatusValues::default(),
         vim_mode: None,
         messages: Vec::new(),
+        // No usage seen yet — the "both render nothing" case.
+        cache: CacheValues::default(),
         pr: None,
         remote_session_id: None,
     }
@@ -650,6 +662,33 @@ fn cwd_full_and_elided_forms_both_exercised() {
 }
 
 #[test]
+fn cache_matches_native() {
+    check("cache", [20, 8]);
+}
+
+/// `quiet_values`'s `CacheValues::default()` (both fields `None`) is the
+/// no-usage-yet case — `check("cache", ...)` above already proves native ==
+/// generated on it (both empty rows, cell-for-cell), but this makes the
+/// "renders nothing" claim explicit rather than a len-0-equals-len-0
+/// coincidence.
+#[test]
+fn cache_no_usage_renders_nothing_native_and_generated() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_in(dir.path());
+    let values = quiet_values();
+    assert_eq!(
+        render_cells(&native_row("cache", &values, 20)).trim_end(),
+        "",
+        "native scanline.cache should paint nothing with no usage seen"
+    );
+    assert_eq!(
+        render_cells(&generated_row(&engine, "cache", &values, 20)).trim_end(),
+        "",
+        "generated scanline.cache should paint nothing with no usage seen"
+    );
+}
+
+#[test]
 fn api_sparkline_matches_native() {
     check("api_sparkline", [24, 7]);
 }
@@ -698,6 +737,7 @@ const PRIMITIVES: &[&str] = &[
     "cwd",
     "api_sparkline",
     "api_status",
+    "cache",
 ];
 
 /// EVERY generated default must defer to post-solve — the generated-default
@@ -710,9 +750,9 @@ const PRIMITIVES: &[&str] = &[
 /// `top.max(bottom)` to keep the git column's two rows the same width), so it
 /// misaligns the layout even when every cell it paints is correct.
 ///
-/// Four of the ten do not use the width for anything and carry
+/// Five of the eleven do not use the width for anything and carry
 /// `{%- set _w = widget.width -%}` purely as the marker. Six read it for
-/// real. This test does not care which: it pins that all ten defer, so a
+/// real. This test does not care which: it pins that all eleven defer, so a
 /// future primitive added without the marker fails here rather than in a
 /// layout nobody diffed.
 #[test]

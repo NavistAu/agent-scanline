@@ -3,9 +3,11 @@
   scanline.rate_5h, scanline.rate_7d, scanline.git_changes,
   scanline.git_branch, scanline.claude_changes, scanline.cwd,
   scanline.api_sparkline, scanline.api_status, scanline.vim_mode,
-  scanline.messages, scanline.session_bar. Reorder, drop, or duplicate
-  <widget> elements below, or start new rows, to rearrange them; style.css
-  controls their sizing.
+  scanline.messages, scanline.session_bar, scanline.cache. Reorder, drop,
+  or duplicate <widget> elements below, or start new rows, to rearrange
+  them; style.css controls their sizing. scanline.cache (prompt-cache hit
+  rate + churn) isn't placed by default — add <widget src="scanline.cache"/>
+  to place it.
 -->
 <statusline>
   <widget id="session_bar" src="scanline.session_bar"/>

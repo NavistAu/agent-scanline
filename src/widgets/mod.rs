@@ -15,6 +15,7 @@ use crate::values::ScanlineValues;
 
 pub mod api_status;
 pub mod bar;
+pub mod cache_stats;
 pub mod context;
 pub mod deferred;
 pub mod git;
@@ -121,6 +122,9 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
         })),
         "scanline.session_bar" => Some(Box::new(session_bar::SessionBarWidget {
             color: values.session.color,
+        })),
+        "scanline.cache" => Some(Box::new(cache_stats::CacheStatsWidget {
+            cache: values.cache.clone(),
         })),
         _ => None,
     }

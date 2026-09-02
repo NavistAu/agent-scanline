@@ -24,6 +24,28 @@ pub struct TranscriptInfo {
     /// `parse_transcript_lines`/`read_transcript`. `None` when no such
     /// record was seen, or when no session was given to filter by.
     pub agent_color: Option<String>,
+    /// Prompt-cache stats (hit rate + churn) from the MOST RECENT
+    /// `assistant` line's `message.usage` block seen in this scan — last one
+    /// wins, matching [`Self::agent_color`]'s convention. `None` when no
+    /// `assistant` line in the scanned range carried a `usage` block.
+    /// Main-transcript only (comb-model-correction plan Task 4): subagent
+    /// transcripts (`scan_agent_touches`) still scan for touched files, but
+    /// deliberately not for usage — merging per-agent usage into one
+    /// session-level stat is out of scope for v1.
+    pub last_usage: Option<UsageStats>,
+}
+
+/// Prompt-cache hit rate and churn derived from one `assistant` line's
+/// `message.usage` block (comb-model-correction plan Task 4):
+/// `{"input_tokens":2,"cache_creation_input_tokens":1184,
+/// "cache_read_input_tokens":588187,...}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UsageStats {
+    /// `cache_read / (cache_read + cache_creation + input) * 100`. `0.0`
+    /// when the denominator is `0`.
+    pub hit_pct: f64,
+    /// The last call's `cache_creation_input_tokens` — prompt-cache churn.
+    pub churn: u64,
 }
 
 /// Internal representation of a single JSONL line in a Claude Code transcript.
@@ -46,6 +68,29 @@ struct TranscriptLine {
 
 /// Tool names whose `file_path`-style input marks where work is happening.
 const FILE_TOUCH_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
+
+/// Extracts [`UsageStats`] from an `assistant` line's `message.usage` block,
+/// if present. All three token counts default to `0` when the sub-key is
+/// missing, rather than requiring the whole block to be well-formed — a
+/// partially-shaped `usage` object still yields a stat rather than being
+/// silently dropped.
+fn extract_usage(message: &serde_json::Value) -> Option<UsageStats> {
+    let usage = message.get("usage")?;
+    let field = |k: &str| usage.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+    let input = field("input_tokens");
+    let creation = field("cache_creation_input_tokens");
+    let read = field("cache_read_input_tokens");
+    let denom = input + creation + read;
+    let hit_pct = if denom == 0 {
+        0.0
+    } else {
+        (read as f64 / denom as f64) * 100.0
+    };
+    Some(UsageStats {
+        hit_pct,
+        churn: creation,
+    })
+}
 
 /// Append the file paths touched by Edit/Write/NotebookEdit tool_uses inside
 /// an `assistant` line's `message.content` array, deduping consecutive
@@ -89,6 +134,9 @@ fn collect_touched_in_message(message: &serde_json::Value, out: &mut Vec<String>
 /// - `agent-color` → set `agent_color` from `agentColor` when the record's
 ///   `sessionId` is present and equals `session_id`; ignored entirely when
 ///   `session_id` is `None`. The last accepted record wins.
+/// - `assistant` with a `message.usage` block → set `last_usage`
+///   ([`UsageStats`]); the last one seen wins, same as `agent_color`. A
+///   line with no `usage` block leaves `last_usage` unchanged.
 /// - Malformed JSON lines are silently skipped
 pub fn parse_transcript_lines(lines: &[String], session_id: Option<&str>) -> TranscriptInfo {
     let mut active_tools: HashMap<String, String> = HashMap::new();
@@ -96,6 +144,7 @@ pub fn parse_transcript_lines(lines: &[String], session_id: Option<&str>) -> Tra
     let mut session_name: Option<String> = None;
     let mut touched_files: Vec<String> = Vec::new();
     let mut agent_color: Option<String> = None;
+    let mut last_usage: Option<UsageStats> = None;
 
     for raw in lines {
         let line: TranscriptLine = match serde_json::from_str(raw) {
@@ -134,6 +183,9 @@ pub fn parse_transcript_lines(lines: &[String], session_id: Option<&str>) -> Tra
             Some("assistant") => {
                 if let Some(message) = line.message.as_ref() {
                     collect_touched_in_message(message, &mut touched_files);
+                    if let Some(usage) = extract_usage(message) {
+                        last_usage = Some(usage);
+                    }
                 }
             }
             Some("agent-color") => {
@@ -162,6 +214,7 @@ pub fn parse_transcript_lines(lines: &[String], session_id: Option<&str>) -> Tra
         session_name,
         touched_files,
         agent_color,
+        last_usage,
     }
 }
 

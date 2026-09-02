@@ -96,7 +96,7 @@ writes the built-in defaults to `$XDG_CONFIG_HOME/claude-scanline/{layout.html,s
 |---|---|
 | `<statusline>` | The root. Exactly one, forced to the terminal's usable width; `flex-direction: column` by default. |
 | `<row>` / `<box>` | Flex containers, functionally identical (`flex-direction: row` by default, like everything but `<statusline>`) — pick whichever name reads better. |
-| `<widget src="...">` | A native widget, or any other `src` resolved through [beachcomber](https://beachcomber.sh). Built-in `src` values: `scanline.session_bar`, `scanline.context_bar`, `scanline.model`, `scanline.rate_5h`, `scanline.rate_7d`, `scanline.git_changes`, `scanline.git_branch`, `scanline.claude_changes`, `scanline.cwd`, `scanline.api_sparkline`, `scanline.api_status`, `scanline.vim_mode`, `scanline.messages`. Anything else is looked up through beachcomber — see [Writing a widget](#writing-a-widget). |
+| `<widget src="...">` | A native widget, or any other `src` resolved through [beachcomber](https://beachcomber.sh). Built-in `src` values: `scanline.session_bar`, `scanline.context_bar`, `scanline.model`, `scanline.rate_5h`, `scanline.rate_7d`, `scanline.git_changes`, `scanline.git_branch`, `scanline.claude_changes`, `scanline.cwd`, `scanline.api_sparkline`, `scanline.api_status`, `scanline.vim_mode`, `scanline.messages`, `scanline.cache`. Anything else is looked up through beachcomber — see [Writing a widget](#writing-a-widget). `scanline.cache` (prompt-cache hit rate + churn) isn't placed in the default layout — add `<widget src="scanline.cache"/>` to place it. |
 | `<text>` | Literal text, or a `{{ }}` template evaluated through beachcomber's expression syntax — see [Writing a widget](#writing-a-widget). |
 
 `style.css` is a small CSS dialect: standard selectors (`#id`, `.class`, type, descendant/child combinators), flexbox properties (`flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `gap`, ...), box properties (`width`, `min-width`, `max-width`, `padding`, `margin`, `border`), colors (named, `#rrggbb`, `var(--custom-property)`), and `@container` queries.
@@ -272,6 +272,7 @@ Every fact a render gathers before painting (`collect::collect`'s `ScanlineValue
 | `scanline.api_status.components` / `.incidents` | Anthropic statuspage component states and hourly incidents. |
 | `scanline.vim_mode` | Vim mode indicator, when known. |
 | `scanline.messages` | Pending notification messages. |
+| `scanline.cache.hit_pct` / `.churn` | Prompt-cache hit percentage and the last call's cache-write churn, from the transcript's most recent usage block; both `null` until a usage block has been seen for this session. |
 | `scanline.pr.number` / `.url` / `.review_state` / `.kind` | The current branch's pull/merge request, when known (`kind` is GitLab-only, `"mr"`; absent for GitHub). No default widget. |
 | `scanline.remote_session_id` | Remote session id, when Claude Code reports one. No default widget. |
 

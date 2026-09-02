@@ -12,7 +12,7 @@ use libbeachcomber::eval;
 use libbeachcomber::virtual_fields::VirtualFields;
 use tempfile::TempDir;
 
-/// The ten row primitives `materialise` generates a default virtual field
+/// The eleven row primitives `materialise` generates a default virtual field
 /// for — kept in test code as a plain literal rather than importing a
 /// shared list, since the point of several tests below is to pin the exact
 /// set the implementation produces.
@@ -27,6 +27,7 @@ const GENERATED_ROW_PRIMITIVES: &[&str] = &[
     "cwd",
     "api_sparkline",
     "api_status",
+    "cache",
 ];
 
 /// Points `XDG_CONFIG_HOME`/`XDG_CACHE_HOME` at fresh subdirectories of a
@@ -169,7 +170,7 @@ fn every_generated_expression_compiles() {
 // ─── generate: virtual block ────────────────────────────────────────────────
 
 #[test]
-fn generate_includes_virtual_block_for_all_ten_primitives() {
+fn generate_includes_virtual_block_for_all_eleven_primitives() {
     let out = generate(&test_exe(), &BTreeSet::new(), &BTreeSet::new());
     let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
     let virtual_table = parsed["providers"]["scanline"]["virtual"]

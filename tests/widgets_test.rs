@@ -21,6 +21,7 @@ use claude_scanline::style::value::{BorderStyle, TextAlign};
 use claude_scanline::values::*;
 use claude_scanline::widgets::api_status::{ApiSparklineWidget, ApiStatusWidget};
 use claude_scanline::widgets::bar::{BarSpec, paint_bar};
+use claude_scanline::widgets::cache_stats::CacheStatsWidget;
 use claude_scanline::widgets::context::{ContextBarWidget, ModelWidget};
 use claude_scanline::widgets::git::{GitBranchWidget, GitChangesWidget};
 use claude_scanline::widgets::messages::MessagesWidget;
@@ -1023,6 +1024,88 @@ fn workspace_widget_bottom_survives_narrow_clip() {
     let grid = paint_into(&CwdWidget { workspace }, 20, 1, &palette);
     assert_eq!(grid.get(0, 0).unwrap().style.fg, Some(palette.dir));
     assert_eq!(row_text(&grid, 0).trim_end(), "~/ws/some/longish/pr");
+}
+
+// ─── cache (scanline.cache, comb-model-correction plan Task 4) ─────────────
+
+#[test]
+fn cache_widget_no_usage_is_blank() {
+    let palette = ColorConfig::default();
+    let widget = CacheStatsWidget {
+        cache: CacheValues::default(),
+    };
+    assert_eq!(
+        widget.measure(Avail {
+            width: None,
+            height: None
+        }),
+        Size2 { w: 0, h: 1 }
+    );
+    let grid = paint_into(&widget, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "");
+}
+
+#[test]
+fn cache_widget_high_hit_rate_is_green_with_k_abbreviated_churn() {
+    let palette = ColorConfig::default();
+    let widget = CacheStatsWidget {
+        cache: CacheValues {
+            hit_pct: Some(93.0),
+            churn: Some(1834),
+        },
+    };
+    let grid = paint_into(&widget, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "▹93% +1.8k");
+    // The '▹' glyph at column 0 carries no fg (dim only); the percentage
+    // run right after it is the hit-rate colour.
+    assert_eq!(grid.get(1, 0).unwrap().style.fg, Some(palette.green));
+    assert_eq!(
+        widget.measure(Avail {
+            width: None,
+            height: None
+        }),
+        Size2 { w: 10, h: 1 }
+    );
+}
+
+#[test]
+fn cache_widget_low_hit_rate_is_red_with_plain_churn() {
+    let palette = ColorConfig::default();
+    let widget = CacheStatsWidget {
+        cache: CacheValues {
+            hit_pct: Some(42.0),
+            churn: Some(950),
+        },
+    };
+    let grid = paint_into(&widget, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "▹42% +950");
+    assert_eq!(grid.get(1, 0).unwrap().style.fg, Some(palette.red));
+}
+
+#[test]
+fn cache_widget_mid_hit_rate_is_orange() {
+    let palette = ColorConfig::default();
+    let widget = CacheStatsWidget {
+        cache: CacheValues {
+            hit_pct: Some(65.0),
+            churn: Some(10),
+        },
+    };
+    let grid = paint_into(&widget, 20, 1, &palette);
+    assert_eq!(grid.get(1, 0).unwrap().style.fg, Some(palette.orange));
+}
+
+#[test]
+fn cache_widget_churn_abbreviates_millions() {
+    let palette = ColorConfig::default();
+    let widget = CacheStatsWidget {
+        cache: CacheValues {
+            hit_pct: Some(80.0),
+            churn: Some(2_500_000),
+        },
+    };
+    let grid = paint_into(&widget, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "▹80% +2.5M");
 }
 
 // ─── messages ───────────────────────────────────────────────────────────────

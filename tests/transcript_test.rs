@@ -229,6 +229,70 @@ fn agent_color_absent_is_none() {
     assert!(info.agent_color.is_none());
 }
 
+// --- cache-usage (scanline.cache) tests ---
+
+#[test]
+fn extract_usage_from_assistant_message() {
+    let input = lines(&[
+        r#"{"type":"assistant","message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":1184,"cache_read_input_tokens":588187}}}"#,
+    ]);
+    let info = parse_transcript_lines(&input, None);
+    let usage = info.last_usage.expect("usage should be captured");
+    assert_eq!(usage.churn, 1184);
+    // 588187 / (588187 + 1184 + 2) * 100
+    assert!(
+        (usage.hit_pct - 99.79953).abs() < 0.001,
+        "{}",
+        usage.hit_pct
+    );
+}
+
+#[test]
+fn usage_absent_leaves_last_usage_unset() {
+    let input = lines(&[r#"{"type":"assistant","message":{"content":[]}}"#]);
+    let info = parse_transcript_lines(&input, None);
+    assert!(info.last_usage.is_none());
+}
+
+#[test]
+fn usage_absent_line_does_not_clear_a_prior_usage() {
+    let input = lines(&[
+        r#"{"type":"assistant","message":{"usage":{"input_tokens":0,"cache_creation_input_tokens":100,"cache_read_input_tokens":900}}}"#,
+        r#"{"type":"assistant","message":{"content":[]}}"#,
+    ]);
+    let info = parse_transcript_lines(&input, None);
+    let usage = info
+        .last_usage
+        .expect("earlier usage should still be reported");
+    assert_eq!(usage.churn, 100);
+}
+
+#[test]
+fn last_usage_block_wins_out_of_order() {
+    let input = lines(&[
+        r#"{"type":"assistant","message":{"usage":{"input_tokens":0,"cache_creation_input_tokens":100,"cache_read_input_tokens":100}}}"#,
+        r#"{"type":"custom-title","title":"unrelated"}"#,
+        r#"{"type":"assistant","message":{"usage":{"input_tokens":0,"cache_creation_input_tokens":9,"cache_read_input_tokens":1}}}"#,
+    ]);
+    let info = parse_transcript_lines(&input, None);
+    let usage = info.last_usage.expect("usage should be captured");
+    assert_eq!(
+        usage.churn, 9,
+        "the LAST usage block must win, not the first"
+    );
+}
+
+#[test]
+fn usage_denominator_zero_is_zero_hit_pct() {
+    let input = lines(&[
+        r#"{"type":"assistant","message":{"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"#,
+    ]);
+    let info = parse_transcript_lines(&input, None);
+    let usage = info.last_usage.expect("usage should be captured");
+    assert_eq!(usage.hit_pct, 0.0);
+    assert_eq!(usage.churn, 0);
+}
+
 #[test]
 fn read_transcript_passes_session_id_through() {
     let tmp = tempfile::tempdir().unwrap();

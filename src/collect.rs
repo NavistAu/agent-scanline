@@ -16,8 +16,9 @@ use crate::stdin::StdinData;
 use crate::timeutil::parse_iso_to_unix_secs;
 use crate::transcript;
 use crate::values::{
-    ApiStatusValues, ContextValues, GitValues, ModelValues, OverageValues, PrValues, QuotaValues,
-    RateValues, ScanlineValues, SessionColorSource, SessionValues, WindowValues, WorkspaceValues,
+    ApiStatusValues, CacheValues, ContextValues, GitValues, ModelValues, OverageValues, PrValues,
+    QuotaValues, RateValues, ScanlineValues, SessionColorSource, SessionValues, WindowValues,
+    WorkspaceValues,
 };
 
 pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
@@ -138,6 +139,32 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
             let _ = cache::write_cache_atomic(&cache_p, &entry);
         }
         color_name = Some(delta_color);
+    }
+
+    // ── Cache stats (scanline.cache) ──────────────────────────────────────────
+    // Piggybacks on the SAME transcript delta scanned above for the locus/
+    // colour (comb-model-correction plan Task 4) — no second file walk.
+    // Persisted the same way session colour is, so a render whose delta
+    // carries no new assistant message still reports the last known stats.
+    // Unlike colour, there is deliberately no full-rescan seeding path here:
+    // a session with no usage seen yet (fresh cache, empty delta) renders
+    // the widget blank until the next assistant message — an accepted v1
+    // gap (plan Task 4), not a bug.
+    let usage_cache_key = format!("cache-usage-{}.json", data.session_id);
+    let mut cache_usage: Option<transcript::UsageStats> = cache_path(&usage_cache_key)
+        .and_then(|p| cache::read_cache(&p))
+        .and_then(|e| serde_json::from_value(e.data).ok());
+
+    if let Some(usage) = transcript_info.last_usage {
+        cache_usage = Some(usage);
+        if let Some(cache_p) = cache_path(&usage_cache_key) {
+            let entry = cache::CacheEntry {
+                fetched_at: cache::now_secs(),
+                ttl_secs: 86400,
+                data: serde_json::to_value(usage).unwrap_or(serde_json::Value::Null),
+            };
+            let _ = cache::write_cache_atomic(&cache_p, &entry);
+        }
     }
 
     // ── Git info / activity locus ─────────────────────────────────────────────
@@ -490,6 +517,10 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
         },
         vim_mode: data.vim.as_ref().map(|v| v.mode.clone()),
         messages: Vec::new(),
+        cache: CacheValues {
+            hit_pct: cache_usage.map(|u| u.hit_pct),
+            churn: cache_usage.map(|u| u.churn),
+        },
         pr,
         remote_session_id,
     }

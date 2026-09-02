@@ -75,6 +75,10 @@
   },
   "vim_mode": null,
   "messages": [],
+  "cache": {
+    "hit_pct": null,
+    "churn": null
+  },
   "pr": null,
   "remote_session_id": null
 }
