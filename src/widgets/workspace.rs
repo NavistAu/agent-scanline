@@ -46,6 +46,10 @@ pub struct CwdWidget {
 
 impl Widget for CwdWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
+        // Unchanged by the width-aware full-path paint below (operator
+        // decision 2026-09-02): measure always sizes to the elided form, so
+        // layout solving is unaffected — only paint picks the un-elided form
+        // when the SOLVED width has room for it. See `paint` below.
         let palette = ColorConfig::default();
         let bottom = bottom_runs(&self.workspace, &palette);
         Size2 {
@@ -54,8 +58,21 @@ impl Widget for CwdWidget {
         }
     }
 
+    /// Full (un-elided) path when the solved canvas has room for it, else
+    /// the elided form (pre-2026-09-02 behaviour) — operator decision
+    /// 2026-09-02. `measure` above is untouched, so this never changes what
+    /// the flexbox solve gives `#cwd`; it only changes what gets painted
+    /// into whatever width the solve produced (typically wider than the
+    /// elided form's own min-content width, since `#cwd` is `flex-grow: 1`
+    /// in the default stylesheet).
     fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
-        let bottom = bottom_runs(&self.workspace, ctx.palette);
+        let width = canvas.width();
+        let fits = full_line(&self.workspace).chars().count() <= width;
+        let bottom = if fits {
+            bottom_runs_full(&self.workspace, ctx.palette)
+        } else {
+            bottom_runs(&self.workspace, ctx.palette)
+        };
         paint_runs(canvas, 0, &bottom);
     }
 }
@@ -120,21 +137,64 @@ fn shorten_subdir(subdir: &str) -> String {
     }
 }
 
-/// Ported from the legacy `render_workspace_bottom`.
-///
-/// When the activity is inside a linked worktree the subdir is drawn in cyan
-/// (matching the worktree indicator in the git widget) — the worktree path
-/// segment itself is elided, so `project/.worktrees/tree/subdir` reads as
-/// `project/subdir`.
+/// The subdir portion's style: cyan when the activity is inside a linked
+/// worktree (matching the worktree indicator in the git widget), the
+/// project's own color otherwise — either way FADED (`dim`) relative to the
+/// project portion, which stays full-strength (operator decision
+/// 2026-09-02). The worktree path segment itself is elided, so
+/// `project/.worktrees/tree/subdir` reads as `project/subdir`.
+fn subdir_style(w: &WorkspaceValues, palette: &ColorConfig) -> CellStyle {
+    let fg = if w.in_worktree {
+        palette.cyan
+    } else {
+        palette.dir
+    };
+    CellStyle {
+        fg: Some(fg),
+        dim: true,
+        ..Default::default()
+    }
+}
+
+/// Ported from the legacy `render_workspace_bottom` (elided subdir form —
+/// see [`bottom_runs_full`] for the un-elided sibling [`CwdWidget::paint`]
+/// picks between).
 fn bottom_runs(w: &WorkspaceValues, palette: &ColorConfig) -> Vec<Run> {
     let mut runs: Vec<Run> = vec![(w.path.clone(), style_fg(palette.dir))];
     if !w.subdir.is_empty() {
-        let color = if w.in_worktree {
-            palette.cyan
-        } else {
-            palette.dir
-        };
-        runs.push((format!("/{}", shorten_subdir(&w.subdir)), style_fg(color)));
+        runs.push((
+            format!("/{}", shorten_subdir(&w.subdir)),
+            subdir_style(w, palette),
+        ));
     }
     runs
+}
+
+/// Un-elided companion to [`bottom_runs`]: `path_full` plus the whole
+/// (un-shortened) `subdir`, same per-part styling. See [`CwdWidget::paint`].
+fn bottom_runs_full(w: &WorkspaceValues, palette: &ColorConfig) -> Vec<Run> {
+    let mut runs: Vec<Run> = vec![(w.path_full.clone(), style_fg(palette.dir))];
+    if !w.subdir.is_empty() {
+        runs.push((format!("/{}", w.subdir), subdir_style(w, palette)));
+    }
+    runs
+}
+
+/// The plain-text (unstyled) concatenation of the un-elided path form —
+/// what [`CwdWidget::paint`] measures against the solved canvas width to
+/// decide whether the full form fits. Char count, not [`visible_width`]: a
+/// generated `scanline.cwd` default (`materialise::expr_cwd`) makes this
+/// same fits/doesn't-fit call in a MiniJinja expression, whose `length`
+/// filter is a char count — matching that exactly is what keeps the
+/// generated default cell-for-cell identical to this native (see
+/// `materialise`'s module doc). Real difference only for a path containing
+/// a wide character (CJK, emoji, ...), same residual assumption
+/// `widgets::context::paint_model_quota_bar`'s doc already accepts for the
+/// model name field.
+fn full_line(w: &WorkspaceValues) -> String {
+    if w.subdir.is_empty() {
+        w.path_full.clone()
+    } else {
+        format!("{}/{}", w.path_full, w.subdir)
+    }
 }

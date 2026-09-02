@@ -49,7 +49,15 @@ for N in 60 80 100 120 135 160 200 250; do
   ITER_CACHE="$WORK/cache-$N"
   cp -R "$SCRIPT_DIR/cache" "$ITER_CACHE"
 
+  # HOME=$WORK (not the real one): $REPO is $WORK/golden/fixture-repo, so
+  # collect::substitute_home replaces the $WORK prefix with "~" — the same
+  # trick that keeps the elided `path` deterministic (last-two-components
+  # truncation) now also keeps the un-elided `path_full` (2026-09-02,
+  # widgets::workspace's width-aware cwd) deterministic: both render
+  # "~/golden/fixture-repo" on every machine, regardless of mktemp's actual
+  # (random, run-to-run different) absolute path.
   COLUMNS="$N" \
+  HOME="$WORK" \
   XDG_CACHE_HOME="$ITER_CACHE" \
   XDG_CONFIG_HOME="$WORK/config-$N" \
   BEACHCOMBER_SOCKET="$LONG_SOCK" \

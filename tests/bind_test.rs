@@ -820,15 +820,16 @@ fn deferred_generated_default_falls_back_to_the_native_in_its_reserved_rect() {
         r#"<statusline><widget id="c" src="scanline.context_bar" style="width: 20"/></statusline>"#,
         40,
     );
-    // `paint_context_bar` writes its "0% " label into the first columns of
-    // the node's rect. The placeholder paints nothing at all, so seeing it
-    // proves the native landed in the already-reserved rect.
+    // `paint_context_bar` writes its "0% " label right-aligned to the bar's
+    // own right edge (operator decision 2026-09-02). The placeholder paints
+    // nothing at all, so seeing it proves the native landed in the
+    // already-reserved rect.
     let painted: String = (0..20)
         .filter_map(|x| out.grid.get(x, 0))
         .map(|c| c.ch)
         .collect();
     assert!(
-        painted.starts_with("0% "),
+        painted.ends_with("0% "),
         "expected the native context bar's label in its reserved rect, got {painted:?}"
     );
 }

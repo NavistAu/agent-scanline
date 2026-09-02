@@ -1,8 +1,27 @@
 # Legacy render fixture
 
-Ground truth for the layout-engine port's cell-for-cell legacy-equality
-assertion (Task 14). Captured from the pre-layout-engine renderer before any
-source changes in this plan.
+**Policy (2026-09-02): the legacy-parity era is over.** Task 14 (below)
+proved cell-for-cell equality between the layout engine and the deleted
+pre-engine renderer, and every change up through commit `de5e337` preserved
+that equality byte-for-byte. Starting with the cwd/context/rate visual
+changes that followed `de5e337`, this directory's `wN.ans` files stop being
+a frozen comparison target for a renderer that no longer exists — the
+pre-engine renderer is long gone, `capture.sh` has run the CURRENT binary
+for many commits now (see "Capturing" below), and holding these files to a
+dead renderer's output was never going to survive an intentional visual
+change anyway.
+
+From here on, `wN.ans` pin the CURRENT default rendering — the same role
+`../new/`'s self-snapshots already play, just captured through the real
+binary end to end (stdin → `collect` → render) instead of through
+`render::render` alone over a fixed `ScanlineValues`. `golden_test.rs`'s
+`legacy_cell_equality_across_eight_widths` still runs every commit, but it's
+now a regression net, not a parity proof: a failure means the render
+changed, and the fix is to look at *why* — a real behaviour change gets the
+captures regenerated (below) and the diff described in the commit; anything
+else is a bug. The history below (binary size, the Task 14 `Canvas::new` fix,
+the original fixture rationale) stays for provenance — it's still accurate
+about what happened, just no longer the reason this directory is checked.
 
 ## Binary size
 
@@ -106,9 +125,25 @@ paint.
   `mktemp -d`): `git init -b feat/golden-fixture-with-a-long-name`, one
   committed file, then the same file modified but unstaged (`dirty: true`,
   no staged changes, no ahead/behind — no upstream is configured). The repo
-  lives outside `$HOME` under a `golden/fixture-repo` tail, so
-  `shorten_path` renders it as `/…/golden/fixture-repo` on every machine
-  even though the absolute temp path differs run to run.
+  lives under `$WORK/golden/fixture-repo` (`$WORK` itself the `mktemp -d`
+  root), so `shorten_path` renders `workspace.path` as
+  `~/golden/fixture-repo` on every machine even though the absolute temp
+  path differs run to run.
+- `capture.sh` sets `HOME="$WORK"` for the binary invocation (2026-09-02,
+  added alongside the cwd width-aware change this directory's policy change
+  above refers to) — not the real ambient `$HOME`. Before that, only `path`
+  (`shorten_path`'s elided, last-two-components form) was ever painted, so
+  the repo living "outside `$HOME`" was enough: the absolute temp path
+  always got collapsed away regardless.
+  Once `CwdWidget` can also paint `path_full` (the un-elided form, whenever
+  it fits the solved width — `widgets::workspace`), that form has no
+  truncation to hide behind: without a `$HOME` match it would leak the
+  literal, run-to-run-different `mktemp` path straight into `wN.ans`,
+  breaking the "two consecutive `capture.sh` runs produce byte-identical
+  files" invariant below at any width wide enough to fit it. Scoping `HOME`
+  to `$WORK` gives `path_full` the same deterministic `~/golden/fixture-repo`
+  collapse `path` already had — verified: two consecutive runs now diff
+  clean at every width, `path`/`path_full` included.
 - The branch name `feat/golden-fixture-with-a-long-name` is exactly 36
   characters. The git column's bottom line is glyph + one-cell icon slot +
   branch name = `1 + 1 + 36 = 38` visible cells; `main.rs:325` clamps the
@@ -165,9 +200,10 @@ afterward, for host/run independence rather than because `collect` is wrong:
   buckets are inert) — every other fixture would need to check this before
   relying on it.
 - `workspace.project_root` — the fixture repo's `mktemp -d` path. No widget
-  reads it (only `path`, the already-shortened display form, is), so it's
-  pinned to a stable placeholder rather than baked in from one particular
-  run.
+  reads it directly (only the display forms derived from it — `path`, the
+  elided form, and `path_full`, the un-elided form `CwdWidget` paints
+  whenever it fits, added 2026-09-02 — are), so it's pinned to a stable
+  placeholder rather than baked in from one particular run.
 
 **Scope note:** `fixture_values.json` is a `ScanlineValues` snapshot, not a
 stdin blob — the golden gate exercises `render::render` (markup → cascade →
@@ -180,7 +216,7 @@ only needs to be re-derived when `ScanlineValues`'s shape changes (see the
 round-trip guard in `golden_test.rs::fixture_values`) or when the legacy
 capture's own `stdin.json`/fixture-repo setup changes.
 
-## Capturing
+## Capturing (the sanctioned update path)
 
 ```
 cargo build --release
@@ -195,6 +231,16 @@ Re-running `capture.sh` overwrites the tracked `wN.ans` files in place —
 review the result with `git diff` afterwards (a clean diff confirms the
 capture is still deterministic; any change here is the signal to
 investigate, not to commit blindly).
+
+Since the 2026-09-02 policy change above, this IS the update mechanism for a
+deliberate rendering change, same standing as `UPDATE_GOLDEN=1` for
+`../new/`: build release, run `capture.sh`, diff the result, and describe
+what changed (and why) in the commit. `../fixture_values.json` /
+`fixture_values_color.json` describe the same underlying scenario (see
+"fixture_values.json" above) and need re-deriving in step whenever a field
+`collect::collect` would populate differently changes — most often just
+`workspace.path`/`.path_full`, copied over from the freshly-captured
+`wN.ans` output.
 
 ## Verified at capture time
 

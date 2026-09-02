@@ -210,8 +210,9 @@ fn context_widget_low_usage_shows_pct() {
 fn context_bar_high_usage_fills_red() {
     let palette = ColorConfig::default();
     // Width 30 (not 10) keeps the 65%-warn marker (col 19) clear of the
-    // right-aligned "85%" label (cols 22-25) so both stay independently
-    // checkable — see context_bar_warn_marker_at_65_pct_column.
+    // label, which right-aligns to the bar's own edge (cols 26-29) —
+    // operator decision 2026-09-02 — so both stay independently checkable —
+    // see context_bar_warn_marker_at_65_pct_column.
     let grid = paint_into(&context_bar_widget(85.0), 30, 1, &palette);
     assert!(row_text(&grid, 0).contains("85%"));
     // The filled cells' bg must be palette.red (threshold(85) > 80) —
@@ -243,8 +244,8 @@ fn context_widget_narrow_width_75pct_shows_percent() {
 fn context_widget_wide_no_regression() {
     let palette = ColorConfig::default();
     // Width 60 (not 20) keeps the 65%-warn marker (col 39) clear of the
-    // right-aligned "75%" label (cols 41-44) so both stay independently
-    // checkable.
+    // label, which right-aligns to the bar's own edge (cols 56-59) —
+    // operator decision 2026-09-02 — so both stay independently checkable.
     let grid = paint_into(&context_bar_widget(75.0), 60, 1, &palette);
     let row0 = row_text(&grid, 0);
     assert!(row0.contains("75%"));
@@ -449,8 +450,9 @@ fn quota_bar_omits_effort() {
 #[test]
 fn context_bar_warn_marker_at_65_pct_column() {
     let palette = ColorConfig::default();
-    // Width 30 keeps the marker (col 19) clear of the right-aligned "85%"
-    // label (cols 22-25) so both are independently checkable.
+    // Width 30 keeps the marker (col 19) clear of the label, which
+    // right-aligns to the bar's own edge (cols 26-29) — operator decision
+    // 2026-09-02 — so both are independently checkable.
     let grid = paint_into(&context_bar_widget(85.0), 30, 1, &palette);
     // marker column = (0.65 * 30) as usize = 19 (truncated, not rounded).
     let cell = grid.get(19, 0).unwrap();
@@ -471,6 +473,43 @@ fn context_bar_no_warn_marker_below_65_pct() {
         "no cell should show '!' below the warn threshold: {:?}",
         row_text(&grid, 0)
     );
+}
+
+/// Change C (operator decision 2026-09-02): the label right-aligns to the
+/// BAR's own right edge, not the fill edge. `used_pct` (50) is well below
+/// `CONTEXT_WARN_PCT` (65), so no marker is in play — isolates the
+/// right-edge placement from the collision-shift behaviour covered by
+/// `context_bar_label_shifts_left_on_marker_collision` below.
+#[test]
+fn context_bar_label_right_aligns_to_bar_edge() {
+    let palette = ColorConfig::default();
+    let grid = paint_into(&context_bar_widget(50.0), 20, 1, &palette);
+    // label = "50% " (4 chars); right-aligned to width 20 -> cols 16..20.
+    let row0 = row_text(&grid, 0);
+    assert_eq!(&row0[16..20], "50% ");
+}
+
+/// Change C's collision rule: when the `!` marker's column would fall
+/// inside the label's default (right-aligned) span — only possible on a
+/// narrow bar — the label shifts left to end exactly one cell short of the
+/// marker, mirroring `widgets::rate::marker_collides_with_text`'s
+/// span-overlap test. At width 11 / 70%: `right_start = 11 - 4 = 7`,
+/// `mcol = (0.65 * 11) as usize = 7` — right in the label's own span, so it
+/// shifts to `pstart = 3, pend = 7`.
+#[test]
+fn context_bar_label_shifts_left_on_marker_collision() {
+    let palette = ColorConfig::default();
+    let grid = paint_into(&context_bar_widget(70.0), 11, 1, &palette);
+    let row0 = row_text(&grid, 0);
+    assert_eq!(
+        row0.find('%'),
+        Some(5),
+        "label should have shifted left to end one cell short of the marker: {row0:?}"
+    );
+    let marker = grid.get(7, 0).unwrap();
+    assert_eq!(marker.ch, '!');
+    assert_eq!(marker.style.fg, Some(palette.red));
+    assert!(marker.style.bold);
 }
 
 #[test]
@@ -836,6 +875,7 @@ fn workspace_widget_bottom_shows_dir() {
     let palette = ColorConfig::default();
     let workspace = WorkspaceValues {
         path: "~/ws/myproject".to_string(),
+        path_full: "~/ws/myproject".to_string(),
         ..Default::default()
     };
     let grid = paint_into(&CwdWidget { workspace }, 30, 1, &palette);
@@ -847,6 +887,7 @@ fn workspace_widget_bottom_appends_subdir() {
     let palette = ColorConfig::default();
     let workspace = WorkspaceValues {
         path: "~/ws/myproject".to_string(),
+        path_full: "~/ws/myproject".to_string(),
         subdir: "src/columns".to_string(),
         ..Default::default()
     };
@@ -859,6 +900,7 @@ fn workspace_widget_bottom_empty_subdir_is_plain() {
     let palette = ColorConfig::default();
     let workspace = WorkspaceValues {
         path: "~/ws/myproject".to_string(),
+        path_full: "~/ws/myproject".to_string(),
         subdir: String::new(),
         in_worktree: true,
         ..Default::default()
@@ -868,10 +910,11 @@ fn workspace_widget_bottom_empty_subdir_is_plain() {
 }
 
 #[test]
-fn workspace_widget_bottom_worktree_subdir_is_cyan() {
+fn workspace_widget_bottom_worktree_subdir_is_cyan_and_faded() {
     let palette = ColorConfig::default();
     let workspace = WorkspaceValues {
         path: "~/ws/myproject".to_string(),
+        path_full: "~/ws/myproject".to_string(),
         subdir: "src".to_string(),
         in_worktree: true,
         ..Default::default()
@@ -879,19 +922,83 @@ fn workspace_widget_bottom_worktree_subdir_is_cyan() {
     let grid = paint_into(&CwdWidget { workspace }, 30, 1, &palette);
     assert_eq!(row_text(&grid, 0).trim_end(), "~/ws/myproject/src");
     let slash_pos = "~/ws/myproject".chars().count();
-    assert_eq!(grid.get(slash_pos, 0).unwrap().style.fg, Some(palette.cyan));
+    let subdir_cell = grid.get(slash_pos, 0).unwrap();
+    assert_eq!(
+        subdir_cell.style.fg,
+        Some(palette.cyan),
+        "worktree subdir keeps the cyan hue"
+    );
+    assert!(
+        subdir_cell.style.dim,
+        "subdir must be faded (dim) relative to the project part — operator decision 2026-09-02"
+    );
+    let project_cell = grid.get(0, 0).unwrap();
+    assert!(
+        !project_cell.style.dim,
+        "the project part stays full-strength, not dim"
+    );
+}
+
+/// Change B's non-worktree case: the subdir is still faded (dim), same
+/// `palette.dir` hue as the project part it's not a worktree colour switch,
+/// just a fade.
+#[test]
+fn workspace_widget_bottom_non_worktree_subdir_is_dim_dir_colored() {
+    let palette = ColorConfig::default();
+    let workspace = WorkspaceValues {
+        path: "~/ws/myproject".to_string(),
+        path_full: "~/ws/myproject".to_string(),
+        subdir: "src".to_string(),
+        in_worktree: false,
+        ..Default::default()
+    };
+    let grid = paint_into(&CwdWidget { workspace }, 30, 1, &palette);
+    let slash_pos = "~/ws/myproject".chars().count();
+    let subdir_cell = grid.get(slash_pos, 0).unwrap();
+    assert_eq!(subdir_cell.style.fg, Some(palette.dir));
+    assert!(subdir_cell.style.dim);
 }
 
 #[test]
 fn workspace_widget_bottom_long_subdir_shortened() {
     let palette = ColorConfig::default();
+    // Width 10: the full form ("~/p/a/b/c/d", 11 chars) does NOT fit, so
+    // this exercises the elided fallback (`shorten_subdir`) specifically —
+    // see `workspace_widget_bottom_full_form_used_when_it_fits` for the
+    // full-form branch.
     let workspace = WorkspaceValues {
         path: "~/p".to_string(),
+        path_full: "~/p".to_string(),
         subdir: "a/b/c/d".to_string(),
         ..Default::default()
     };
-    let grid = paint_into(&CwdWidget { workspace }, 30, 1, &palette);
+    let grid = paint_into(&CwdWidget { workspace }, 10, 1, &palette);
     assert_eq!(row_text(&grid, 0).trim_end(), "~/p/\u{2026}/c/d");
+}
+
+/// Change A (operator decision 2026-09-02): the un-elided `path_full` +
+/// full `subdir` paint instead of the elided `path`/`shorten_subdir` pair
+/// once the solved canvas has room for the full form. `path`/`path_full`
+/// deliberately differ here (an elided placeholder vs. a longer real form)
+/// so the assertion can tell which one actually painted, not just that
+/// *some* text appeared.
+#[test]
+fn workspace_widget_bottom_full_form_used_when_it_fits() {
+    let palette = ColorConfig::default();
+    let workspace = WorkspaceValues {
+        path: "~/\u{2026}/deeply/nested/project".to_string(),
+        path_full: "~/some/deeply/nested/project".to_string(),
+        subdir: "a/b/c/d".to_string(),
+        ..Default::default()
+    };
+    // Full form = "~/some/deeply/nested/project/a/b/c/d" (36 chars) fits at
+    // width 40; elided form ("~/…/deeply/nested/project/…/c/d") would too,
+    // so the point is which one actually shows.
+    let grid = paint_into(&CwdWidget { workspace }, 40, 1, &palette);
+    assert_eq!(
+        row_text(&grid, 0).trim_end(),
+        "~/some/deeply/nested/project/a/b/c/d"
+    );
 }
 
 #[test]
@@ -899,6 +1006,7 @@ fn workspace_widget_bottom_survives_narrow_clip() {
     let palette = ColorConfig::default();
     let workspace = WorkspaceValues {
         path: "~/ws/some/longish/project".to_string(),
+        path_full: "~/ws/some/longish/project".to_string(),
         subdir: "src/columns".to_string(),
         in_worktree: true,
         ..Default::default()
@@ -1072,6 +1180,66 @@ fn rate_widget_dual_bar_zero_usage() {
     };
     let grid = paint_into(&Rate5hWidget { rate, now: 0 }, 40, 1, &palette);
     assert!(row_text(&grid, 0).contains("0%"));
+}
+
+/// Change D (operator decision 2026-09-02): in LEFT-aligned mode, a
+/// single-digit percentage ("4%") gets one leading pad space so its digit
+/// and "%" land in the same column as a two-digit sibling ("19%"). Width 20
+/// / `resets_at: 10_800` (40% of the 5H window elapsed) forces LEFT
+/// alignment for both usage values via the same marker-collision math
+/// `consistent_text_align` uses — `seven_day` is absent in both fixtures,
+/// so only the 5H side drives the decision.
+#[test]
+fn rate_widget_left_aligned_single_digit_pct_padded() {
+    let palette = ColorConfig::default();
+    let rate4 = RateValues {
+        five_hour: Some(WindowValues {
+            used_pct: 4.0,
+            resets_at: 10_800,
+        }),
+        ..Default::default()
+    };
+    let rate19 = RateValues {
+        five_hour: Some(WindowValues {
+            used_pct: 19.0,
+            resets_at: 10_800,
+        }),
+        ..Default::default()
+    };
+    let grid4 = paint_into(
+        &Rate5hWidget {
+            rate: rate4,
+            now: 0,
+        },
+        20,
+        1,
+        &palette,
+    );
+    let grid19 = paint_into(
+        &Rate5hWidget {
+            rate: rate19,
+            now: 0,
+        },
+        20,
+        1,
+        &palette,
+    );
+    let row4 = row_text(&grid4, 0);
+    let row19 = row_text(&grid19, 0);
+
+    let pct_col4 = row4.find('%').expect("row4 should contain a % sign");
+    let pct_col19 = row19.find('%').expect("row19 should contain a % sign");
+    assert_eq!(
+        pct_col4, pct_col19,
+        "single- and double-digit pct '%' should land in the same column in \
+         left-aligned mode: {row4:?} vs {row19:?}"
+    );
+    assert_eq!(row4.chars().nth(pct_col4 - 1), Some('4'));
+    assert_eq!(row19.chars().nth(pct_col19 - 1), Some('9'));
+    // The single-digit row's pad space sits right before the digit; the
+    // double-digit row has its own second digit there instead.
+    assert_eq!(row4.chars().nth(pct_col4 - 2), Some(' '));
+    assert_eq!(row19.chars().nth(pct_col19 - 2), Some('1'));
 }
 
 #[test]

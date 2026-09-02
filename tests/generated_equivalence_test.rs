@@ -304,6 +304,7 @@ fn busy_values() -> ScanlineValues {
         workspace: WorkspaceValues {
             project_root: "/Users/x/ws/claude".to_string(),
             path: "~/ws/claude".to_string(),
+            path_full: "~/ws/claude".to_string(),
             subdir: "plugins/publishable/scanline".to_string(),
             in_worktree: true,
             lines_added: 512,
@@ -408,6 +409,7 @@ fn overage_values() -> ScanlineValues {
         workspace: WorkspaceValues {
             project_root: "/Users/x/ws/other".to_string(),
             path: "~/ws/other".to_string(),
+            path_full: "~/ws/other".to_string(),
             subdir: "src".to_string(),
             in_worktree: false,
             lines_added: 0,
@@ -460,6 +462,7 @@ fn quiet_values() -> ScanlineValues {
         workspace: WorkspaceValues {
             project_root: "/Users/x/ws/quiet".to_string(),
             path: "~/ws/quiet".to_string(),
+            path_full: "~/ws/quiet".to_string(),
             subdir: String::new(),
             ..Default::default()
         },
@@ -522,6 +525,36 @@ fn rate_7d_matches_native() {
     check("rate_7d", [34, 20]);
 }
 
+/// Change D (operator decision 2026-09-02): none of the three shared
+/// fixtures' rate percentages are single-digit AND left-aligned at once
+/// (`busy`/`overage` are two-digit; `quiet`'s 0% stays right-aligned at
+/// both tested widths), so this exercises `pad_single_digit_pct` /
+/// `dual_bar`'s mirrored padding on its own — width 20, `resets_at:
+/// 10_800` forces LEFT alignment (same math as
+/// `widgets_test::rate_widget_left_aligned_single_digit_pct_padded`), with
+/// a single-digit 5H (4%) and a double-digit 7D (19%) pct so both digit
+/// counts get checked in both widgets.
+#[test]
+fn rate_single_digit_left_aligned_matches_native() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_in(dir.path());
+    let mut values = quiet_values();
+    values.rate = RateValues {
+        five_hour: Some(WindowValues {
+            used_pct: 4.0,
+            resets_at: NOW + 10_800,
+        }),
+        seven_day: Some(WindowValues {
+            used_pct: 19.0,
+            resets_at: NOW + 10_800,
+        }),
+        overage: false,
+        overage_amount: None,
+    };
+    assert_equivalent(&engine, "rate_5h", "single-digit-left", &values, 20);
+    assert_equivalent(&engine, "rate_7d", "single-digit-left", &values, 20);
+}
+
 #[test]
 fn git_changes_matches_native() {
     check("git_changes", [40, 12]);
@@ -540,6 +573,27 @@ fn claude_changes_matches_native() {
 #[test]
 fn cwd_matches_native() {
     check("cwd", [40, 12]);
+}
+
+/// Change A (operator decision 2026-09-02): `cwd_matches_native` above
+/// proves cell-for-cell equality at both tested widths, but not which form
+/// (full vs. elided) actually painted at each — this makes that explicit.
+/// `busy_values`'s full form ("~/ws/claude/plugins/publishable/scanline")
+/// is exactly 40 chars, so width 40 is the fits-exactly boundary and width
+/// 12 forces the elided fallback.
+#[test]
+fn cwd_full_and_elided_forms_both_exercised() {
+    let values = busy_values();
+    let full = generated_text("cwd", &values, 40);
+    assert!(
+        full.contains("~/ws/claude/plugins/publishable/scanline"),
+        "width 40 (fits exactly) should show the full un-elided path: {full:?}"
+    );
+    let elided = generated_text("cwd", &values, 12);
+    assert!(
+        elided.contains('\u{2026}'),
+        "width 12 (too narrow for the full form) should fall back to the elided path: {elided:?}"
+    );
 }
 
 #[test]

@@ -399,16 +399,18 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
     // Path display does two jobs: which project (main-repo root), and where
     // in it the agent is working (locus subdir, cyan when in a worktree).
     let home = std::env::var("HOME").unwrap_or_default();
-    let (project_root, path, subdir, in_worktree) = match &locus {
+    let (project_root, path, path_full, subdir, in_worktree) = match &locus {
         Some(l) => (
             l.project_root.clone(),
             shorten_path(&l.project_root, &home),
+            substitute_home(&l.project_root, &home),
             l.subdir.clone(),
             l.in_worktree,
         ),
         None => (
             cwd.to_string(),
             shorten_path(cwd, &home),
+            substitute_home(cwd, &home),
             String::new(),
             false,
         ),
@@ -472,6 +474,7 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
         workspace: WorkspaceValues {
             project_root,
             path,
+            path_full,
             subdir,
             in_worktree,
             lines_added,
@@ -691,9 +694,11 @@ pub fn publish_scanline(
     (session_ok, latest_ok)
 }
 
-/// Shorten a path for display.
-pub fn shorten_path(path: &str, home: &str) -> String {
-    let replaced = if !home.is_empty() && path.starts_with(home) {
+/// The `~` substitution half of [`shorten_path`], split out so
+/// `WorkspaceValues::path_full` (the un-truncated display form) can share it
+/// instead of re-truncating `shorten_path`'s own output.
+pub fn substitute_home(path: &str, home: &str) -> String {
+    if !home.is_empty() && path.starts_with(home) {
         let rest = &path[home.len()..];
         if rest.is_empty() {
             "~".to_string()
@@ -702,7 +707,12 @@ pub fn shorten_path(path: &str, home: &str) -> String {
         }
     } else {
         path.to_string()
-    };
+    }
+}
+
+/// Shorten a path for display.
+pub fn shorten_path(path: &str, home: &str) -> String {
+    let replaced = substitute_home(path, home);
 
     let (root, tail) = if replaced.starts_with('/') {
         ("/", replaced.trim_start_matches('/'))

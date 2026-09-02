@@ -242,7 +242,7 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// binary upgrade that only fixes an expression would never rewrite a
 /// generated file that's already sitting on disk and unchanged by every
 /// other trigger.
-const GENERATOR_VERSION: u32 = 4;
+const GENERATOR_VERSION: u32 = 5;
 
 /// The ten row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -419,29 +419,40 @@ const SET_PARSE_ISO: &[&str] = &[
 ];
 
 /// `scanline.context_bar` (width-deferred). Reproduces
-/// `widgets::context::paint_context_bar` cell for cell: the label is left-
-/// padded to sit against the fill edge exactly as the native's `pct_start`
-/// puts it, and `--bar-label-fg` is set to the *fill* colour because that is
-/// what the native paints label text over the unfilled region with. The fill
-/// colour is always the ordinary threshold colour (no more `exceeds_200k`
-/// coupling), and at or past `CONTEXT_WARN_PCT` (65, mirroring
-/// `widgets::context::CONTEXT_WARN_PCT` — see its doc for the operator
-/// decision) a `!` marker is painted at the same cell the native computes,
-/// via `render bar`'s generic `--marker`/`--marker-char`/`--marker-fg`
-/// flags (`widgets::bar::BarSpec`): `mcol` is the sentinel `w` when
-/// untriggered, matching every other generated bar's "index equal to width
-/// never matches a real column" convention (see [`dual_bar`]'s doc for
-/// where that convention is spelled out at length).
+/// `widgets::context::paint_context_bar` cell for cell. Two operator
+/// decisions, 2026-09-02:
 ///
-/// No trailing pad is needed, and that is a proof rather than an observation:
-/// `paint_bar` styles a cell past the end of `--text` as a plain `bar_empty`
-/// one whether or not it is inside the fill, so a short text would diverge on
-/// any cell that is both past the label and filled. There is no such cell.
-/// When the label fits (`filled >= pct_len`) the native puts it at
-/// `pct_start = filled - pct_len`, so it ends exactly at the fill edge; when
-/// it does not fit, `pct_start` is 0 and the label already runs past the fill
-/// edge. Either way every cell after the label is unfilled — `bar_empty`,
-/// which is what `paint_bar` writes there.
+/// The label right-aligns to the BAR's right edge (`pstart`/`pend` default
+/// to `right_start`/`w`) instead of the fill edge, and `--bar-label-fg` is
+/// set to the *fill* colour because that is what the native paints label
+/// text over the unfilled region with. The fill colour is always the
+/// ordinary threshold colour (no more `exceeds_200k` coupling).
+///
+/// When the `!` warning marker's column (`mcol`) would fall inside that
+/// default span, the label shifts left to end one cell short of the marker
+/// (`pend = mcol`) instead — same `>= start && < end` span-overlap test
+/// `widgets::rate::marker_collides_with_text` uses, adapted to a shift
+/// rather than that function's switch to a different alignment. `mcol` is
+/// the sentinel `w` when untriggered (below `CONTEXT_WARN_PCT`, 65 —
+/// mirroring `widgets::context::CONTEXT_WARN_PCT`, see its doc for the
+/// operator decision), matching every other generated bar's "index equal to
+/// width never matches a real column" convention (see [`dual_bar`]'s doc for
+/// where that convention is spelled out at length) — so `collides` needs no
+/// separate "is a marker even present" guard.
+///
+/// `--text` is always built to exactly `w` characters (`pstart` leading
+/// spaces, then `label` sliced to `span = pend - pstart` chars, then
+/// trailing spaces out to `w`) — a deliberate uniform shape, not just the
+/// non-colliding case's incidental one: it guarantees `render bar`'s own
+/// per-column walk (`widgets::bar::paint_bar`) never runs past the end of
+/// `--text` before reaching `mcol`, which matters because `paint_bar` only
+/// honours `--marker` on a column it still has a `--text` character for —
+/// past the end of a too-short string it silently falls back to a plain
+/// `bar_empty` cell, marker included. Slicing `label` to `span` (rather than
+/// splicing it in whole) reproduces the native's own truncation for a bar
+/// narrower than the label: `pct_chars[i - pct_start]` is only read for
+/// `i < pct_end`, so a label that would overhang `pend` loses its tail in
+/// the native too, not just at the marker's own cell.
 fn expr_context_bar(exe: &str) -> String {
     tmpl(
         &[
@@ -452,10 +463,15 @@ fn expr_context_bar(exe: &str) -> String {
             "{%- set col = th.green if p < 50 else (th.orange if p <= 80 else th.red) -%}",
             "{%- set filled = [((p / 100 * w) | round | int), w] | min -%}",
             "{%- set label = (\"%.0f\" | format(p)) ~ \"% \" -%}",
-            "{%- set pad = [0, filled - (label | length)] | max -%}",
-            "{%- set warn = p >= 65 -%}",
-            "{%- set mcol = ([((65.0 / 100 * w) | int), w - 1] | min) if (warn and w > 0) else w -%}",
-            "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", w, \"--filled\", filled, \"--fill\", col, \"--bar-empty\", th.bar_empty, \"--bar-dark-fg\", th.bar_dark_fg, \"--bar-label-fg\", col, \"--text\", (\" \" * pad) ~ label, \"--marker\", mcol, \"--marker-char\", \"!\", \"--marker-fg\", th.red, timeout_ms=1000) -}}",
+            "{%- set pl = label | length -%}",
+            "{%- set mcol = ([((65.0 / 100 * w) | int), w - 1] | min) if (p >= 65 and w > 0) else w -%}",
+            "{%- set right_start = [0, w - pl] | max -%}",
+            "{%- set collides = (mcol >= right_start) and (mcol < w) -%}",
+            "{%- set pstart = ([mcol - pl, 0] | max) if collides else right_start -%}",
+            "{%- set pend = mcol if collides else w -%}",
+            "{%- set lbl = label[0:(pend - pstart)] -%}",
+            "{%- set text = (\" \" * pstart) ~ lbl ~ (\" \" * ([0, w - pend] | max)) -%}",
+            "{{- exec(@EXE@, \"render\", \"bar\", \"--width\", w, \"--filled\", filled, \"--fill\", col, \"--bar-empty\", th.bar_empty, \"--bar-dark-fg\", th.bar_dark_fg, \"--bar-label-fg\", col, \"--text\", text, \"--marker\", mcol, \"--marker-char\", \"!\", \"--marker-fg\", th.red, timeout_ms=1000) -}}",
         ],
         exe,
     )
@@ -615,8 +631,17 @@ fn dual_bar(pct: &str, rem: &str, tp: &str, label: &str) -> Vec<String> {
             "{%- set mk = [([0, (lw - ((@TP@ / 100 * lw) | round | int))] | max), ([0, lw - 1] | max)] | min -%}",
             "{%- set hasmk = (lw > 0) and (@TP@ > 0) -%}",
             "{%- set ps = (\"%.0f\" | format(@P@)) ~ \"%\" -%}",
+            // LEFT-aligned mode only (operator decision 2026-09-02): a
+            // single-digit percentage ("4%", 2 chars) gets one leading pad
+            // space ("psl") so its digit and "%" land in the same column as
+            // a two-(or more-)digit sibling ("19%") — mirrors
+            // `widgets::rate::pad_single_digit_pct`. RIGHT-aligned mode
+            // (`ps`/`lpad` below) is untouched: right-justification already
+            // lines those up regardless of digit count.
+            "{%- set psl = (\" \" ~ ps) if ((ps | length) == 2) else ps -%}",
             "{%- set lpad = [0, ([0, lw - 1] | max) - (ps | length)] | max -%}",
-            "{%- set ltext = (\" \" ~ ps ~ (\" \" * lpad)) if alignleft else ((\" \" * lpad) ~ ps ~ \" \") -%}",
+            "{%- set lpadl = [0, ([0, lw - 1] | max) - (psl | length)] | max -%}",
+            "{%- set ltext = (\" \" ~ psl ~ (\" \" * lpadl)) if alignleft else ((\" \" * lpad) ~ ps ~ \" \") -%}",
             "{%- set tcol = th.green if rp < 20 else (th.yellow if rp < 50 else (th.orange if rp < 80 else th.red)) -%}",
             "{%- set rfill = ((@TP@ / 100 * rw) | round | int) -%}",
         ]
@@ -793,21 +818,35 @@ fn expr_claude_changes(exe: &str) -> String {
     )
 }
 
-/// `scanline.cwd` (width-deferred by marker only):
-/// `widgets::workspace::bottom_runs`, including
+/// `scanline.cwd` (width-deferred for real — see below):
+/// `widgets::workspace::bottom_runs`/`bottom_runs_full`, including
 /// `shorten_subdir` — a subdir deeper than two components renders as
 /// `…/last/two`, which the first cut printed in full.
+///
+/// Two operator decisions, 2026-09-02: the full (un-elided) `path_full` +
+/// un-truncated `subdir` paint instead of the elided `path`/`short` pair
+/// whenever the full form's char count fits `w` (`widget.width`) — this is
+/// what turns this primitive's width deferral from a no-op marker into a
+/// real read, mirroring `CwdWidget::paint`'s own fits/doesn't-fit call
+/// (`widgets::workspace::full_line`) exactly, char count for char count. And
+/// the subdir segment (`sub`, whichever form was picked) always carries
+/// `--dim` — faded relative to the project segment, which stays
+/// full-strength — while keeping its existing cyan-when-worktree hue.
 fn expr_cwd(exe: &str) -> String {
     tmpl(
         &[
-            SET_DEFER,
+            "{%- set w = widget.width -%}",
             "{%- set ws = scanline.workspace -%}",
             "{%- set th = scanline.theme -%}",
             "{%- set sd = ws.subdir -%}",
             "{%- set parts = (sd | split(\"/\") | reject(\"eq\", \"\") | list) if sd else [] -%}",
             "{%- set n = parts | length -%}",
             "{%- set short = (parts | join(\"/\")) if (n <= 2) else (\"\u{2026}/\" ~ parts[n - 2] ~ \"/\" ~ parts[n - 1]) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.dir, ws.path, \"--fg\", (th.cyan if ws.in_worktree else th.dir), ((\"/\" ~ short) if sd else \"\"), timeout_ms=1000) -}}",
+            "{%- set full = ws.path_full ~ ((\"/\" ~ sd) if sd else \"\") -%}",
+            "{%- set fits = (full | length) <= w -%}",
+            "{%- set proj = ws.path_full if fits else ws.path -%}",
+            "{%- set sub = sd if fits else short -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.dir, proj, \"--fg\", (th.cyan if ws.in_worktree else th.dir), \"--dim\", ((\"/\" ~ sub) if sd else \"\"), timeout_ms=1000) -}}",
         ],
         exe,
     )

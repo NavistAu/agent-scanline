@@ -200,13 +200,33 @@ fn pace_marker_idx(left_width: usize, time_pct: f64) -> Option<usize> {
     }
 }
 
+/// Left-pads a single-digit percentage (`"4%"`, 2 chars) with one leading
+/// space (`" 4%"`, 3 chars) so its digit and `%` line up with a two- (or
+/// more-) digit sibling (`"19%"`) when both appear in LEFT-aligned mode —
+/// operator decision 2026-09-02. Right-aligned mode needs no such padding:
+/// right-justification already lines up every percentage's trailing digit
+/// and `%` at the same column regardless of digit count, which is why
+/// [`format_bar_text`] only calls this from its `Left` arm. A percentage
+/// string is always ASCII digits + `%`, so `.len()` (bytes) and char count
+/// agree.
+fn pad_single_digit_pct(pct_str: &str) -> String {
+    if pct_str.len() == 2 {
+        format!(" {pct_str}")
+    } else {
+        pct_str.to_string()
+    }
+}
+
 fn format_bar_text(text: &str, width: usize, align: TextAlign) -> String {
     if width == 0 {
         return String::new();
     }
     match align {
         TextAlign::Right => format!("{:>width$} ", text, width = width.saturating_sub(1)),
-        TextAlign::Left => format!(" {:<width$}", text, width = width.saturating_sub(1)),
+        TextAlign::Left => {
+            let text = pad_single_digit_pct(text);
+            format!(" {:<width$}", text, width = width.saturating_sub(1))
+        }
     }
 }
 

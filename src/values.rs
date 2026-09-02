@@ -145,6 +145,13 @@ pub struct WorkspaceValues {
     pub project_root: String,
     /// Display form: `shorten_path(project_root, $HOME)`.
     pub path: String,
+    /// Un-elided display form: `substitute_home(project_root, $HOME)` — the
+    /// same `~` substitution `path` gets, without `path`'s last-two-
+    /// components truncation. `CwdWidget` paints this (plus the un-truncated
+    /// `subdir`) instead of `path` whenever it fits the solved canvas width
+    /// (operator decision 2026-09-02).
+    #[serde(default)]
+    pub path_full: String,
     pub subdir: String,
     pub in_worktree: bool,
     pub lines_added: u64,

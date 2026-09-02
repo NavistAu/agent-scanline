@@ -115,11 +115,27 @@ fn paint_model_row(
 /// — see [`paint_context_bar`].
 pub const CONTEXT_WARN_PCT: f64 = 65.0;
 
-/// Ported from the legacy `render_context_bar`: the percentage label
-/// tracks the right edge of the filled region, and the fill colour is
-/// always `palette.threshold(used_pct)` (spec §9's `exceeds_200k` forced-red
-/// coupling is removed — the widget no longer reads `exceeds_200k` at all).
-/// At or past [`CONTEXT_WARN_PCT`], a `!` warning marker is painted at the
+/// Ported from the legacy `render_context_bar`, with two changes (operator
+/// decision 2026-09-02):
+///
+/// The percentage label right-aligns to the BAR's right edge (matching
+/// [`paint_model_quota_bar`]'s own right-edge convention — one column of
+/// trailing space baked into `pct_str` itself, same as that function's
+/// separate `col < width` pad loop produces), not the fill edge as before
+/// (which read as floating mid-bar once the fill fell well short of the
+/// bar's own end). The fill colour is always `palette.threshold(used_pct)`
+/// (spec §9's `exceeds_200k` forced-red coupling is removed — the widget no
+/// longer reads `exceeds_200k` at all).
+///
+/// When the `!` warning marker's column would otherwise fall inside the
+/// label's span — only possible on a narrow bar, where the label is a
+/// bigger fraction of `width` — the label shifts left so it ends exactly
+/// one cell short of the marker, instead of the marker just overwriting
+/// whatever label character was there. Mirrors `widgets::rate::
+/// marker_collides_with_text`'s span-overlap check (adapted to a shift
+/// instead of that function's switch to a whole different alignment).
+///
+/// At or past [`CONTEXT_WARN_PCT`], the `!` marker itself is painted at the
 /// cell `(CONTEXT_WARN_PCT / 100.0 * width) as usize` (clamped to
 /// `width - 1`): red fg, bold, over whatever bg that cell already has
 /// (filled or empty region) — it overwrites whatever label/fill character
@@ -142,13 +158,26 @@ fn paint_context_bar(
     let filled = ((used_pct / 100.0) * width as f64).round() as usize;
     let filled = filled.min(width);
 
-    let pct_start = filled.saturating_sub(pct_len);
-    let pct_end = (pct_start + pct_len).min(width);
-
     let color = palette.threshold(used_pct);
 
     let marker_col = (width > 0 && used_pct >= CONTEXT_WARN_PCT)
         .then(|| (((CONTEXT_WARN_PCT / 100.0) * width as f64) as usize).min(width - 1));
+
+    // Right-aligned to the bar's edge by default; when that would put the
+    // marker's column inside the label's span, shift the label left to end
+    // one cell short of the marker instead.
+    let right_start = width.saturating_sub(pct_len);
+    let collides = marker_col.is_some_and(|m| m >= right_start && m < width);
+    let pct_start = if collides {
+        marker_col.unwrap().saturating_sub(pct_len)
+    } else {
+        right_start
+    };
+    let pct_end = if collides {
+        marker_col.unwrap()
+    } else {
+        (pct_start + pct_len).min(width)
+    };
 
     for i in 0..width {
         let is_filled = i < filled;

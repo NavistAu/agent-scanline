@@ -45,7 +45,8 @@
   },
   "workspace": {
     "project_root": "/tmp/golden/fixture-repo",
-    "path": "/…/golden/fixture-repo",
+    "path": "~/golden/fixture-repo",
+    "path_full": "~/golden/fixture-repo",
     "subdir": "",
     "in_worktree": false,
     "lines_added": 12,

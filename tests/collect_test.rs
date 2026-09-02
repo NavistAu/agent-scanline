@@ -1,6 +1,7 @@
 use claude_scanline::cache::{CacheEntry, now_secs, write_cache_atomic};
 use claude_scanline::collect::{
     autocompact_adjusted_usage, collect, find_model_meter, format_model_name, shorten_path,
+    substitute_home,
 };
 use claude_scanline::config::AppConfig;
 use claude_scanline::stdin::StdinData;
@@ -343,6 +344,34 @@ fn shorten_path_deep() {
 fn shorten_path_no_home() {
     let result = shorten_path("/var/lib/some/deep/path", "/Users/alice");
     assert_eq!(result, "/\u{2026}/deep/path");
+}
+
+// ── substitute_home ─────────────────────────────────────────────────────────
+// `WorkspaceValues::path_full` (Change A, operator decision 2026-09-02) is
+// `substitute_home(project_root, $HOME)` — the same `~` substitution
+// `shorten_path` does, without its last-two-components truncation.
+
+#[test]
+fn substitute_home_deep_path_stays_unshortened() {
+    // Unlike `shorten_path_deep` above, no last-two-components truncation:
+    // this is `path_full`'s job, not `path`'s.
+    let result = substitute_home(
+        "/Users/alice/ws/deep/nested/project",
+        "/Users/alice",
+    );
+    assert_eq!(result, "~/ws/deep/nested/project");
+}
+
+#[test]
+fn substitute_home_no_match_returns_path_unchanged() {
+    let result = substitute_home("/var/lib/some/deep/path", "/Users/alice");
+    assert_eq!(result, "/var/lib/some/deep/path");
+}
+
+#[test]
+fn substitute_home_exact_match_is_tilde() {
+    let result = substitute_home("/Users/alice", "/Users/alice");
+    assert_eq!(result, "~");
 }
 
 // ─── /color persistence (Plan 3, Task 2) ────────────────────────────────────
