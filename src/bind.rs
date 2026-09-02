@@ -1,19 +1,15 @@
-//! Resolves every `<widget>` source, renders every `<text>` template, and
-//! expands every `<widgets-auto/>` slot — everything that must happen
-//! *before* the cascade even runs (spec §3, §6 "Binding"). The cascade
-//! (`style::cascade::compute`) needs to know which widgets collapsed to
-//! `display: none` (spec §3 "Collapses"), and `<widgets-auto/>` must
-//! already be gone before the cascade ever sees the tree — there is no
-//! selector for "the plugin widgets nobody placed".
+//! Resolves every `<widget>` source and renders every `<text>` template —
+//! everything that must happen *before* the cascade even runs (spec §3, §6
+//! "Binding"). The cascade (`style::cascade::compute`) needs to know which
+//! widgets collapsed to `display: none` (spec §3 "Collapses").
 //!
 //! [`bind`] is the entry point; [`Binder`] is the trait a caller implements
 //! to answer where widget data comes from. [`NativeBinder`] reproduces plan
-//! 1's behaviour exactly (natives only, `<text>` always literal, no auto
-//! expansion) so plan 1's tests stay valid unchanged; [`CombBinder`]
-//! resolves everything through a beachcomber [`Source`] (Task 9 wires this
-//! into `main.rs`).
+//! 1's behaviour exactly (natives only, `<text>` always literal) so plan 1's
+//! tests stay valid unchanged; [`CombBinder`] resolves everything through a
+//! beachcomber [`Source`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::ansi;
 use crate::comb::{Fetch, Source};
@@ -38,14 +34,11 @@ pub enum WidgetKind {
     Renderable,
 }
 
-/// Where a resolved (or missed) widget's value came from — the three words
+/// Where a resolved (or missed) widget's value came from — the two words
 /// spec §7's debug line uses for `source=`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
-    /// Fetched from comb for a provider in the persisted plugin list
-    /// (`state.sources`, Task 9).
-    Plugin,
-    /// Fetched from comb for any other provider — a user's hand-written
+    /// Fetched from comb — a virtual field, a user's hand-written
     /// `[providers.x]`, or `scanline.*` read back.
     Comb,
     /// A native, rendered from in-memory values, never comb.
@@ -73,8 +66,8 @@ pub struct ResolvedWidget {
 }
 
 /// A [`Binder::resolve`] answer for one `<widget src="...">`. `Miss` still
-/// carries `origin` so a collapsed widget's debug line can say
-/// `plugin-miss` vs. `comb-miss` — see `render.rs`'s per-widget line.
+/// carries `origin` for the debug line's `source=` field — see `render.rs`'s
+/// per-widget line.
 pub enum Resolution {
     Found(ResolvedWidget),
     /// A virtual field whose expression references `widget.width` (spec
@@ -153,10 +146,6 @@ pub trait Binder {
     ) -> Result<DeferredOutcome, MarkupError> {
         Ok(DeferredOutcome::Fallback(None))
     }
-    /// `(id, src)` pairs for every widget a `<widgets-auto/>` may place.
-    /// `bind` filters out any `src` already placed explicitly elsewhere in
-    /// the document.
-    fn auto_sources(&mut self) -> Vec<(String, String)>;
     /// Renders `template` — already known to be a template, not literal
     /// text, per [`TemplateEngine::is_template`] — to its final text.
     fn render_text(&mut self, template: &str) -> Result<String, String>;
@@ -198,10 +187,9 @@ pub struct Bound {
     pub widgets: Vec<ResolvedWidget>,
     /// Every collapsed (missed) widget's debug info: `(node index, src,
     /// origin, fetch)`. The node index is that node's preorder position in
-    /// the (post-`<widgets-auto/>`-expansion) tree — the same indexing
-    /// `style::cascade::compute` assigns when it next walks this tree.
-    /// Keyed by node index, not `src`, because the same missing `src` may
-    /// legally appear on several nodes.
+    /// the tree — the same indexing `style::cascade::compute` assigns when
+    /// it next walks this tree. Keyed by node index, not `src`, because the
+    /// same missing `src` may legally appear on several nodes.
     pub misses: Vec<MissRecord>,
     /// Every width-deferred widget (spec §3.1), node-indexed on the same
     /// contract as [`Self::misses`]. Each one already holds a placeholder in
@@ -251,35 +239,19 @@ struct BindCtx<'a> {
     deferred: Vec<DeferredRecord>,
     /// Preorder node-index counter — see [`Bound::misses`]'s doc for why
     /// this must match the index `style::cascade::compute` will later
-    /// assign to the same (post-expansion) tree.
+    /// assign to the same tree.
     node_index: usize,
-    /// Every `src` already claimed by some `Widget` node in the document
-    /// (pre-scanned before expansion, then grown as `<widgets-auto/>`
-    /// places new ones) — spec §6 "renders any discovered widget not
-    /// placed explicitly elsewhere in the layout".
-    placed_srcs: HashSet<String>,
-    /// Every `id` already in use in the document (pre-scanned, then grown
-    /// as new widget nodes are created) — the parser enforced global `id`
-    /// uniqueness and `bind` must not break it.
-    used_ids: HashSet<String>,
 }
 
-/// Walks `root` in pre-order, resolving every `<widget>`, rendering every
-/// `<text>` template, and expanding every `<widgets-auto/>` in place.
+/// Walks `root` in pre-order, resolving every `<widget>` and rendering every
+/// `<text>` template in place.
 pub fn bind(root: &mut Node, binder: &mut dyn Binder) -> Result<Bound, MarkupError> {
-    let mut placed_srcs = HashSet::new();
-    collect_srcs(root, &mut placed_srcs);
-    let mut used_ids = HashSet::new();
-    collect_ids(root, &mut used_ids);
-
     let mut ctx = BindCtx {
         binder,
         widgets: Vec::new(),
         misses: Vec::new(),
         deferred: Vec::new(),
         node_index: 0,
-        placed_srcs,
-        used_ids,
     };
     bind_node(root, &mut ctx)?;
     Ok(Bound {
@@ -289,26 +261,6 @@ pub fn bind(root: &mut Node, binder: &mut dyn Binder) -> Result<Bound, MarkupErr
     })
 }
 
-fn collect_srcs(node: &Node, out: &mut HashSet<String>) {
-    if node.kind == NodeKind::Widget
-        && let Some(src) = &node.src
-    {
-        out.insert(src.clone());
-    }
-    for child in &node.children {
-        collect_srcs(child, out);
-    }
-}
-
-fn collect_ids(node: &Node, out: &mut HashSet<String>) {
-    if let Some(id) = &node.id {
-        out.insert(id.clone());
-    }
-    for child in &node.children {
-        collect_ids(child, out);
-    }
-}
-
 fn bind_node(node: &mut Node, ctx: &mut BindCtx) -> Result<(), MarkupError> {
     let this_index = ctx.node_index;
     ctx.node_index += 1;
@@ -316,17 +268,9 @@ fn bind_node(node: &mut Node, ctx: &mut BindCtx) -> Result<(), MarkupError> {
     match node.kind {
         NodeKind::Text => bind_text(node, ctx)?,
         NodeKind::Widget => bind_widget(node, this_index, ctx)?,
-        // Unreachable in practice: a `WidgetsAuto` node is always consumed
-        // by `expand_auto_children` on its *parent* before `bind_node` ever
-        // visits it directly.
-        NodeKind::WidgetsAuto => {}
         NodeKind::Statusline | NodeKind::Row | NodeKind::Box => {}
     }
 
-    // Expansion happens before this node's children are ever indexed, so a
-    // newly-created widget node's index is assigned by the same walk that
-    // will (re)index it in the cascade next — see `BindCtx::node_index`.
-    expand_auto_children(node, ctx);
     for child in &mut node.children {
         bind_node(child, ctx)?;
     }
@@ -406,73 +350,10 @@ fn bind_widget(node: &mut Node, node_index: usize, ctx: &mut BindCtx) -> Result<
     Ok(())
 }
 
-/// Step 1 of the plan: replaces every `<widgets-auto/>` among `node`'s
-/// direct children with one `<widget>` node per not-yet-placed
-/// `auto_sources()` entry.
-fn expand_auto_children(node: &mut Node, ctx: &mut BindCtx) {
-    if !node
-        .children
-        .iter()
-        .any(|c| c.kind == NodeKind::WidgetsAuto)
-    {
-        return;
-    }
-    let mut expanded = Vec::with_capacity(node.children.len());
-    for child in node.children.drain(..) {
-        if child.kind != NodeKind::WidgetsAuto {
-            expanded.push(child);
-            continue;
-        }
-        for (id, src) in ctx.binder.auto_sources() {
-            // `insert` returns false when `src` was already present —
-            // already placed, explicitly or by an earlier auto slot.
-            if !ctx.placed_srcs.insert(src.clone()) {
-                continue;
-            }
-            let id = unique_id(&mut ctx.used_ids, &id);
-            expanded.push(Node {
-                kind: NodeKind::Widget,
-                id: Some(id),
-                classes: child.classes.clone(),
-                src: Some(src),
-                inline_style: None,
-                text: None,
-                children: Vec::new(),
-                line: child.line,
-                col: child.col,
-                slot: None,
-                collapsed: false,
-                defaults: Vec::new(),
-            });
-        }
-    }
-    node.children = expanded;
-}
-
-/// Returns `id` unchanged if it isn't already taken; otherwise appends
-/// `-2`, `-3`, … until a free spelling is found, logging the rename.
-fn unique_id(used_ids: &mut HashSet<String>, id: &str) -> String {
-    if used_ids.insert(id.to_string()) {
-        return id.to_string();
-    }
-    let mut n = 2;
-    loop {
-        let candidate = format!("{id}-{n}");
-        if used_ids.insert(candidate.clone()) {
-            crate::debug_log!(
-                "widgets-auto: id \"{id}\" is already taken, renamed to \"{candidate}\""
-            );
-            return candidate;
-        }
-        n += 1;
-    }
-}
-
 // ─── NativeBinder ────────────────────────────────────────────────────────
 
 /// Plan 1 behaviour, preserved exactly: natives only, `<text>` is always
-/// rendered unchanged (no daemon, no templates), `<widgets-auto/>` never
-/// expands.
+/// rendered unchanged (no daemon, no templates).
 pub struct NativeBinder<'a> {
     pub values: &'a ScanlineValues,
 }
@@ -494,10 +375,6 @@ impl Binder for NativeBinder<'_> {
                 fetch: Fetch::Unavailable,
             },
         })
-    }
-
-    fn auto_sources(&mut self) -> Vec<(String, String)> {
-        Vec::new()
     }
 
     fn render_text(&mut self, template: &str) -> Result<String, String> {
@@ -524,18 +401,13 @@ pub struct CombBinder<'a> {
     pub local: serde_json::Value,
     pub source: &'a mut dyn Source,
     pub templates: &'a TemplateEngine,
-    /// `<widgets-auto/>`'s candidates, discovered by plugin resync (Task 9).
-    pub auto: Vec<(String, String)>,
-    /// `state.sources` names — the provider segment of a `src` in this set
-    /// resolves to [`Origin::Plugin`], everything else to [`Origin::Comb`].
-    pub plugin_names: HashSet<String>,
 }
 
 impl Binder for CombBinder<'_> {
     fn resolve(&mut self, src: &str, line: u32, col: u32) -> Result<Resolution, MarkupError> {
         // ── Step 1: virtual field (spec §3.1). Only a two-segment src has
-        // an expressible virtual name — a Complex plugin's `p.widgets.clock`
-        // skips straight to step 2.
+        // an expressible virtual name — a nested provider field like
+        // `p.sub.field` skips straight to step 2.
         if let Some((provider, field)) = materialise::split_virtual_key(src) {
             match self.templates.widget_defers(provider, field) {
                 Some(true) => {
@@ -584,11 +456,7 @@ impl Binder for CombBinder<'_> {
         // Excluding the namespace removes the whole class rather than
         // special-casing the one key that happens to collide today.
         let provider = src.split('.').next().unwrap_or("");
-        let origin = if self.plugin_names.contains(provider) {
-            Origin::Plugin
-        } else {
-            Origin::Comb
-        };
+        let origin = Origin::Comb;
         let scanline_ns = provider == SCANLINE_PROVIDER;
         let (value, fetch) = if scanline_ns {
             (None, Fetch::Miss)
@@ -661,10 +529,6 @@ impl Binder for CombBinder<'_> {
         }
     }
 
-    fn auto_sources(&mut self) -> Vec<(String, String)> {
-        self.auto.clone()
-    }
-
     fn render_text(&mut self, template: &str) -> Result<String, String> {
         self.templates.render(template, &self.local, self.source)
     }
@@ -697,20 +561,15 @@ fn virtual_error(src: &str, message: &str, line: u32, col: u32) -> MarkupError {
     }
 }
 
-/// Shapes a comb value into a [`Resolution`], per spec §6 "Binding": a
-/// string's provider set decides `renderable` (a plugin) vs. `template`
-/// (anything else); an object needs a `kind` field naming which of the two
-/// applies; a number or bool becomes a `template` of its JSON text; `null`,
-/// an object without `kind`, or an array is a miss.
+/// Shapes a comb value into a [`Resolution`], per spec §6 "Binding": a bare
+/// string is always a `template` (sanitized, uncoloured text — a hand-written
+/// provider that wants coloured widget-grade output uses a virtual field,
+/// step 1, instead); an object needs a `kind` field naming `renderable` or
+/// `template` explicitly; a number or bool becomes a `template` of its JSON
+/// text; `null`, an object without `kind`, or an array is a miss.
 fn resolve_value(value: serde_json::Value, origin: Origin, fetch: Fetch) -> Resolution {
     match value {
-        serde_json::Value::String(s) => {
-            if origin == Origin::Plugin {
-                found_renderable(&s, origin, fetch, None)
-            } else {
-                found_template(&s, origin, fetch, None)
-            }
-        }
+        serde_json::Value::String(s) => found_template(&s, origin, fetch, None),
         serde_json::Value::Object(map) => {
             let Some(kind) = map.get("kind").and_then(|v| v.as_str()) else {
                 return Resolution::Miss { origin, fetch };
@@ -734,7 +593,7 @@ fn resolve_value(value: serde_json::Value, origin: Origin, fetch: Fetch) -> Reso
                     Some(text) => found_template(text, origin, fetch, min_width),
                     None => Resolution::Miss { origin, fetch },
                 },
-                // An unrecognised `kind` is a plugin declaring a renderer
+                // An unrecognised `kind` is a provider declaring a renderer
                 // this scanline doesn't have; miss, don't guess.
                 _ => Resolution::Miss { origin, fetch },
             }

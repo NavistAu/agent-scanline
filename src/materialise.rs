@@ -1,26 +1,34 @@
-//! Generates `<beachcomber config dir>/conf.d/10-scanline.toml` — the
-//! legacy-flat `[providers.<name>]` stanza per discovered [`WidgetSource`]
-//! (`plugins::discover`, Task 7), plus a `[providers.scanline.virtual]`
-//! default expression for each of the ten row primitives (Task 8, spec
-//! §3.3a) — and decides, once per render, whether that file needs
-//! regenerating (spec §6 "Materialisation"). Task 9 wires `resync_if_needed`
-//! in before comb is contacted, and (a fix-round extraction) builds
-//! `<widgets-auto/>`'s candidate list via [`build_auto_sources`] — a pure,
-//! testable function `main.rs` calls rather than inlining the loop itself.
+//! Generates `<beachcomber config dir>/conf.d/10-scanline.toml` — a
+//! `[providers.scanline.virtual]` default expression for each of the ten row
+//! primitives (spec §3.3a) — and decides, once per render, whether that file
+//! needs regenerating (spec §6 "Materialisation"). `main.rs` calls
+//! `resync_if_needed` before comb is contacted, since writing the file makes
+//! beachcomber restart itself.
+//!
+//! **Plugin discovery is gone** (comb-model-correction plan Task 2): this
+//! module used to also emit one legacy-flat `[providers.<name>]` stanza per
+//! discovered widget executable (`plugins::discover`) and expand
+//! `<widgets-auto/>`'s candidate list (`build_auto_sources`). A plugin now
+//! self-onboards via its own conf.d drop-in — typically a `virtual` field
+//! that `exec()`s a small script — placed by name in `layout.html`; see
+//! README's "Writing a widget" section, and the `chronoclaude.last_activity`
+//! example it walks through. What remains here is the virtual-field default
+//! generation and the write/fingerprint/resync machinery it needs. Task 3's
+//! `gitstats` prototype is expected to add a sibling generated stanza.
 //!
 //! **Generated virtual fields**: [`generated_virtual_stanza`] is the public
-//! per-primitive lookup — Task 9's carve-out byte-compares a field's
-//! effective expression against it to tell a generated default apart from a
-//! user override. [`split_virtual_key`] is the one src→`(provider, field)`
-//! split shared by generation here, Task 9's lookup, and its carve-out
-//! comparison. Every expression composes `claude-scanline render
-//! bar|spark|span` (`render_cli.rs`) via beachcomber's `exec()` jinja
-//! function against `scanline.*`/`scanline.theme.*` refs the engine
-//! resolves in-process from the local put payload — never a daemon round
-//! trip for those refs. Every one of the ten renders CELL-FOR-CELL
-//! identically to the native it stands in for, which is what
-//! `tests/generated_equivalence_test.rs` asserts (three fixtures × two
-//! widths each, against the real binary through `exec()`, plus a
+//! per-primitive lookup — the generated-default carve-out (`template.rs`)
+//! byte-compares a field's effective expression against it to tell a
+//! generated default apart from a user override. [`split_virtual_key`] is
+//! the one src→`(provider, field)` split shared by generation here, the
+//! carve-out's lookup, and its comparison. Every expression composes
+//! `claude-scanline render bar|spark|span` (`render_cli.rs`) via
+//! beachcomber's `exec()` jinja function against `scanline.*`/
+//! `scanline.theme.*` refs the engine resolves in-process from the local put
+//! payload — never a daemon round trip for those refs. Every one of the ten
+//! renders CELL-FOR-CELL identically to the native it stands in for, which
+//! is what `tests/generated_equivalence_test.rs` asserts (three fixtures ×
+//! two widths each, against the real binary through `exec()`, plus a
 //! whole-statusline comparison of the real default layout bound through a
 //! `CombBinder` against the same layout bound through a `NativeBinder`); the
 //! one residual assumption is named in [`expr_model`]'s doc.
@@ -45,37 +53,19 @@
 //! measure rule that native has now or grows later, and the expression owns
 //! paint alone. Any future generated default must reference `widget.width`
 //! for the same reason.
-//!
-//! **Requires beachcomber ≥ 0.9.1.** A 0.9.0 daemon's `validate_providers`
-//! misclassifies this legacy-flat shape's `fields` table and
-//! `[X.invalidation]` sub-table as unrecognised Phase-4 per-source blocks
-//! (its `is_external_backend` check triggers on the bare top-level `command`
-//! key alone) and refuses to start — for *every* provider on the machine,
-//! not just this generated file's — until `10-scanline.toml` is removed.
-//! Fixed upstream in beachcomber 0.9.1; verified live against both versions
-//! (plan 2 Task 9's manual end-to-end).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
 use crate::cache;
-use crate::comb::Source;
 use crate::comb_config;
 use crate::debug_log;
-use crate::plugins::{self, Form, WidgetSource};
 
-// ─── shell / toml quoting ───────────────────────────────────────────────────
-
-/// Single-quotes `s` for use as one shell word: embedded `'` becomes
-/// `'\''` (close the quote, an escaped literal quote, reopen).
-pub fn shell_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
+// ─── toml quoting ───────────────────────────────────────────────────────────
 
 /// Renders `s` as a TOML basic string (quotes + escapes), via `toml`'s own
 /// serializer rather than hand-escaping — a stray `\` or `"` in an exec path
@@ -96,22 +86,15 @@ fn toml_string(s: &str) -> String {
 
 // ─── generate ───────────────────────────────────────────────────────────────
 
-/// Builds the whole `10-scanline.toml` text: one `[providers.<name>]`
-/// stanza per source in `sources`, skipping any name the user's own
-/// `config.toml` already defines as `[providers.<name>]`
-/// (`comb_config::user_provider_names`) — the user's hand-written block
-/// wins by omission, since conf.d's drop-in-over-config.toml precedence
-/// would otherwise let the generated file override it. `ttls` supplies the
-/// `invalidation.poll` value for a Complex source when known; anything
-/// absent (including every Simple source) falls back to `"1s"`.
-///
-/// Also appends one `[providers.scanline.virtual]` block (Task 8): one
-/// entry per [`GENERATED_ROW_PRIMITIVES`] name not already present in
+/// Builds the whole `10-scanline.toml` text: currently just one
+/// `[providers.scanline.virtual]` block (Task 8, spec §3.3a) — one entry per
+/// [`GENERATED_ROW_PRIMITIVES`] name not already present in
 /// `user_defined_virtual` (sourced from
 /// `comb_config::user_virtual_fields_excluding`, so last run's own output
 /// in `10-scanline.toml` is never mistaken for a user override — see the
 /// module doc). `exe` is spliced into every generated expression as
-/// `exec()`'s absolute command path.
+/// `exec()`'s absolute command path. (Task 3's `gitstats` prototype is
+/// expected to append a sibling `[providers.gitstats]` stanza here.)
 ///
 /// Before returning, the whole text is round-tripped through
 /// `toml::from_str` — an unparsable drop-in would block beachcomber's
@@ -119,80 +102,11 @@ fn toml_string(s: &str) -> String {
 /// bug in this function, not bad input, so debug builds panic loudly;
 /// release builds log and return an empty string (an empty conf.d file
 /// generates nothing, which is safe).
-pub fn generate(
-    sources: &[WidgetSource],
-    ttls: &HashMap<String, String>,
-    user_defined: &BTreeSet<String>,
-    exe: &Path,
-    user_defined_virtual: &BTreeSet<(String, String)>,
-) -> String {
+pub fn generate(exe: &Path, user_defined_virtual: &BTreeSet<(String, String)>) -> String {
     let mut out = String::new();
     out.push_str(
         "# Generated by claude-scanline — do not edit; override in a later drop-in (e.g. 20-mine.toml).\n",
     );
-
-    for source in sources {
-        if source.name.is_empty() {
-            // Never reachable via `plugins::discover` (it now rejects an
-            // empty normalised name itself) or a hardcoded literal — this
-            // is a last-ditch guard so a future caller can't write
-            // `[providers.]`, which isn't a valid TOML table header.
-            debug_log!("materialise: skipping a widget source with an empty name");
-            continue;
-        }
-        if user_defined.contains(&source.name) {
-            debug_log!(
-                "materialise: skipping provider {:?} — user's config.toml already defines [providers.{}]",
-                source.name,
-                source.name
-            );
-            continue;
-        }
-
-        // Not built with format!: `{{`/`}}` are format!'s own escape syntax
-        // for a literal single brace, so `format!("... '{{ scanline.stdin
-        // }}' ...")` would silently collapse the double braces beachcomber's
-        // template syntax requires down to `{ scanline.stdin }` — a string
-        // with zero refs, which `comb eval` then passes through as literal
-        // text instead of the session JSON. Built by hand instead, where
-        // `{{`/`}}` are just two brace characters.
-        let mut command = String::from("comb eval '{{ scanline.stdin }}' | ");
-        command.push_str(&shell_single_quote(&source.exec.to_string_lossy()));
-        let output = match source.form {
-            Form::Simple => "text",
-            Form::Complex => "json",
-        };
-        // `"string"` here is declaration metadata, not the runtime type —
-        // it only tells the daemon's registry which fields to route a get
-        // to (see the module doc's "fields table is load-bearing" note).
-        // `widgets` actually arrives as a JSON *object* (`output = "json"`
-        // makes the whole stdout an object; `widgets` is one of its keys),
-        // not a string — declaring it `"string"` still works today because
-        // nothing validates a field's declared type against what the
-        // script actually emits.
-        let fields = match source.form {
-            Form::Simple => r#"{ value = "string" }"#,
-            Form::Complex => r#"{ widgets = "string", ttl = "string" }"#,
-        };
-        let poll = ttls
-            .get(&source.name)
-            .cloned()
-            .unwrap_or_else(|| "1s".to_string());
-
-        // `source.name` is interpolated as a bare TOML key with no
-        // quoting/escaping — safe only because it's guaranteed to match
-        // `[a-z0-9_]+`: every name in `sources` came either from
-        // `plugins::normalise_name` (which maps to exactly that charset) or
-        // a `RESERVED` literal, and the empty-name guard above rules out
-        // the one normalised value that charset still permits but TOML
-        // would reject as a table header.
-        out.push_str(&format!(
-            "\n[providers.{name}]\ncommand = {command}\noutput = \"{output}\"\nfields = {fields}\n\n  [providers.{name}.invalidation]\n  poll = {poll}\n",
-            name = source.name,
-            command = toml_string(&command),
-            poll = toml_string(&poll),
-        ));
-    }
 
     out.push_str(&generate_virtual_block(exe, user_defined_virtual));
 
@@ -236,13 +150,18 @@ fn generate_virtual_block(exe: &Path, user_defined_virtual: &BTreeSet<(String, S
 /// them can drift apart on what "the generated file" means.
 pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 
-/// Bumped whenever any primitive's expression text below changes.
+/// Bumped whenever any primitive's expression text below changes, or the
+/// shape of what `generate` writes changes (comb-model-correction plan
+/// Task 2: the `[providers.<plugin>]` stanzas stopped being emitted).
 /// `resync_if_needed` compares this against the persisted value and treats a
 /// mismatch as a regeneration trigger (alongside the exe path) — otherwise a
-/// binary upgrade that only fixes an expression would never rewrite a
-/// generated file that's already sitting on disk and unchanged by every
-/// other trigger.
-const GENERATOR_VERSION: u32 = 6;
+/// binary upgrade would never rewrite a generated file that's already
+/// sitting on disk with content `resync_if_needed`'s other triggers don't
+/// otherwise consider stale (an old-shape file whose virtual block still
+/// byte-matches what the new `generate` would write for that block alone
+/// would never regenerate — its now-orphaned `[providers.<plugin>]` stanzas
+/// would sit there forever without this).
+const GENERATOR_VERSION: u32 = 7;
 
 /// The ten row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -264,10 +183,11 @@ const GENERATED_ROW_PRIMITIVES: &[&str] = &[
 
 /// First `.` splits `src` into `(provider, field)` — beachcomber virtual
 /// fields are strictly two-segment pairs, so a src with more than two
-/// segments (e.g. a Complex plugin's `p.widgets.clock`) or no dot at all
-/// returns `None`. Shared by [`generated_virtual_stanza`] here, Task 9's
-/// resolution lookup, and Task 9's carve-out comparison, so all three agree
-/// on what counts as a virtual-overridable src.
+/// segments (e.g. a nested provider field `p.sub.field`) or no dot at all
+/// returns `None`. Shared by [`generated_virtual_stanza`] here, `bind.rs`'s
+/// resolution lookup (`CombBinder::resolve`), and `template.rs`'s carve-out
+/// comparison, so all three agree on what counts as a virtual-overridable
+/// src.
 pub fn split_virtual_key(src: &str) -> Option<(&str, &str)> {
     let (provider, field) = src.split_once('.')?;
     if field.contains('.') {
@@ -280,9 +200,8 @@ pub fn split_virtual_key(src: &str) -> Option<(&str, &str)> {
 /// A JSON string literal for `exe`'s absolute path, spliced directly into a
 /// generated expression as `exec()`'s first argument. JSON string escaping
 /// (`\"`, `\\`, ...) is valid minijinja double-quoted string syntax too, so
-/// this round-trips exactly for any path — apostrophes included, the reason
-/// `shell_single_quote` can't be reused here: these are jinja expressions in
-/// TOML strings, not shell words.
+/// this round-trips exactly for any path — apostrophes included: these are
+/// jinja expressions in TOML strings, not shell words.
 fn exe_literal(exe: &Path) -> String {
     serde_json::to_string(&exe.to_string_lossy()).expect("a string always serialises")
 }
@@ -1041,38 +960,32 @@ pub fn generated_path() -> Option<PathBuf> {
 /// generated file has moved since the last resync.
 #[derive(Default, Serialize, Deserialize)]
 pub struct ResyncState {
-    pub installed_mtime: Option<u64>,
-    pub dropins_fingerprint: Option<u64>,
-    pub user_defined: BTreeSet<String>,
-    pub generated_ttls: HashMap<String, String>,
-    pub observed_ttls: HashMap<String, String>,
-    pub sources: Vec<WidgetSource>,
-    /// `std::env::current_exe()` as of the last resync — a Task 8
-    /// regeneration trigger: the generated virtual fields embed this path
-    /// as `exec()`'s command, so a binary that's moved (or a fresh install
-    /// at a new path) must rewrite it even though nothing else changed.
+    /// `std::env::current_exe()` as of the last resync — a regeneration
+    /// trigger: the generated virtual fields embed this path as `exec()`'s
+    /// command, so a binary that's moved (or a fresh install at a new path)
+    /// must rewrite it even though nothing else changed.
     pub exe_path: Option<PathBuf>,
-    /// [`GENERATOR_VERSION`] as of the last resync — a Task 8 regeneration
-    /// trigger: a binary upgrade that only fixes a generated expression's
-    /// text must rewrite the file even though every other trigger is
-    /// unchanged.
+    /// [`GENERATOR_VERSION`] as of the last resync — a regeneration trigger:
+    /// a binary upgrade that only fixes a generated expression's text (or
+    /// changes what shape `generate` writes) must rewrite the file even
+    /// though every other trigger is unchanged.
     pub generator_version: u32,
     /// [`fnv1a`] of the content last *successfully* written to the generated
     /// file. The regeneration trigger built on it is a content comparison,
     /// not an existence check: it fires when the file is gone, hand-edited,
     /// reverted, or left stale by a write that failed. That matters because
-    /// Task 9's carve-out byte-compares the file's expressions against what
-    /// this binary would generate — a stale file fails that comparison and
-    /// its failures go loud, wiping the statusline over a file the user
-    /// never touched. `None` (an older state file, or one written before a
-    /// successful write) forces a resync.
+    /// the generated-default carve-out (`template.rs`) byte-compares the
+    /// file's expressions against what this binary would generate — a stale
+    /// file fails that comparison and its failures go loud, wiping the
+    /// statusline over a file the user never touched. `None` (an older state
+    /// file, or one written before a successful write) forces a resync.
     pub generated_fingerprint: Option<u64>,
 }
 
-/// `<cache dir>/plugins-state.json` — derived data, so it belongs in the
+/// `<cache dir>/materialise-state.json` — derived data, so it belongs in the
 /// XDG cache rather than beside the generated config.
 pub fn state_path() -> Option<PathBuf> {
-    Some(cache::cache_dir()?.join("plugins-state.json"))
+    Some(cache::cache_dir()?.join("materialise-state.json"))
 }
 
 /// Loads state from `path`. Missing or unparsable both yield
@@ -1103,25 +1016,6 @@ fn save_state(state: &ResyncState, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn mtime_nanos(meta: &fs::Metadata) -> u64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
-}
-
-#[cfg(unix)]
-fn mode_of(meta: &fs::Metadata) -> u32 {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode()
-}
-
-#[cfg(not(unix))]
-fn mode_of(_meta: &fs::Metadata) -> u32 {
-    0
-}
-
 /// A tiny FNV-1a over arbitrary bytes. `std::collections::hash_map::
 /// DefaultHasher` is stable in practice across runs of the same build, but
 /// its algorithm isn't part of Rust's stability guarantee — this value is
@@ -1137,69 +1031,12 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Hashes the drop-ins directory's mtime together with, for every immediate
-/// subdirectory, the six `plugins::probe` candidate paths' `(exists, mode,
-/// mtime)` — the directory mtime alone misses a `chmod +x` or a shebang
-/// edit to an existing drop-in file, neither of which touches the parent
-/// directory, and `probe` depends on exactly those two properties. `None`
-/// when `dropins` doesn't exist (no drop-ins is the common case).
-pub fn dropins_fingerprint(dropins: &Path) -> Option<u64> {
-    let dir_meta = fs::metadata(dropins).ok()?;
-    let mut buf = String::new();
-    buf.push_str(&format!("dir\t{}\n", mtime_nanos(&dir_meta)));
-
-    let mut subdirs: Vec<String> = fs::read_dir(dropins)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
-    subdirs.sort();
-
-    for name in subdirs {
-        let dir = dropins.join(&name);
-        for candidate in plugins::candidate_paths() {
-            let path = dir.join(candidate);
-            match fs::metadata(&path) {
-                Ok(meta) => buf.push_str(&format!(
-                    "{}\t1\t{}\t{}\n",
-                    path.display(),
-                    mode_of(&meta),
-                    mtime_nanos(&meta)
-                )),
-                Err(_) => buf.push_str(&format!("{}\t0\n", path.display())),
-            }
-        }
-    }
-
-    Some(fnv1a(buf.as_bytes()))
-}
-
-/// `^\d+(ms|s|m|h)$`, checked by hand rather than pulling in a regex crate
-/// for one pattern: try stripping each allowed unit suffix and accept if
-/// what's left is one or more ASCII digits. A malformed value written
-/// verbatim into `10-scanline.toml` makes the daemon's flat-provider parser
-/// silently drop the *whole* provider (`table.try_into().ok()`, no error,
-/// no self-heal) — so an observed ttl this rejects must never reach disk.
-fn is_valid_ttl(s: &str) -> bool {
-    for suffix in ["ms", "s", "m", "h"] {
-        if let Some(digits) = s.strip_suffix(suffix)
-            && !digits.is_empty()
-            && digits.chars().all(|c| c.is_ascii_digit())
-        {
-            return true;
-        }
-    }
-    false
-}
-
 /// Outcome of [`resync_if_needed`]: whether a resync ran at all, and — only
 /// meaningful when it did — whether the generated file's content actually
 /// changed as a result. `wrote` comes straight from [`write_if_changed`]'s
-/// own return value, so a caller that wants this (the `plugins: resync ran
-/// (N sources, file written|unchanged)` debug line, Task 9) never has to
-/// read the generated file itself to find out.
+/// own return value, so a caller that wants this (the `materialise: resync
+/// ran (file written|unchanged)` debug line) never has to read the
+/// generated file itself to find out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResyncOutcome {
     pub ran: bool,
@@ -1211,44 +1048,30 @@ const NO_RESYNC: ResyncOutcome = ResyncOutcome {
     wrote: false,
 };
 
-/// Runs a resync — `discover`, `generate`, `write_if_changed`, then update
-/// and save `state` — when any of eight things have moved since the last
-/// resync: the state file is missing; `installed`'s mtime differs from
-/// `state.installed_mtime`; `dropins_fingerprint(dropins)` differs from
-/// `state.dropins_fingerprint`; `user_defined` differs from
-/// `state.user_defined`; some Complex source's `state.observed_ttls` entry
-/// differs from its `state.generated_ttls` entry; the generated file's
-/// content no longer hashes to `state.generated_fingerprint` (missing,
-/// hand-edited, or left stale by a failed write — see that field's doc);
-/// `std::env::current_exe()` differs from `state.exe_path`; or
-/// [`GENERATOR_VERSION`] differs from `state.generator_version` (Task 8's
-/// two additions — see their doc comments on [`ResyncState`]).
+/// Runs a resync — `generate`, `write_if_changed`, then update and save
+/// `state` — when any of three things have moved since the last resync: the
+/// state file is missing; the generated file's content no longer hashes to
+/// `state.generated_fingerprint` (missing, hand-edited, or left stale by a
+/// failed write — see that field's doc); `std::env::current_exe()` differs
+/// from `state.exe_path`; or [`GENERATOR_VERSION`] differs from
+/// `state.generator_version` (see their doc comments on [`ResyncState`]).
 ///
 /// A resync whose write *fails* persists nothing at all and returns
 /// `ran: true, wrote: false`, so the next render retries rather than
 /// recording success-implying state over a file that was never written.
 ///
 /// The virtual-field skip set (`comb_config::user_virtual_fields_excluding`)
-/// is read fresh on every actual regeneration but, unlike `user_defined`
-/// (provider names), isn't itself a tracked trigger: a user editing their
-/// own `scanline.*` virtual-field override after the generated file already
-/// exists doesn't by itself force a resync. In practice one of the other
-/// triggers usually fires first; a config-only edit with nothing else
-/// changing can lag until it does.
-pub fn resync_if_needed(
-    state: &mut ResyncState,
-    state_path: &Path,
-    installed: &Path,
-    dropins: &Path,
-    user_defined: &BTreeSet<String>,
-) -> ResyncOutcome {
+/// is read fresh on every actual regeneration but isn't itself a tracked
+/// trigger: a user editing their own `scanline.*` virtual-field override
+/// after the generated file already exists doesn't by itself force a
+/// resync. In practice one of the other triggers usually fires first; a
+/// config-only edit with nothing else changing can lag until it does.
+pub fn resync_if_needed(state: &mut ResyncState, state_path: &Path) -> ResyncOutcome {
     let Some(generated) = generated_path() else {
         debug_log!("materialise: no beachcomber config dir — skipping resync");
         return NO_RESYNC;
     };
 
-    let current_installed_mtime = fs::metadata(installed).ok().map(|m| mtime_nanos(&m));
-    let current_dropins_fingerprint = dropins_fingerprint(dropins);
     let current_exe = std::env::current_exe().unwrap_or_else(|e| {
         debug_log!(
             "materialise: current_exe() failed ({e}) — generated virtual stanzas will reference an empty path"
@@ -1257,71 +1080,33 @@ pub fn resync_if_needed(
     });
 
     let state_missing = !state_path.exists();
-    let installed_changed = current_installed_mtime != state.installed_mtime;
-    let dropins_changed = current_dropins_fingerprint != state.dropins_fingerprint;
-    let user_defined_changed = user_defined != &state.user_defined;
-    let ttl_drifted = state
-        .observed_ttls
-        .iter()
-        .any(|(name, observed)| state.generated_ttls.get(name) != Some(observed));
     // A content comparison, not an existence check — see
     // `ResyncState::generated_fingerprint`. Reading the file costs one small
     // read per render; leaving a stale file in place costs a wiped
-    // statusline, since Task 9's carve-out byte-compares against it.
+    // statusline, since the generated-default carve-out (`template.rs`)
+    // byte-compares against it.
     let on_disk = fs::read(&generated).ok().map(|bytes| fnv1a(&bytes));
     let generated_stale = on_disk.is_none() || on_disk != state.generated_fingerprint;
     let exe_changed = state.exe_path.as_deref() != Some(current_exe.as_path());
     let generator_version_changed = state.generator_version != GENERATOR_VERSION;
 
-    let needs_resync = state_missing
-        || installed_changed
-        || dropins_changed
-        || user_defined_changed
-        || ttl_drifted
-        || generated_stale
-        || exe_changed
-        || generator_version_changed;
+    let needs_resync = state_missing || generated_stale || exe_changed || generator_version_changed;
 
     if !needs_resync {
         return NO_RESYNC;
     }
 
     debug_log!(
-        "materialise: resync triggered — state_missing={state_missing} installed_changed={installed_changed} dropins_changed={dropins_changed} user_defined_changed={user_defined_changed} ttl_drifted={ttl_drifted} generated_stale={generated_stale} exe_changed={exe_changed} generator_version_changed={generator_version_changed}"
+        "materialise: resync triggered — state_missing={state_missing} generated_stale={generated_stale} exe_changed={exe_changed} generator_version_changed={generator_version_changed}"
     );
 
-    let all_sources = plugins::discover(installed, dropins);
     let user_defined_virtual: BTreeSet<(String, String)> =
         comb_config::user_virtual_fields_excluding(GENERATED_FILENAME)
             .into_iter()
             .map(|(pair, _expr)| pair)
             .collect();
 
-    let mut generated_ttls = HashMap::new();
-    for source in &all_sources {
-        if source.form == Form::Complex && !user_defined.contains(&source.name) {
-            let ttl = match state.observed_ttls.get(&source.name) {
-                Some(observed) if is_valid_ttl(observed) => observed.clone(),
-                Some(bad) => {
-                    debug_log!(
-                        "materialise: provider {:?} reported malformed ttl {bad:?} — falling back to \"1s\"",
-                        source.name
-                    );
-                    "1s".to_string()
-                }
-                None => "1s".to_string(),
-            };
-            generated_ttls.insert(source.name.clone(), ttl);
-        }
-    }
-
-    let content = generate(
-        &all_sources,
-        &generated_ttls,
-        user_defined,
-        &current_exe,
-        &user_defined_virtual,
-    );
+    let content = generate(&current_exe, &user_defined_virtual);
     let wrote = match write_if_changed(&generated, &content) {
         Ok(wrote) => wrote,
         Err(e) => {
@@ -1330,11 +1115,11 @@ pub fn resync_if_needed(
             // version, or fingerprint) would make the next render skip the
             // resync and read the *stale* file still on disk — whose
             // expressions no longer byte-equal what this binary generates,
-            // so Task 9's carve-out correctly refuses to treat them as
-            // generated defaults and the statusline goes loud, permanently,
-            // over a file the user never touched. Leaving state untouched
-            // means the same triggers fire again next render and the write
-            // is retried.
+            // so the generated-default carve-out correctly refuses to treat
+            // them as generated defaults and the statusline goes loud,
+            // permanently, over a file the user never touched. Leaving
+            // state untouched means the same triggers fire again next
+            // render and the write is retried.
             debug_log!(
                 "materialise: failed to write {} ({e}) — leaving state untouched so the next \
                  render retries",
@@ -1347,32 +1132,9 @@ pub fn resync_if_needed(
         }
     };
     if wrote {
-        debug_log!(
-            "materialise: wrote {} — requires beachcomber >= 0.9.1 (a 0.9.0 daemon rejects this \
-             file at startup and refuses to start for everything on the machine until it's \
-             removed)",
-            generated.display()
-        );
+        debug_log!("materialise: wrote {}", generated.display());
     }
 
-    // A name no longer in `generated_ttls` (its source was uninstalled, its
-    // drop-in vanished, or a user-defined block now shadows it) must also
-    // leave `observed_ttls` — otherwise `ttl_drifted` above compares a
-    // stale observed value against a `generated_ttls` entry that no longer
-    // exists, sees a permanent mismatch, and reruns a resync on every
-    // single render forever.
-    state
-        .observed_ttls
-        .retain(|name, _| generated_ttls.contains_key(name));
-
-    state.installed_mtime = current_installed_mtime;
-    state.dropins_fingerprint = current_dropins_fingerprint;
-    state.user_defined = user_defined.clone();
-    state.generated_ttls = generated_ttls;
-    state.sources = all_sources
-        .into_iter()
-        .filter(|s| !user_defined.contains(&s.name))
-        .collect();
     state.exe_path = Some(current_exe);
     state.generator_version = GENERATOR_VERSION;
     // Fingerprint what is now actually on disk — `write_if_changed` returned
@@ -1388,83 +1150,4 @@ pub fn resync_if_needed(
     }
 
     ResyncOutcome { ran: true, wrote }
-}
-
-/// Merges `seen` (each Complex provider's last-reported `<name>.ttl`) into
-/// `state.observed_ttls`, saving only if anything actually changed — called
-/// at the end of a render, so a render that reports nothing new never
-/// touches disk. A `ttl` that fails [`is_valid_ttl`] is never recorded (a
-/// debug line names it instead): storing it would leave `observed_ttls`
-/// permanently mismatched against `generated_ttls`'s "1s" fallback for that
-/// name, making `resync_if_needed`'s `ttl_drifted` check true forever and
-/// triggering a full discover + state write on every single render.
-pub fn record_observed_ttls(
-    state: &mut ResyncState,
-    state_path: &Path,
-    seen: &HashMap<String, String>,
-) {
-    let mut changed = false;
-    for (name, ttl) in seen {
-        if !is_valid_ttl(ttl) {
-            debug_log!(
-                "materialise: provider {name:?} reported malformed ttl {ttl:?} — not recording it"
-            );
-            continue;
-        }
-        if state.observed_ttls.get(name) != Some(ttl) {
-            state.observed_ttls.insert(name.clone(), ttl.clone());
-            changed = true;
-        }
-    }
-    if changed && let Err(e) = save_state(state, state_path) {
-        debug_log!(
-            "materialise: failed to write state {}: {e}",
-            state_path.display()
-        );
-    }
-}
-
-// ─── auto sources ───────────────────────────────────────────────────────────
-
-/// Builds `<widgets-auto/>`'s candidate list from `sources` — scanline's own
-/// persisted discovery (`ResyncState::sources`), never the daemon's cache
-/// listing (Task 1's `Source` note: a generated polling provider has no
-/// cache rows until some client demands a key, so the first `get` here is
-/// also what wakes it). `Form::Simple` contributes one `(name,
-/// "<name>.value")` entry. `Form::Complex` fetches `<name>.widgets` — an
-/// object yields one `("<name>-<key>", "<name>.widgets.<key>")` entry per
-/// key — and each such entry's value is immediately seeded into `source`
-/// (via [`Source::seed`]) from the very object this function already holds,
-/// so the binder's later `get` for that exact key is a map lookup instead of
-/// a second socket round trip, and never risks a torn read against a value
-/// that changed between the two fetches. `<name>.ttl` (a string) is
-/// collected into the returned map, which the caller feeds to
-/// [`record_observed_ttls`] at the end of the render. A miss on either fetch
-/// yields no entries for that source this render.
-pub fn build_auto_sources(
-    sources: &[WidgetSource],
-    source: &mut dyn Source,
-) -> (Vec<(String, String)>, HashMap<String, String>) {
-    let mut auto = Vec::new();
-    let mut seen = HashMap::new();
-    for ws in sources {
-        match ws.form {
-            Form::Simple => auto.push((ws.name.clone(), format!("{}.value", ws.name))),
-            Form::Complex => {
-                let (widgets, fetch) = source.get(&format!("{}.widgets", ws.name));
-                if let Some(obj) = widgets.as_ref().and_then(|v| v.as_object()) {
-                    for (key, value) in obj {
-                        let full_key = format!("{}.widgets.{key}", ws.name);
-                        auto.push((format!("{}-{key}", ws.name), full_key.clone()));
-                        source.seed(&full_key, Some(value.clone()), fetch.clone());
-                    }
-                }
-                let (ttl, _fetch) = source.get(&format!("{}.ttl", ws.name));
-                if let Some(ttl) = ttl.and_then(|v| v.as_str().map(str::to_string)) {
-                    seen.insert(ws.name.clone(), ttl);
-                }
-            }
-        }
-    }
-    (auto, seen)
 }

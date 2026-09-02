@@ -95,10 +95,7 @@ fn paint_node(
                     stats.cells.insert(idx, canvas.cells_written());
                 }
             }
-            NodeKind::Statusline | NodeKind::Row | NodeKind::Box | NodeKind::WidgetsAuto => {
-                // <widgets-auto> is painted as nothing in this plan — plan 2
-                // expands it into widgets before the cascade ever sees it.
-            }
+            NodeKind::Statusline | NodeKind::Row | NodeKind::Box => {}
         }
     }
 

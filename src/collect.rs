@@ -743,8 +743,8 @@ fn filter_object(value: &serde_json::Value, keep: impl Fn(&str) -> bool) -> serd
 /// sharing one cwd; `global` (built by [`global_payload`]) goes to the
 /// pathless slot. The pathless put is no longer a "latest" mirror kept
 /// alive for session-blind daemon-side readers (the plugin subsystem those
-/// readers belonged to is decommissioned in the next task, untouched here)
-/// — it is a separate, smaller payload, because this data (rate windows,
+/// readers belonged to is decommissioned — comb-model-correction plan
+/// Task 2) — it is a separate, smaller payload, because this data (rate windows,
 /// API status, theme) is genuinely global. A path-keyed put and a pathless
 /// put on the same provider name land in different slots: the global slot
 /// holds only `global`'s fields, the session slot only `session`'s — a

@@ -81,8 +81,8 @@ pub struct StyledNode {
     /// A clone of the source [`Node`] with `children` emptied — tree shape
     /// lives in `parent`/`children` below, not in `Node::children`.
     pub node: Node,
-    /// Copied from [`Node::slot`] (spec §6 "Binding") — which
-    /// `<widgets-auto>` slot this node was expanded from, if any.
+    /// Copied from [`Node::slot`] (spec §6 "Binding") — the index into
+    /// `Bound::widgets` this node resolved to, if any.
     pub slot: Option<usize>,
     pub parent: Option<usize>,
     pub children: Vec<usize>,
@@ -227,9 +227,8 @@ fn weight(rule: &Rule) -> u32 {
 
 /// Builds the `LayoutProps`/`PaintProps` UA defaults for `kind` (spec §4
 /// step 1): `<statusline>` is `flex-direction: column`; every other kind —
-/// including `<row>`/`<box>` explicitly, and `<widget>`/`<text>`/
-/// `<widgets-auto>` by the same "everything here is flexbox" default — is
-/// `flex-direction: row`.
+/// including `<row>`/`<box>` explicitly, and `<widget>`/`<text>` by the same
+/// "everything here is flexbox" default — is `flex-direction: row`.
 fn ua_layout_defaults(kind: NodeKind) -> LayoutProps {
     let (display, flex_direction) = match kind {
         NodeKind::Statusline => (Display::Flex, FlexDirection::Column),

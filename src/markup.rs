@@ -1,4 +1,4 @@
-//! The HTML dialect for `layout.html` — six whitelisted tags, parsed
+//! The HTML dialect for `layout.html` — five whitelisted tags, parsed
 //! XML-strict via `roxmltree` (spec §4).
 //!
 //! HTML5's parser is specified never to fail, so a typo in a hand-authored
@@ -13,7 +13,7 @@
 //! load-time error type in this codebase uses (`render::LoadError`, Task 9,
 //! prepends the `layout.html:` file prefix; this module never does).
 //!
-//! A namespaced tag or attribute (`<a:row>`) is always unknown: the six-tag
+//! A namespaced tag or attribute (`<a:row>`) is always unknown: the five-tag
 //! dialect has no namespaces of its own, so any prefix is foreign syntax.
 //! Tags and attributes are named oppositely in the resulting message, and
 //! each choice is deliberate:
@@ -24,7 +24,7 @@
 //!   would be a needless extra shape for callers to match on. Where the
 //!   local name alone could misread as a match (a namespaced `<statusline>`
 //!   at the root, or a namespaced tag that happens to share a name with one
-//!   of the six), the message additionally names the namespace URI so it
+//!   of the five), the message additionally names the namespace URI so it
 //!   isn't self-contradictory.
 //! - A namespaced **attribute**'s message reports the qualified spelling as
 //!   written (`xml:id`, `a:src`) — the opposite choice — because an
@@ -45,7 +45,7 @@ use crate::style::parse::Declaration;
 
 // ─── NodeKind ────────────────────────────────────────────────────────────
 
-/// The six tags of the layout dialect.
+/// The five tags of the layout dialect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
     Statusline,
@@ -53,7 +53,6 @@ pub enum NodeKind {
     Box,
     Widget,
     Text,
-    WidgetsAuto,
 }
 
 impl NodeKind {
@@ -65,12 +64,11 @@ impl NodeKind {
             NodeKind::Box => "box",
             NodeKind::Widget => "widget",
             NodeKind::Text => "text",
-            NodeKind::WidgetsAuto => "widgets-auto",
         }
     }
 
     /// Maps a local (un-namespaced) tag name to its `NodeKind`, or `None`
-    /// if it isn't one of the six.
+    /// if it isn't one of the five.
     pub fn from_tag(s: &str) -> Option<NodeKind> {
         match s {
             "statusline" => Some(NodeKind::Statusline),
@@ -78,16 +76,15 @@ impl NodeKind {
             "box" => Some(NodeKind::Box),
             "widget" => Some(NodeKind::Widget),
             "text" => Some(NodeKind::Text),
-            "widgets-auto" => Some(NodeKind::WidgetsAuto),
             _ => None,
         }
     }
 
-    /// True for the two void elements, which must have no children at all
+    /// True for the one void element, which must have no children at all
     /// (not even whitespace-only text is required to be tolerated below —
     /// see `check_no_children`).
     fn is_void(&self) -> bool {
-        matches!(self, NodeKind::Widget | NodeKind::WidgetsAuto)
+        matches!(self, NodeKind::Widget)
     }
 }
 
@@ -111,9 +108,9 @@ pub struct Node {
     pub children: Vec<Node>,
     pub line: u32,
     pub col: u32,
-    /// Plan 2's widget binder (Task 6): the `<widgets-auto>` slot this node
-    /// was expanded from, or `None` for a node the layout author placed
-    /// explicitly. The parser always leaves this `None`.
+    /// Plan 2's widget binder (Task 6): the index into `Bound::widgets`
+    /// (`bind::bind`) this node resolved to, or `None` for a node with no
+    /// resolved widget. The parser always leaves this `None`.
     pub slot: Option<usize>,
     /// Plan 2's widget binder (Task 6): true for a `template`/`renderable`
     /// widget node whose comb lookup missed this render (spec §3
@@ -212,8 +209,23 @@ fn namespace_suffix(ns: Option<&str>) -> String {
 /// Resolves an element's local tag name to a [`NodeKind`], or an
 /// `unknown tag <X>` error. A namespaced tag is always unknown, reported
 /// under its local name plus the namespace URI.
+///
+/// `<widgets-auto>` gets its own message rather than falling into the
+/// generic "unknown tag" case: it was a real tag before the
+/// comb-model-correction plan's plugin-subsystem decommission (Task 2)
+/// removed plugin discovery out from under it, and a user's ejected layout
+/// may still have one — silently ignoring it would hide *why* the plugin
+/// widgets it used to place stopped appearing.
 fn resolve_kind(doc: &roxmltree::Document, node: roxmltree::Node) -> Result<NodeKind, MarkupError> {
     let tag = node.tag_name();
+    if tag.namespace().is_none() && tag.name() == "widgets-auto" {
+        return Err(error_at(
+            doc,
+            node,
+            "widgets-auto was removed; place widgets by name — see README's plugin section"
+                .to_string(),
+        ));
+    }
     match NodeKind::from_tag(tag.name()) {
         Some(kind) if tag.namespace().is_none() => Ok(kind),
         _ => Err(error_at(
@@ -396,9 +408,9 @@ fn collect_text(
     Ok(out)
 }
 
-/// `<widget>`/`<widgets-auto>` must have no children: no elements, and no
-/// non-whitespace text. Whitespace-only text and comments are tolerated
-/// (same free pass structural tags give indentation).
+/// `<widget>` must have no children: no elements, and no non-whitespace
+/// text. Whitespace-only text and comments are tolerated (same free pass
+/// structural tags give indentation).
 fn check_no_children(
     doc: &roxmltree::Document,
     element: roxmltree::Node,

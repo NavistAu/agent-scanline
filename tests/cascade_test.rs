@@ -461,7 +461,7 @@ fn spec_example_computes() {
       <text class="branch">{{ scanline.git.branch }}</text>
     </box>
     <widget id="status" src="scanline.api_status"/>
-    <widgets-auto class="plugin"/>
+    <widget id="clock" src="chronoclaude.widgets.clock" class="plugin"/>
   </row>
 </statusline>
 "#;

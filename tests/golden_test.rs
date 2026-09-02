@@ -7,25 +7,19 @@
 // `CombBinder` over the spec §4 example layout/stylesheet, instead of the
 // `NativeBinder` the tests above use.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use claude_scanline::ansi::parse_rows;
-use claude_scanline::bind::{CombBinder, NativeBinder, bind};
+use claude_scanline::bind::{CombBinder, NativeBinder};
 use claude_scanline::collect;
 use claude_scanline::color::{Rgb, visible_width};
 use claude_scanline::comb::{MapSource, Source};
 use claude_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
-use claude_scanline::grid::{Cell, CellGrid};
-use claude_scanline::layout::{self, statusline_width};
-use claude_scanline::markup::parse_layout;
-use claude_scanline::paint;
+use claude_scanline::grid::Cell;
+use claude_scanline::layout::statusline_width;
 use claude_scanline::render::{RenderInput, render};
-use claude_scanline::style::cascade::{ContainerWidths, StyledTree, compute};
-use claude_scanline::style::parse::parse_stylesheet;
 use claude_scanline::template::TemplateEngine;
 use claude_scanline::values::ScanlineValues;
-use claude_scanline::widgets::WidgetMap;
 
 /// `$COLUMNS` values Task 0's `capture.sh` swept — the root width the engine
 /// sees is `statusline_width(N)` (`N - 4`).
@@ -424,25 +418,27 @@ fn every_row_is_exactly_root_width() {
 // ─── Task 10 (plan 2): a fixed comb state ─────────────────────────────────
 //
 // Everything below binds the spec §4 example layout/stylesheet
-// (tests/golden/plugin-layout.html, tests/golden/plugin-style.css) through a
+// (tests/golden/comb-layout.html, tests/golden/comb-style.css) through a
 // real `CombBinder` over a frozen `MapSource` (tests/golden/comb_fixture.json)
 // instead of the `NativeBinder` the tests above use — the pipeline plan 2
 // actually wired into `main.rs` (Task 9), exercised end to end.
+//
+// Used to also bind a `<widgets-auto class="plugin"/>` group of
+// plugin-discovered widgets; the plugin subsystem (discovery + auto-
+// placement) was decommissioned in the comb-model-correction plan's Task 2,
+// so this fixture is now a plain comb-vs-native pipeline snapshot — no
+// plugin-specific content left to test.
 
 fn comb_fixture_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/comb_fixture.json")
 }
 
-fn plugin_layout_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/plugin-layout.html")
+fn comb_layout_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/comb-layout.html")
 }
 
-fn plugin_style_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/plugin-style.css")
-}
-
-fn plugin_style_nomin_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/plugin-style-nomin.css")
+fn comb_style_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/comb-style.css")
 }
 
 fn comb_path(width: usize) -> std::path::PathBuf {
@@ -466,42 +462,13 @@ fn comb_fixture_source() -> MapSource {
     }
 }
 
-/// The `<widgets-auto/>` candidates a real plugin resync (Task 9) would have
-/// produced for this fixture's two plugins: `chronoclaude` is a `Simple`
-/// source (one `.value` field); `clockplug` is `Complex` (a `.widgets` map),
-/// contributing one auto entry per key. Fixed here per the plan — this test
-/// simulates the main-loop expansion, it doesn't drive it.
-fn comb_fixture_auto() -> Vec<(String, String)> {
-    vec![
-        ("chronoclaude".to_string(), "chronoclaude.value".to_string()),
-        (
-            "clockplug-clock".to_string(),
-            "clockplug.widgets.clock".to_string(),
-        ),
-        (
-            "clockplug-idle".to_string(),
-            "clockplug.widgets.idle".to_string(),
-        ),
-    ]
-}
-
-/// `state.sources` names for the fixture's two plugins — without this,
-/// `chronoclaude.value`'s string would resolve as a `template` (Task 6's
-/// non-plugin string rule), not the `renderable` fragment it actually is.
-fn comb_fixture_plugin_names() -> HashSet<String> {
-    ["chronoclaude", "clockplug"]
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-}
-
 fn empty_templates() -> TemplateEngine {
     TemplateEngine::new(Vec::new(), std::collections::HashMap::new())
 }
 
 /// Renders `layout_src`/`style_src` at `width` through a `CombBinder` over
-/// `source`, with the fixture's fixed auto/plugin-names — the same shape
-/// `main.rs` builds each render, minus the resync/connect machinery.
+/// `source` — the same shape `main.rs` builds each render, minus the
+/// resync/connect machinery.
 fn render_comb_rows(
     layout_src: &str,
     style_src: &str,
@@ -517,8 +484,6 @@ fn render_comb_rows(
         local,
         source,
         templates: &templates,
-        auto: comb_fixture_auto(),
-        plugin_names: comb_fixture_plugin_names(),
     };
     let mut input = RenderInput {
         layout_src,
@@ -532,9 +497,8 @@ fn render_comb_rows(
 
 #[test]
 fn comb_pipeline_self_snapshot_across_eight_widths() {
-    let layout_src =
-        std::fs::read_to_string(plugin_layout_path()).expect("read plugin-layout.html");
-    let style_src = std::fs::read_to_string(plugin_style_path()).expect("read plugin-style.css");
+    let layout_src = std::fs::read_to_string(comb_layout_path()).expect("read comb-layout.html");
+    let style_src = std::fs::read_to_string(comb_style_path()).expect("read comb-style.css");
     let update = update_golden_requested();
 
     for width in WIDTHS {
@@ -569,161 +533,10 @@ fn comb_pipeline_self_snapshot_across_eight_widths() {
     }
 }
 
-/// Binds `layout_src`/`style_src` at `root_width` through a `CombBinder`
-/// over `source` without going through `render()`'s convenience wrapper —
-/// gives access to the styled tree and solved rects, needed to check exact
-/// widget widths (`Rect::w`), not just the flattened ANSI rows.
-///
-/// KEEP IN SYNC with `render::render` (src/render.rs): this mirrors its
-/// parse → bind → cascade → widget-map → solve → paint sequence step for
-/// step (minus tier 2, guarded by the `!needs_tier2` assert below). A
-/// pipeline change there must be reflected here or these tests silently
-/// diverge from the real path.
-struct CombPipeline {
-    tree: StyledTree,
-    solved: layout::Solved,
-    rows: Vec<String>,
-}
-
-fn run_comb_pipeline(
-    layout_src: &str,
-    style_src: &str,
-    source: &mut dyn Source,
-    root_width: usize,
-) -> CombPipeline {
-    let values = fixture_values();
-    let local = collect::put_payload(&values, "raw-stdin-placeholder", &AppConfig::default());
-    let templates = empty_templates();
-    let defaults = default_defaults(values.session.color);
-    let mut binder = CombBinder {
-        values: &values,
-        local,
-        source,
-        templates: &templates,
-        auto: comb_fixture_auto(),
-        plugin_names: comb_fixture_plugin_names(),
-    };
-
-    let mut root = parse_layout(layout_src).expect("parse plugin-layout.html");
-    let sheet = parse_stylesheet(style_src).expect("parse plugin stylesheet");
-    let bound = bind(&mut root, &mut binder).expect("bind plugin widgets");
-    let (mut widget_boxes, _metas, _misses, deferred) = bound.into_parts();
-    assert!(
-        deferred.is_empty(),
-        "the plugin fixture defines no virtual fields, so nothing can defer on widget.width"
-    );
-
-    let mut widths: ContainerWidths = std::collections::HashMap::new();
-    widths.insert(0, root_width);
-    let cascade = compute(&root, &sheet, &defaults, &widths).expect("cascade plugin layout");
-    assert!(
-        !cascade.needs_tier2,
-        "the plugin fixture layout/stylesheet has no dynamic containers — it shouldn't need a \
-         tier-2 pass"
-    );
-
-    let mut widget_map: WidgetMap = std::collections::HashMap::new();
-    for (idx, node) in cascade.tree.nodes.iter().enumerate() {
-        if let Some(slot) = node.slot
-            && let Some(w) = widget_boxes[slot].take()
-        {
-            widget_map.insert(idx, w);
-        }
-    }
-
-    let solved =
-        layout::solve(&cascade.tree, &widget_map, root_width).expect("solve plugin layout");
-    let mut grid = CellGrid::new(root_width, solved.rows.max(1));
-    paint::paint(&cascade.tree, &solved, &widget_map, &mut grid);
-    let rows = grid.to_ansi_rows();
-
-    CombPipeline {
-        tree: cascade.tree,
-        solved,
-        rows,
-    }
-}
-
-fn find_all_by_class(tree: &StyledTree, class: &str) -> Vec<usize> {
-    tree.nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.node.classes.iter().any(|c| c == class))
-        .map(|(idx, _)| idx)
-        .collect()
-}
-
-/// A width safely clear of both `plugin-style.css` breakpoints
-/// (`@container (max-width: 100) { #status }` and
-/// `@container (max-width: 80) { .plugin }`), so what's exercised here is
-/// the miss/collapse rule (spec §3), not a container-query hide.
-const COMB_PIPELINE_WIDTH: usize = 160;
-
-#[test]
-fn plugin_widgets_collapse_when_source_missing() {
-    let layout_src =
-        std::fs::read_to_string(plugin_layout_path()).expect("read plugin-layout.html");
-    let style_src =
-        std::fs::read_to_string(plugin_style_nomin_path()).expect("read plugin-style-nomin.css");
-    let mut source = MapSource::default();
-
-    let out = run_comb_pipeline(&layout_src, &style_src, &mut source, COMB_PIPELINE_WIDTH);
-
-    let plugin_indices = find_all_by_class(&out.tree, "plugin");
-    assert_eq!(
-        plugin_indices.len(),
-        3,
-        "all three auto entries should still produce a <widget class=\"plugin\"> node, even on a \
-         miss"
-    );
-    for idx in plugin_indices {
-        assert_eq!(
-            out.solved.rects[idx],
-            claude_scanline::grid::Rect::default(),
-            "node {idx}: a missed plugin widget with no width/min-width reserved by CSS should \
-             collapse to display:none (zero rect), not just render empty"
-        );
-    }
-
-    for row in &out.rows {
-        assert_eq!(
-            visible_width(row),
-            COMB_PIPELINE_WIDTH,
-            "the row should still fill the full width once the collapsed plugin boxes stop \
-             taking any space"
-        );
-    }
-}
-
-#[test]
-fn explicit_min_width_holds_gap_on_miss() {
-    let layout_src =
-        std::fs::read_to_string(plugin_layout_path()).expect("read plugin-layout.html");
-    let style_src = std::fs::read_to_string(plugin_style_path()).expect("read plugin-style.css");
-    let mut source = MapSource::default();
-
-    let out = run_comb_pipeline(&layout_src, &style_src, &mut source, COMB_PIPELINE_WIDTH);
-
-    let plugin_indices = find_all_by_class(&out.tree, "plugin");
-    assert_eq!(plugin_indices.len(), 3);
-    for idx in plugin_indices {
-        assert_eq!(
-            out.solved.rects[idx].w, 6,
-            "node {idx}: `.plugin {{ min-width: 6 }}` should hold the gap for a missed widget \
-             (spec §4's example) even though the value never resolved"
-        );
-    }
-
-    for row in &out.rows {
-        assert_eq!(visible_width(row), COMB_PIPELINE_WIDTH);
-    }
-}
-
 #[test]
 fn comb_pipeline_every_row_is_exactly_root_width() {
-    let layout_src =
-        std::fs::read_to_string(plugin_layout_path()).expect("read plugin-layout.html");
-    let style_src = std::fs::read_to_string(plugin_style_path()).expect("read plugin-style.css");
+    let layout_src = std::fs::read_to_string(comb_layout_path()).expect("read comb-layout.html");
+    let style_src = std::fs::read_to_string(comb_style_path()).expect("read comb-style.css");
 
     for width in 40..=300usize {
         let mut source = comb_fixture_source();

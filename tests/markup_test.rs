@@ -10,7 +10,6 @@ fn node_kind_tag_and_from_tag_round_trip() {
         NodeKind::Box,
         NodeKind::Widget,
         NodeKind::Text,
-        NodeKind::WidgetsAuto,
     ];
     for k in kinds {
         assert_eq!(NodeKind::from_tag(k.tag()), Some(k));
@@ -130,7 +129,7 @@ fn duplicate_id_is_an_error_at_the_second_occurrence() {
     assert_eq!(err.col, 8);
 }
 
-// ─── Behaviour 6: widget/widgets-auto must have no children ─────────────────
+// ─── Behaviour 6: <widget> must have no children ─────────────────────────────
 
 #[test]
 fn widget_with_child_element_is_an_error_positioned_at_the_child() {
@@ -148,11 +147,33 @@ fn widget_with_nonwhitespace_text_is_an_error() {
     assert_eq!(err.message, "text is only allowed inside <text>");
 }
 
+// ─── widgets-auto: removed (comb-model-correction plan Task 2) ──────────────
+
 #[test]
-fn widgets_auto_with_child_element_is_an_error() {
+fn widgets_auto_tag_is_a_removed_tag_error() {
+    // `<widgets-auto/>` was a real tag before the plugin-subsystem
+    // decommission removed plugin discovery out from under it; a user's
+    // ejected layout may still have one, so it gets a specific, actionable
+    // error rather than the generic "unknown tag" message.
+    let err =
+        parse_layout(r#"<statusline><widgets-auto class="plugin"/></statusline>"#).unwrap_err();
+    assert_eq!(
+        err.message,
+        "widgets-auto was removed; place widgets by name — see README's plugin section"
+    );
+}
+
+#[test]
+fn widgets_auto_tag_with_children_is_still_the_removed_tag_error() {
+    // The removed-tag check fires before children are ever inspected, so a
+    // `<widgets-auto>` with content gets the same actionable message, not
+    // "cannot have children".
     let err = parse_layout(r#"<statusline><widgets-auto><row></row></widgets-auto></statusline>"#)
         .unwrap_err();
-    assert_eq!(err.message, "<widgets-auto> cannot have children");
+    assert_eq!(
+        err.message,
+        "widgets-auto was removed; place widgets by name — see README's plugin section"
+    );
 }
 
 // ─── Behaviour 7: <text> content rules ───────────────────────────────────────
@@ -245,7 +266,6 @@ fn spec_example_layout_parses_to_expected_tree_shape() {
       <text class="branch">{{ scanline.git.branch }}</text>
     </box>
     <widget id="status" src="scanline.api_status"/>
-    <widgets-auto class="plugin"/>
   </row>
 </statusline>"#;
 
@@ -256,7 +276,7 @@ fn spec_example_layout_parses_to_expected_tree_shape() {
     let row = &root.children[0];
     assert_eq!(row.kind, NodeKind::Row);
     assert_eq!(row.inline_style.as_deref(), Some("height: 2"));
-    assert_eq!(row.children.len(), 5);
+    assert_eq!(row.children.len(), 4);
 
     let context = &row.children[0];
     assert_eq!(context.kind, NodeKind::Widget);
@@ -294,9 +314,4 @@ fn spec_example_layout_parses_to_expected_tree_shape() {
     assert_eq!(status.kind, NodeKind::Widget);
     assert_eq!(status.id.as_deref(), Some("status"));
     assert_eq!(status.src.as_deref(), Some("scanline.api_status"));
-
-    let widgets_auto = &row.children[4];
-    assert_eq!(widgets_auto.kind, NodeKind::WidgetsAuto);
-    assert_eq!(widgets_auto.classes, vec!["plugin".to_string()]);
-    assert!(widgets_auto.children.is_empty());
 }

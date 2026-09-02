@@ -61,15 +61,6 @@ pub trait Source {
     fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch);
     /// Whether this source can currently serve requests at all.
     fn available(&self) -> bool;
-    /// Pre-populate this render's answer for `key` without a round trip —
-    /// used by `materialise::build_auto_sources` to seed each
-    /// `<name>.widgets.<key>` entry from the `<name>.widgets` object it
-    /// already holds, so the binder's later per-key `get` for the exact same
-    /// key is a map lookup instead of a second socket round trip (and avoids
-    /// a torn-read window where the object could change between the two
-    /// fetches). A no-op default for a source with nothing to seed
-    /// (`CombSource`, `MapSource`); [`CachedSource`] is the one that matters.
-    fn seed(&mut self, _key: &str, _value: Option<serde_json::Value>, _fetch: Fetch) {}
 }
 
 /// Maps a `CombError` from a `get` to a [`Fetch`] outcome.
@@ -280,12 +271,9 @@ impl Source for MapSource {
 /// `put` passes straight through and does not invalidate the cache: a
 /// `put`/`render` pass never interleaves — every `put` for a render happens
 /// before that render's `get`s start — so there is nothing to invalidate.
-/// Task 9's `main.rs` wraps the render's `CombSource` in one of these
+/// `main.rs` wraps the render's `CombSource` in one of these
 /// (`CombBinder.source` is `&mut dyn Source` — the wrapping is the caller's
-/// job, not `bind.rs`'s). `Source::seed` pre-populates a cache entry
-/// directly, without an `inner` round trip — `materialise::build_auto_sources`
-/// uses it so a `<name>.widgets.<key>` value it already has in hand (from
-/// the `<name>.widgets` fetch) doesn't cost the binder a second socket trip.
+/// job, not `bind.rs`'s).
 pub struct CachedSource<'a> {
     inner: &'a mut dyn Source,
     cache: HashMap<String, (Option<serde_json::Value>, Fetch)>,
@@ -322,9 +310,5 @@ impl Source for CachedSource<'_> {
 
     fn available(&self) -> bool {
         self.inner.available()
-    }
-
-    fn seed(&mut self, key: &str, value: Option<serde_json::Value>, fetch: Fetch) {
-        self.cache.insert(key.to_string(), (value, fetch));
     }
 }

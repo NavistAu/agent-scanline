@@ -1,6 +1,4 @@
-use std::collections::HashSet;
 use std::io::Read;
-use std::path::PathBuf;
 use std::time::Instant;
 
 use claude_scanline::{
@@ -9,7 +7,7 @@ use claude_scanline::{
     comb::{CachedSource, CombSource},
     comb_config, config, debug_log,
     layout::{statusline_width, terminal_width},
-    materialise, plugins,
+    materialise,
     render::{RenderInput, SourceFile, render},
     stdin,
     template::TemplateEngine,
@@ -31,50 +29,31 @@ renderers with no scanline-specific inputs (no stdin/config/cache) — run
 `claude-scanline render <cmd> --help` for a command's flags.
 ";
 
-/// The four paths the plugin subsystem needs; `None` if any can't be
-/// resolved (no `$HOME`/XDG — a bare env), which turns the whole subsystem
-/// off for this render (plan 2 Task 9 step 1).
-fn plugin_paths() -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
-    Some((
-        materialise::state_path()?,
-        plugins::installed_plugins_path()?,
-        plugins::dropins_dir()?,
-        materialise::generated_path()?,
-    ))
-}
-
-/// Step 1 (plan 2 Task 9): resolves the plugin-subsystem paths and, if they
-/// all resolve, resyncs and loads state, logging the appropriate `plugins:`
-/// debug line. Returns `None` when the subsystem is off for this render (no
-/// `$HOME`/XDG) — the state and its path come back as one value, rather than
-/// two separately-set variables that could in principle disagree about
-/// whether the subsystem is on.
-fn resync_plugins() -> Option<(materialise::ResyncState, PathBuf)> {
-    let (state_path, installed, dropins) = match plugin_paths() {
-        Some((state_path, installed, dropins, _generated)) => (state_path, installed, dropins),
-        None => {
-            debug_log!("plugins: disabled (no home)");
-            return None;
-        }
+/// Resyncs materialise's generated `10-scanline.toml` (virtual-field
+/// defaults; a future `gitstats` stanza, Task 3) *before* comb is contacted:
+/// writing the file makes beachcomber restart itself (its `config_watch`
+/// self-supervision), which would drop a session opened before it and
+/// discard a `put` made on that session — doing the file write first means
+/// only the render that changes the generated content pays the reconnect
+/// backoff, and its `put` lands on the new daemon. A no-op (one debug line)
+/// when `$HOME`/XDG can't resolve a cache dir for the resync state.
+fn resync_materialise() {
+    let Some(state_path) = materialise::state_path() else {
+        debug_log!("materialise: disabled (no home)");
+        return;
     };
     let mut state = materialise::load_state(&state_path);
-    let user_defined = comb_config::user_provider_names();
-    let outcome =
-        materialise::resync_if_needed(&mut state, &state_path, &installed, &dropins, &user_defined);
+    let outcome = materialise::resync_if_needed(&mut state, &state_path);
     if outcome.ran {
         let file_status = if outcome.wrote {
             "file written"
         } else {
             "unchanged"
         };
-        debug_log!(
-            "plugins: resync ran ({} sources, {file_status})",
-            state.sources.len()
-        );
+        debug_log!("materialise: resync ran ({file_status})");
     } else {
-        debug_log!("plugins: no resync");
+        debug_log!("materialise: no resync");
     }
-    Some((state, state_path))
 }
 
 fn main() {
@@ -162,17 +141,11 @@ fn main() {
 
     let values = collect::collect(&data, &config);
 
-    // Step 1 (plan 2 Task 9): resync the plugin subsystem *before* comb is
-    // contacted. Writing 10-scanline.toml makes beachcomber restart (spec
-    // §6), which would drop a session opened before it and discard a `put`
-    // made on that session — doing the file write first means only the
-    // render that changes the plugin set pays the reconnect backoff, and its
-    // `put` lands on the new daemon.
+    // Step 1: resync materialise's generated conf.d file *before* comb is
+    // contacted — see `resync_materialise`'s doc for why the ordering
+    // matters.
     let t_resync = Instant::now();
-    let (mut state, state_path_for_record) = match resync_plugins() {
-        Some((state, path)) => (state, Some(path)),
-        None => (materialise::ResyncState::default(), None),
-    };
+    resync_materialise();
     let resync_us = t_resync.elapsed().as_micros();
 
     // Step 2: publish scanline.* for comb templates (spec §6). The locus
@@ -206,19 +179,7 @@ fn main() {
 
     let mut source = CachedSource::new(&mut comb_source);
 
-    // Step 3: auto sources come from `state.sources` — scanline's own
-    // persisted discovery, never from the daemon's cache listing.
-    let (auto, seen) = materialise::build_auto_sources(&state.sources, &mut source);
-    let plugin_names: HashSet<String> = state.sources.iter().map(|s| s.name.clone()).collect();
-    debug_log!(
-        "plugins: auto=[{}]",
-        auto.iter()
-            .map(|(id, src)| format!("{id}={src}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-
-    // Step 4.
+    // Step 3.
     // `_sourced` rather than the plain reader: the widget path needs each
     // definition's provenance to tell a generated default (silent fallback
     // on an environmental failure) from a user override (loud) — spec §3.1's
@@ -237,14 +198,12 @@ fn main() {
     let mut defaults = config.custom_defaults();
     defaults.extend(config::session_color_defaults(values.session.color));
 
-    // Step 5.
+    // Step 4.
     let mut binder = CombBinder {
         values: &values,
         local,
         source: &mut source,
         templates: &templates,
-        auto,
-        plugin_names,
     };
     let mut render_input = RenderInput {
         layout_src: sources.layout.as_ref(),
@@ -281,10 +240,5 @@ fn main() {
                 None => println!("claude-scanline: {e}"),
             }
         }
-    }
-
-    // Step 6: skipped when the plugin subsystem is off (step 1).
-    if let Some(state_path) = state_path_for_record {
-        materialise::record_observed_ttls(&mut state, &state_path, &seen);
     }
 }

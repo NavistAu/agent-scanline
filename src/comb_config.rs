@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 /// lookup when `$HOME` is unset) joined with `.config` — so it (and this
 /// function) return `None` only when neither `$XDG_CONFIG_HOME` nor `$HOME`
 /// is set *and* the passwd database has no home directory for the current
-/// user — the same condition that turns off Task 9's plugin subsystem.
+/// user — the same condition that turns off materialise's generated-file
+/// resync (`materialise::resync_if_needed`).
 pub fn beachcomber_config_dir() -> Option<PathBuf> {
     let xdg_dirs = xdg::BaseDirectories::with_prefix("beachcomber");
     if let Some(dir) = xdg_dirs.get_config_home() {

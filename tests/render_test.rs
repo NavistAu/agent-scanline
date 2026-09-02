@@ -45,10 +45,6 @@ impl<F: FnMut(&str) -> Option<Box<dyn Widget>>> Binder for FnBinder<F> {
         })
     }
 
-    fn auto_sources(&mut self) -> Vec<(String, String)> {
-        Vec::new()
-    }
-
     fn render_text(&mut self, template: &str) -> Result<String, String> {
         Ok(template.to_string())
     }
@@ -105,7 +101,6 @@ const SPEC_LAYOUT: &str = r#"
       <text class="branch">{{ scanline.git.branch }}</text>
     </box>
     <widget id="status" src="scanline.api_status"/>
-    <widgets-auto class="plugin"/>
   </row>
 </statusline>
 "#;
@@ -114,10 +109,8 @@ const SPEC_STYLE: &str = "\
 :root      { --session-color: #7aa2f7; --green: #9ece6a; }
 #workspace { flex-grow: 1; min-width: 20 }
 .branch    { color: cyan }
-.plugin    { flex-shrink: 1; min-width: 6 }
 
 @container (max-width: 100) { #status { display: none } }
-@container (max-width: 80)  { .plugin { display: none } }
 ";
 
 /// Registry for the spec example: native widgets get a unique uppercase
@@ -427,10 +420,6 @@ impl Binder for DeferBinder {
             size: Size2 { w: width, h: 1 },
             ch: char::from_digit((width % 10) as u32, 10).unwrap_or('?'),
         })))
-    }
-
-    fn auto_sources(&mut self) -> Vec<(String, String)> {
-        Vec::new()
     }
 
     fn render_text(&mut self, template: &str) -> Result<String, String> {

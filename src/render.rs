@@ -128,8 +128,8 @@ pub struct RenderInput<'a> {
     /// The root's width in cells, forced onto `<statusline>`'s taffy node —
     /// see [`solve`].
     pub width: usize,
-    /// Resolves every `<widget>` source, renders `<text>` templates, and
-    /// expands `<widgets-auto/>` — see [`crate::bind::bind`].
+    /// Resolves every `<widget>` source and renders `<text>` templates — see
+    /// [`crate::bind::bind`].
     pub binder: &'a mut dyn Binder,
 }
 
@@ -142,10 +142,10 @@ pub struct RenderOutput {
 
 /// Runs the full pipeline once. See the module doc for the two-solve
 /// container-query protocol. `input.binder` runs (via [`bind`]) after
-/// `parse_layout` and before the first cascade: every widget source,
-/// `<text>` template and `<widgets-auto/>` slot is resolved before the
-/// cascade ever sees the tree, since the cascade needs to know which
-/// widgets collapsed (spec §3 "Collapses").
+/// `parse_layout` and before the first cascade: every widget source and
+/// `<text>` template is resolved before the cascade ever sees the tree,
+/// since the cascade needs to know which widgets collapsed (spec §3
+/// "Collapses").
 pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
     let t_parse = Instant::now();
     let mut root = parse_layout(input.layout_src)?;
@@ -308,17 +308,11 @@ fn build_widget_map(tree: &StyledTree, boxes: &mut [Option<Box<dyn Widget>>]) ->
 
 /// `source=` per spec §7: `fallback` for a native (`Origin::Fallback`,
 /// regardless of `fetch` — that's where the value came from, comb or not);
-/// otherwise `{plugin,comb}-{hit,stale,miss}` from `origin`/`fetch`, or
-/// `unavailable` when the source itself couldn't be reached.
+/// otherwise `comb-{hit,stale,miss}` from `fetch`, or `unavailable` when the
+/// source itself couldn't be reached.
 fn source_field(origin: Origin, fetch: &Fetch) -> &'static str {
     match origin {
         Origin::Fallback => "fallback",
-        Origin::Plugin => match fetch {
-            Fetch::Hit { stale: false, .. } => "plugin-hit",
-            Fetch::Hit { stale: true, .. } => "plugin-stale",
-            Fetch::Miss => "plugin-miss",
-            Fetch::Unavailable => "unavailable",
-        },
         Origin::Comb => match fetch {
             Fetch::Hit { stale: false, .. } => "comb-hit",
             Fetch::Hit { stale: true, .. } => "comb-stale",

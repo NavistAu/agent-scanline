@@ -1,6 +1,6 @@
 // Task 6: bind.rs — resolve every source before the cascade.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde_json::json;
 
@@ -11,7 +11,7 @@ use claude_scanline::collect;
 use claude_scanline::color::Rgb;
 use claude_scanline::comb::{Fetch, MapSource, Source};
 use claude_scanline::config::AppConfig;
-use claude_scanline::markup::{MarkupError, NodeKind, parse_layout};
+use claude_scanline::markup::{MarkupError, parse_layout};
 use claude_scanline::materialise;
 use claude_scanline::render::{RenderInput, render};
 use claude_scanline::style::cascade::{StyledTree, compute};
@@ -21,11 +21,10 @@ use claude_scanline::template::TemplateEngine;
 use claude_scanline::values::ScanlineValues;
 use claude_scanline::widgets::{Avail, Size2};
 
-/// A `Binder` for the widgets-auto/text-template tests: `resolve` always
-/// misses (those tests only care about tree shape, not resolution), `auto`
-/// is configurable, and `render_text` returns a fixed `Result`.
+/// A `Binder` for the `<text>`-template tests: `resolve` always misses
+/// (those tests only care about tree shape, not resolution), and
+/// `render_text` returns a fixed `Result`.
 struct StubBinder {
-    auto: Vec<(String, String)>,
     render_result: Result<String, String>,
 }
 
@@ -37,88 +36,9 @@ impl Binder for StubBinder {
         })
     }
 
-    fn auto_sources(&mut self) -> Vec<(String, String)> {
-        self.auto.clone()
-    }
-
     fn render_text(&mut self, _template: &str) -> Result<String, String> {
         self.render_result.clone()
     }
-}
-
-// ─── widgets-auto expansion ─────────────────────────────────────────────────
-
-#[test]
-fn auto_expands_unplaced_sources_with_classes_and_ids() {
-    let layout = r#"<statusline><row><widgets-auto class="plugin"/></row></statusline>"#;
-    let mut root = parse_layout(layout).unwrap();
-    let mut binder = StubBinder {
-        auto: vec![
-            ("clock".to_string(), "chrono.widgets.clock".to_string()),
-            ("idle".to_string(), "chrono.widgets.idle".to_string()),
-        ],
-        render_result: Ok(String::new()),
-    };
-    bind(&mut root, &mut binder).unwrap();
-
-    let row = &root.children[0];
-    assert_eq!(row.children.len(), 2);
-    for child in &row.children {
-        assert_eq!(child.kind, NodeKind::Widget);
-        assert_eq!(child.classes, vec!["plugin".to_string()]);
-    }
-    assert_eq!(row.children[0].id.as_deref(), Some("clock"));
-    assert_eq!(row.children[0].src.as_deref(), Some("chrono.widgets.clock"));
-    assert_eq!(row.children[1].id.as_deref(), Some("idle"));
-    assert_eq!(row.children[1].src.as_deref(), Some("chrono.widgets.idle"));
-}
-
-#[test]
-fn auto_skips_sources_placed_elsewhere() {
-    let layout = r#"<statusline>
-        <widget id="c" src="chrono.widgets.clock"/>
-        <row><widgets-auto/></row>
-    </statusline>"#;
-    let mut root = parse_layout(layout).unwrap();
-    let mut binder = StubBinder {
-        auto: vec![
-            ("clock".to_string(), "chrono.widgets.clock".to_string()),
-            ("idle".to_string(), "chrono.widgets.idle".to_string()),
-        ],
-        render_result: Ok(String::new()),
-    };
-    bind(&mut root, &mut binder).unwrap();
-
-    let row = &root.children[1];
-    assert_eq!(
-        row.children.len(),
-        1,
-        "clock is already placed explicitly, only idle should be auto-expanded"
-    );
-    assert_eq!(row.children[0].src.as_deref(), Some("chrono.widgets.idle"));
-}
-
-#[test]
-fn auto_renames_colliding_ids() {
-    let layout = r#"<statusline>
-        <widget id="clock" src="something.else"/>
-        <row><widgets-auto/></row>
-    </statusline>"#;
-    let mut root = parse_layout(layout).unwrap();
-    let mut binder = StubBinder {
-        auto: vec![("clock".to_string(), "chrono.widgets.clock".to_string())],
-        render_result: Ok(String::new()),
-    };
-    bind(&mut root, &mut binder).unwrap();
-
-    let row = &root.children[1];
-    assert_eq!(row.children.len(), 1);
-    assert_eq!(
-        row.children[0].id.as_deref(),
-        Some("clock-2"),
-        "the id \"clock\" was already taken by the explicit widget"
-    );
-    assert_eq!(row.children[0].src.as_deref(), Some("chrono.widgets.clock"));
 }
 
 // ─── <text> templates ────────────────────────────────────────────────────
@@ -128,7 +48,6 @@ fn text_template_rendered_in_place() {
     let layout = "<statusline><text>{{ foo }}</text></statusline>";
     let mut root = parse_layout(layout).unwrap();
     let mut binder = StubBinder {
-        auto: Vec::new(),
         render_result: Ok("42".to_string()),
     };
     bind(&mut root, &mut binder).unwrap();
@@ -142,7 +61,6 @@ fn text_template_error_is_positioned() {
     let expected_line = root.children[0].line;
     let expected_col = root.children[0].col;
     let mut binder = StubBinder {
-        auto: Vec::new(),
         render_result: Err("boom".to_string()),
     };
     let err = match bind(&mut root, &mut binder) {
@@ -183,32 +101,12 @@ fn empty_templates() -> TemplateEngine {
 }
 
 #[test]
-fn plugin_string_value_is_renderable() {
-    let values = ScanlineValues::default();
-    let mut source = MapSource::with("chronoclaude", json!({"value": "\u{1b}[35mhi\u{1b}[0m"}));
-    let templates = empty_templates();
-    let mut plugin_names = HashSet::new();
-    plugin_names.insert("chronoclaude".to_string());
-    let mut binder = CombBinder {
-        values: &values,
-        local: json!({}),
-        source: &mut source,
-        templates: &templates,
-        auto: Vec::new(),
-        plugin_names,
-    };
-
-    match binder.resolve("chronoclaude.value", 1, 1).unwrap() {
-        Resolution::Found(w) => {
-            assert_eq!(w.kind, WidgetKind::Renderable);
-            assert_eq!(w.origin, Origin::Plugin);
-        }
-        _ => panic!("expected a hit"),
-    }
-}
-
-#[test]
-fn non_plugin_string_value_is_template() {
+fn string_value_is_template() {
+    // A bare string from ANY provider is a `template` (sanitized, uncoloured
+    // text) — the plugin-vs-non-plugin distinction this used to test was
+    // removed with plugin discovery (comb-model-correction plan Task 2): a
+    // provider that wants coloured widget-grade output uses a virtual field
+    // (step 1) instead.
     let values = ScanlineValues::default();
     let mut source = MapSource::with("virtualp", json!({"label": "hello world"}));
     let templates = empty_templates();
@@ -217,8 +115,6 @@ fn non_plugin_string_value_is_template() {
         local: json!({}),
         source: &mut source,
         templates: &templates,
-        auto: Vec::new(),
-        plugin_names: HashSet::new(),
     };
 
     match binder.resolve("virtualp.label", 1, 1).unwrap() {
@@ -243,8 +139,6 @@ fn object_kind_template_and_min_width_default() {
         local: json!({}),
         source: &mut source,
         templates: &templates,
-        auto: Vec::new(),
-        plugin_names: HashSet::new(),
     };
 
     match binder.resolve("p.widgets.clock", 1, 1).unwrap() {
@@ -268,14 +162,14 @@ fn object_without_kind_is_miss_and_collapses() {
         local: json!({}),
         source: &mut source,
         templates: &templates,
-        auto: Vec::new(),
-        plugin_names: HashSet::new(),
     };
 
     let bound = bind(&mut root, &mut binder).unwrap();
     assert!(bound.widgets.is_empty());
     assert_eq!(bound.misses.len(), 1);
     assert!(root.children[0].collapsed);
+    let (_, _, origin, _) = &bound.misses[0];
+    assert_eq!(*origin, Origin::Comb);
 }
 
 /// `resolve_value`'s decision table (spec §6 "Binding" — see `bind.rs`),
@@ -286,65 +180,56 @@ fn resolve_value_decision_table() {
     struct Case {
         name: &'static str,
         provider: &'static str,
-        plugin: bool,
         value: serde_json::Value,
         expect: Option<WidgetKind>,
     }
 
     let cases = vec![
         Case {
-            name: "plugin object kind:renderable with fragment is a hit (exercises parse_fragment)",
+            name: "object kind:renderable with fragment is a hit (exercises parse_fragment)",
             provider: "chronoclaude",
-            plugin: true,
             value: json!({"kind": "renderable", "fragment": "\u{1b}[35mhi\u{1b}[0m"}),
             expect: Some(WidgetKind::Renderable),
         },
         Case {
             name: "renderable missing fragment is a miss",
             provider: "chronoclaude",
-            plugin: true,
             value: json!({"kind": "renderable"}),
             expect: None,
         },
         Case {
             name: "template missing text is a miss",
             provider: "chronoclaude",
-            plugin: true,
             value: json!({"kind": "template"}),
             expect: None,
         },
         Case {
             name: "unrecognised kind is a miss",
             provider: "chronoclaude",
-            plugin: true,
             value: json!({"kind": "bogus", "text": "hi"}),
             expect: None,
         },
         Case {
             name: "number is a template of its JSON text",
             provider: "p",
-            plugin: false,
             value: json!(42),
             expect: Some(WidgetKind::Template),
         },
         Case {
             name: "bool is a template of its JSON text",
             provider: "p",
-            plugin: false,
             value: json!(true),
             expect: Some(WidgetKind::Template),
         },
         Case {
             name: "null is a miss",
             provider: "p",
-            plugin: false,
             value: json!(null),
             expect: None,
         },
         Case {
             name: "array is a miss",
             provider: "p",
-            plugin: false,
             value: json!([1, 2]),
             expect: None,
         },
@@ -354,17 +239,11 @@ fn resolve_value_decision_table() {
         let values = ScanlineValues::default();
         let mut source = MapSource::with(case.provider, json!({"field": case.value}));
         let templates = empty_templates();
-        let mut plugin_names = HashSet::new();
-        if case.plugin {
-            plugin_names.insert(case.provider.to_string());
-        }
         let mut binder = CombBinder {
             values: &values,
             local: json!({}),
             source: &mut source,
             templates: &templates,
-            auto: Vec::new(),
-            plugin_names,
         };
 
         let src = format!("{}.field", case.provider);
@@ -382,33 +261,6 @@ fn resolve_value_decision_table() {
             }
         }
     }
-}
-
-#[test]
-fn collapsed_plugin_miss_carries_plugin_origin() {
-    let values = ScanlineValues::default();
-    let mut source = MapSource::default();
-    let templates = empty_templates();
-    let mut plugin_names = HashSet::new();
-    plugin_names.insert("chronoclaude".to_string());
-    let layout = r#"<statusline><widget src="chronoclaude.widgets.missing"/></statusline>"#;
-    let mut root = parse_layout(layout).unwrap();
-    let mut binder = CombBinder {
-        values: &values,
-        local: json!({}),
-        source: &mut source,
-        templates: &templates,
-        auto: Vec::new(),
-        plugin_names,
-    };
-
-    let bound = bind(&mut root, &mut binder).unwrap();
-    assert_eq!(bound.misses.len(), 1);
-    let (idx, src, origin, fetch) = &bound.misses[0];
-    assert_eq!(*idx, 1, "statusline is 0, its widget child is 1");
-    assert_eq!(src, "chronoclaude.widgets.missing");
-    assert_eq!(*origin, Origin::Plugin);
-    assert_eq!(*fetch, Fetch::Miss);
 }
 
 // ─── Task 9: virtual-field-first resolution ──────────────────────────────
@@ -449,8 +301,6 @@ fn comb_binder<'a>(
         local: json!({}),
         source,
         templates,
-        auto: Vec::new(),
-        plugin_names: HashSet::new(),
     }
 }
 
@@ -468,8 +318,6 @@ fn render_with(
         local,
         source,
         templates,
-        auto: Vec::new(),
-        plugin_names: HashSet::new(),
     };
     let mut input = RenderInput {
         layout_src: layout,
@@ -560,13 +408,7 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
     let conf_d = dir.path().join("conf.d");
     std::fs::create_dir_all(&conf_d).unwrap();
     let bogus = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
-    let content = materialise::generate(
-        &[],
-        &HashMap::new(),
-        &std::collections::BTreeSet::new(),
-        &bogus,
-        &std::collections::BTreeSet::new(),
-    );
+    let content = materialise::generate(&bogus, &std::collections::BTreeSet::new());
     std::fs::write(conf_d.join("10-scanline.toml"), content).unwrap();
 
     let values = values_with_branch();
@@ -586,8 +428,6 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
         local: local.clone(),
         source: &mut source,
         templates: &templates,
-        auto: Vec::new(),
-        plugin_names: HashSet::new(),
     };
     match binder.resolve("scanline.git_branch", 1, 1).unwrap() {
         Resolution::Deferred {
@@ -635,8 +475,6 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
         local,
         source: &mut source,
         templates: &mismatched,
-        auto: Vec::new(),
-        plugin_names: HashSet::new(),
     };
     assert!(
         binder
@@ -678,8 +516,6 @@ fn user_authored_copy_of_a_generated_default_is_loud() {
         local,
         source: &mut source,
         templates: &templates,
-        auto: Vec::new(),
-        plugin_names: HashSet::new(),
     };
     assert!(
         binder
@@ -744,8 +580,6 @@ fn scanline_namespace_is_never_read_back_from_the_comb_ladder() {
         local,
         source: &mut source,
         templates: &templates,
-        auto: Vec::new(),
-        plugin_names: HashSet::new(),
     };
 
     // Sanity: the payload really does answer that key, so this test would
@@ -787,13 +621,7 @@ fn deferred_generated_default_falls_back_to_the_native_in_its_reserved_rect() {
     let conf_d = dir.path().join("conf.d");
     std::fs::create_dir_all(&conf_d).unwrap();
     let bogus = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
-    let content = materialise::generate(
-        &[],
-        &HashMap::new(),
-        &std::collections::BTreeSet::new(),
-        &bogus,
-        &std::collections::BTreeSet::new(),
-    );
+    let content = materialise::generate(&bogus, &std::collections::BTreeSet::new());
     std::fs::write(conf_d.join("10-scanline.toml"), content).unwrap();
 
     let values = ScanlineValues::default();
@@ -837,7 +665,7 @@ fn deferred_generated_default_falls_back_to_the_native_in_its_reserved_rect() {
 #[test]
 fn multi_segment_src_skips_the_virtual_field_step() {
     // Beachcomber virtual fields are strictly `(provider, field)` pairs, so
-    // a Complex plugin's per-key src has no expressible virtual name.
+    // a nested provider field's per-key src has no expressible virtual name.
     let dir = tempfile::TempDir::new().unwrap();
     std::fs::write(
         dir.path().join("config.toml"),
@@ -867,7 +695,7 @@ const SPEC_LAYOUT: &str = r#"
       <text class="branch">{{ scanline.git.branch }}</text>
     </box>
     <widget id="status" src="scanline.api_status"/>
-    <widgets-auto class="plugin"/>
+    <widget id="clock" src="chronoclaude.widgets.clock" class="plugin"/>
   </row>
 </statusline>
 "#;
@@ -893,13 +721,11 @@ fn find_by_id(tree: &StyledTree, id: &str) -> usize {
 /// a fresh `CombBinder` against `source` — used to inspect `display`
 /// directly, since a widget's own painted content (a real
 /// `scanline.api_status` with empty values) isn't reliably greppable from
-/// the final ANSI text the way a plugin's literal text is.
+/// the final ANSI text the way the clock widget's literal text is.
 fn styled_tree_for(
     values: &ScanlineValues,
     source: &mut dyn Source,
     templates: &TemplateEngine,
-    auto: Vec<(String, String)>,
-    plugin_names: HashSet<String>,
     width: usize,
 ) -> StyledTree {
     let mut root = parse_layout(SPEC_LAYOUT).unwrap();
@@ -909,8 +735,6 @@ fn styled_tree_for(
         local: json!({}),
         source,
         templates,
-        auto,
-        plugin_names,
     };
     bind(&mut root, &mut binder).unwrap();
     let mut widths = HashMap::new();
@@ -926,36 +750,16 @@ fn render_end_to_end_with_map_source() {
         json!({"widgets": {"clock": {"kind": "template", "min_width": 5, "text": "14:22"}}}),
     );
     let templates = empty_templates();
-    let mut plugin_names = HashSet::new();
-    plugin_names.insert("chronoclaude".to_string());
-    let auto = vec![(
-        "clock".to_string(),
-        "chronoclaude.widgets.clock".to_string(),
-    )];
 
-    // Width 160: above both breakpoints, so #status and the auto-placed
-    // clock widget are both visible.
-    let tree160 = styled_tree_for(
-        &values,
-        &mut source,
-        &templates,
-        auto.clone(),
-        plugin_names.clone(),
-        160,
-    );
+    // Width 160: above both breakpoints, so #status and the clock widget are
+    // both visible.
+    let tree160 = styled_tree_for(&values, &mut source, &templates, 160);
     let status_idx = find_by_id(&tree160, "status");
     assert_ne!(tree160.nodes[status_idx].layout.display, Display::None);
 
     // Width 90: below #status's breakpoint (max-width: 100), above the
-    // plugin group's (max-width: 80) — #status collapses, the clock stays.
-    let tree90 = styled_tree_for(
-        &values,
-        &mut source,
-        &templates,
-        auto.clone(),
-        plugin_names.clone(),
-        90,
-    );
+    // clock's (max-width: 80) — #status collapses, the clock stays.
+    let tree90 = styled_tree_for(&values, &mut source, &templates, 90);
     let status_idx90 = find_by_id(&tree90, "status");
     assert_eq!(tree90.nodes[status_idx90].layout.display, Display::None);
 
@@ -965,8 +769,6 @@ fn render_end_to_end_with_map_source() {
         local: json!({}),
         source: &mut source,
         templates: &templates,
-        auto,
-        plugin_names,
     };
     let mut input = RenderInput {
         layout_src: SPEC_LAYOUT,

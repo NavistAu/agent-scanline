@@ -48,13 +48,7 @@ fn exe() -> PathBuf {
 /// back the way `main.rs` does. `generated_path` is `None` on purpose — see
 /// the module doc.
 fn engine_in(dir: &Path) -> TemplateEngine {
-    let content = m::generate(
-        &[],
-        &HashMap::new(),
-        &BTreeSet::new(),
-        &exe(),
-        &BTreeSet::new(),
-    );
+    let content = m::generate(&exe(), &BTreeSet::new());
     let path = materialise::generated_path_in(dir);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, &content).unwrap();
@@ -70,13 +64,7 @@ fn engine_in(dir: &Path) -> TemplateEngine {
 /// The same engine with the carve-out ARMED (`generated_path` pointing at the
 /// file that was actually written), i.e. exactly what `main.rs` builds.
 fn engine_with_carve_out(dir: &Path) -> TemplateEngine {
-    let content = m::generate(
-        &[],
-        &HashMap::new(),
-        &BTreeSet::new(),
-        &exe(),
-        &BTreeSet::new(),
-    );
+    let content = m::generate(&exe(), &BTreeSet::new());
     let path = materialise::generated_path_in(dir);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, &content).unwrap();
@@ -706,8 +694,6 @@ fn layout_rows_comb(engine: &TemplateEngine, values: &ScanlineValues, width: usi
         local,
         source: &mut source,
         templates: engine,
-        auto: Vec::new(),
-        plugin_names: std::collections::HashSet::new(),
     };
     let mut input = RenderInput {
         layout_src: DEFAULT_LAYOUT,
