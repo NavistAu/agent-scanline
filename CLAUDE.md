@@ -145,20 +145,21 @@ paints:
 - `scanline.git_changes` — diff stats + dirty dot, or (clean working tree) a dim `⎇ +N -N` branch-vs-default-branch delta — see "gitstats prototype provider" below
 - `scanline.api_sparkline` — hourly incident sparkline
 - `scanline.api_status` — claude.ai/API/CLI component status
-- `scanline.vim_mode` — vim mode indicator, `OVERAGE` when rate-limited (outside the twelve row primitives below — single-purpose already, no decomposition needed)
+- `scanline.vim_mode` — vim mode indicator, `OVERAGE` when rate-limited (outside the thirteen row primitives below — single-purpose already, no decomposition needed)
 - `scanline.messages` — up to two notification lines (same as `vim_mode`)
-- `scanline.cache` — prompt-cache hit rate + churn from the transcript's most recent usage block (comb-model-correction plan Task 4); not placed in the default layout, add `<widget src="scanline.cache"/>` to place it
+- `scanline.cache_hit` / `scanline.cache_churn` — prompt-cache hit rate and churn from the transcript's most recent usage block, as a coupled column pair (each `measure`s `max(own, sibling)`, same pattern as `claude_changes`/`git_changes`); originally one combined primitive (`scanline.cache`, comb-model-correction plan Task 4: `▹99% +1.2k`), split into this pair so a layout can place the two halves in separate rows. Not placed in the default layout — add `<widget src="scanline.cache_hit"/>`/`<widget src="scanline.cache_churn"/>` (one per row) to place them.
 
 The revision decomposed the original five aggregate widgets into eleven of
 the primitives above (everything except `vim_mode`/`messages`, which
 predate the decomposition as already-single-purpose widgets); the
 comb-model-correction batch's Task 4 added a twelfth, `scanline.cache` —
 same primitive shape (native + generated default), not part of the
-original decomposition.
+original decomposition — later split into a thirteenth, the
+`cache_hit`/`cache_churn` pair (net +1 primitive).
 
 The default `layout.html` recomposes ten of the row primitives (plus
-`session_bar`; `cache` isn't placed by default — see above) into the
-original two-row look, re-paired by the comb-model-correction batch's Task
+`session_bar`; `cache_hit`/`cache_churn` aren't placed by default — see
+above) into the original two-row look, re-paired by the comb-model-correction batch's Task
 5: `cwd` and `claude_changes` swapped columns, so `cwd`/`git_branch` now
 share the long, flex-grow identity column and `claude_changes`/`git_changes`
 share the short, content-sized stats column — long pairs with long, short

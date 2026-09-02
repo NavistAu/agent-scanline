@@ -664,30 +664,37 @@ fn cwd_full_and_elided_forms_both_exercised() {
 }
 
 #[test]
-fn cache_matches_native() {
-    check("cache", [20, 8]);
+fn cache_hit_matches_native() {
+    check("cache_hit", [20, 8]);
+}
+
+#[test]
+fn cache_churn_matches_native() {
+    check("cache_churn", [20, 8]);
 }
 
 /// `quiet_values`'s `CacheValues::default()` (both fields `None`) is the
-/// no-usage-yet case — `check("cache", ...)` above already proves native ==
-/// generated on it (both empty rows, cell-for-cell), but this makes the
-/// "renders nothing" claim explicit rather than a len-0-equals-len-0
-/// coincidence.
+/// no-usage-yet case — `check("cache_hit"/"cache_churn", ...)` above already
+/// proves native == generated on it (both empty rows, cell-for-cell), but
+/// this makes the "renders nothing" claim explicit rather than a
+/// len-0-equals-len-0 coincidence, for both halves of the pair.
 #[test]
 fn cache_no_usage_renders_nothing_native_and_generated() {
     let dir = tempfile::tempdir().unwrap();
     let engine = engine_in(dir.path());
     let values = quiet_values();
-    assert_eq!(
-        render_cells(&native_row("cache", &values, 20)).trim_end(),
-        "",
-        "native scanline.cache should paint nothing with no usage seen"
-    );
-    assert_eq!(
-        render_cells(&generated_row(&engine, "cache", &values, 20)).trim_end(),
-        "",
-        "generated scanline.cache should paint nothing with no usage seen"
-    );
+    for field in ["cache_hit", "cache_churn"] {
+        assert_eq!(
+            render_cells(&native_row(field, &values, 20)).trim_end(),
+            "",
+            "native scanline.{field} should paint nothing with no usage seen"
+        );
+        assert_eq!(
+            render_cells(&generated_row(&engine, field, &values, 20)).trim_end(),
+            "",
+            "generated scanline.{field} should paint nothing with no usage seen"
+        );
+    }
 }
 
 #[test]
@@ -739,7 +746,8 @@ const PRIMITIVES: &[&str] = &[
     "cwd",
     "api_sparkline",
     "api_status",
-    "cache",
+    "cache_hit",
+    "cache_churn",
 ];
 
 /// EVERY generated default must defer to post-solve — the generated-default
@@ -749,13 +757,14 @@ const PRIMITIVES: &[&str] = &[
 /// owns paint alone. A non-deferred one binds a `RenderableWidget` instead,
 /// which measures the sum of its own painted cells — and that is NOT what
 /// several natives measure (`ClaudeChangesWidget::measure`/
-/// `GitChangesWidget::measure` each return `max(own, sibling)` to keep the
-/// content-sized stats column's two rows the same width), so it misaligns
-/// the layout even when every cell it paints is correct.
+/// `GitChangesWidget::measure`/`CacheHitWidget::measure`/
+/// `CacheChurnWidget::measure` each return `max(own, sibling)` to keep their
+/// content-sized column's two rows the same width), so it misaligns the
+/// layout even when every cell it paints is correct.
 ///
-/// Five of the eleven do not use the width for anything and carry
-/// `{%- set _w = widget.width -%}` purely as the marker. Six read it for
-/// real. This test does not care which: it pins that all eleven defer, so a
+/// Five of the twelve do not use the width for anything and carry
+/// `{%- set _w = widget.width -%}` purely as the marker. Seven read it for
+/// real. This test does not care which: it pins that all twelve defer, so a
 /// future primitive added without the marker fails here rather than in a
 /// layout nobody diffed.
 #[test]

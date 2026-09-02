@@ -21,7 +21,7 @@ use claude_scanline::style::value::{BorderStyle, TextAlign};
 use claude_scanline::values::*;
 use claude_scanline::widgets::api_status::{ApiSparklineWidget, ApiStatusWidget};
 use claude_scanline::widgets::bar::{BarSpec, paint_bar};
-use claude_scanline::widgets::cache_stats::CacheStatsWidget;
+use claude_scanline::widgets::cache_stats::{CacheChurnWidget, CacheHitWidget};
 use claude_scanline::widgets::context::{ContextBarWidget, ModelWidget};
 use claude_scanline::widgets::git::{GitBranchWidget, GitChangesWidget};
 use claude_scanline::widgets::messages::MessagesWidget;
@@ -1078,12 +1078,13 @@ fn workspace_widget_bottom_survives_narrow_clip() {
     assert_eq!(row_text(&grid, 0).trim_end(), "~/ws/some/longish/pr");
 }
 
-// ─── cache (scanline.cache, comb-model-correction plan Task 4) ─────────────
+// ─── cache_hit / cache_churn (comb-model-correction plan Task 4, later split
+// into this column pair) ─────────────────────────────────────────────────
 
 #[test]
-fn cache_widget_no_usage_is_blank() {
+fn cache_hit_widget_no_usage_is_blank() {
     let palette = ColorConfig::default();
-    let widget = CacheStatsWidget {
+    let widget = CacheHitWidget {
         cache: CacheValues::default(),
     };
     assert_eq!(
@@ -1098,46 +1099,56 @@ fn cache_widget_no_usage_is_blank() {
 }
 
 #[test]
-fn cache_widget_high_hit_rate_is_green_with_k_abbreviated_churn() {
+fn cache_churn_widget_no_usage_is_blank() {
     let palette = ColorConfig::default();
-    let widget = CacheStatsWidget {
+    let widget = CacheChurnWidget {
+        cache: CacheValues::default(),
+    };
+    assert_eq!(
+        widget.measure(Avail {
+            width: None,
+            height: None
+        }),
+        Size2 { w: 0, h: 1 }
+    );
+    let grid = paint_into(&widget, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "");
+}
+
+#[test]
+fn cache_hit_widget_high_hit_rate_is_green() {
+    let palette = ColorConfig::default();
+    let widget = CacheHitWidget {
         cache: CacheValues {
             hit_pct: Some(93.0),
             churn: Some(1834),
         },
     };
     let grid = paint_into(&widget, 20, 1, &palette);
-    assert_eq!(row_text(&grid, 0).trim_end(), "▹93% +1.8k");
+    assert_eq!(row_text(&grid, 0).trim_end(), "▹93%");
     // The '▹' glyph at column 0 carries no fg (dim only); the percentage
     // run right after it is the hit-rate colour.
     assert_eq!(grid.get(1, 0).unwrap().style.fg, Some(palette.green));
-    assert_eq!(
-        widget.measure(Avail {
-            width: None,
-            height: None
-        }),
-        Size2 { w: 10, h: 1 }
-    );
 }
 
 #[test]
-fn cache_widget_low_hit_rate_is_red_with_plain_churn() {
+fn cache_hit_widget_low_hit_rate_is_red() {
     let palette = ColorConfig::default();
-    let widget = CacheStatsWidget {
+    let widget = CacheHitWidget {
         cache: CacheValues {
             hit_pct: Some(42.0),
             churn: Some(950),
         },
     };
     let grid = paint_into(&widget, 20, 1, &palette);
-    assert_eq!(row_text(&grid, 0).trim_end(), "▹42% +950");
+    assert_eq!(row_text(&grid, 0).trim_end(), "▹42%");
     assert_eq!(grid.get(1, 0).unwrap().style.fg, Some(palette.red));
 }
 
 #[test]
-fn cache_widget_mid_hit_rate_is_orange() {
+fn cache_hit_widget_mid_hit_rate_is_orange() {
     let palette = ColorConfig::default();
-    let widget = CacheStatsWidget {
+    let widget = CacheHitWidget {
         cache: CacheValues {
             hit_pct: Some(65.0),
             churn: Some(10),
@@ -1148,16 +1159,82 @@ fn cache_widget_mid_hit_rate_is_orange() {
 }
 
 #[test]
-fn cache_widget_churn_abbreviates_millions() {
+fn cache_churn_widget_abbreviates_k() {
     let palette = ColorConfig::default();
-    let widget = CacheStatsWidget {
+    let widget = CacheChurnWidget {
+        cache: CacheValues {
+            hit_pct: Some(93.0),
+            churn: Some(1834),
+        },
+    };
+    let grid = paint_into(&widget, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "+1.8k");
+}
+
+#[test]
+fn cache_churn_widget_plain_below_1000() {
+    let palette = ColorConfig::default();
+    let widget = CacheChurnWidget {
+        cache: CacheValues {
+            hit_pct: Some(42.0),
+            churn: Some(950),
+        },
+    };
+    let grid = paint_into(&widget, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "+950");
+}
+
+#[test]
+fn cache_churn_widget_abbreviates_millions() {
+    let palette = ColorConfig::default();
+    let widget = CacheChurnWidget {
         cache: CacheValues {
             hit_pct: Some(80.0),
             churn: Some(2_500_000),
         },
     };
     let grid = paint_into(&widget, 20, 1, &palette);
-    assert_eq!(row_text(&grid, 0).trim_end(), "▹80% +2.5M");
+    assert_eq!(row_text(&grid, 0).trim_end(), "+2.5M");
+}
+
+/// Cross-row measure coupling (same pattern as `claude_changes_and_git_
+/// changes_measure_agree`): `cache_hit`/`cache_churn` each measure
+/// `max(own, sibling)` off the SAME `CacheValues`, so a fixture where one
+/// half's own content is wider than the other's pins the coupling both
+/// ways — a 100% hit rate ("▹100%", 5 cells) against a single-digit churn
+/// ("+5", 2 cells) makes `cache_hit` the wider half; a low, single-digit
+/// hit rate ("▹9%", 3 cells) against a millions-abbreviated churn
+/// ("+2.5M", 5 cells) makes `cache_churn` the wider half.
+#[test]
+fn cache_hit_and_cache_churn_measure_agree() {
+    let avail = Avail {
+        width: None,
+        height: None,
+    };
+
+    let hit_heavy = CacheValues {
+        hit_pct: Some(100.0),
+        churn: Some(5),
+    };
+    let expected_hit_heavy = visible_width("▹100%");
+    let hit = CacheHitWidget {
+        cache: hit_heavy.clone(),
+    };
+    let churn = CacheChurnWidget { cache: hit_heavy };
+    assert_eq!(hit.measure(avail).w, expected_hit_heavy);
+    assert_eq!(churn.measure(avail).w, expected_hit_heavy);
+
+    let churn_heavy = CacheValues {
+        hit_pct: Some(9.0),
+        churn: Some(2_500_000),
+    };
+    let expected_churn_heavy = visible_width("+2.5M");
+    let hit = CacheHitWidget {
+        cache: churn_heavy.clone(),
+    };
+    let churn = CacheChurnWidget { cache: churn_heavy };
+    assert_eq!(hit.measure(avail).w, expected_churn_heavy);
+    assert_eq!(churn.measure(avail).w, expected_churn_heavy);
 }
 
 // ─── messages ───────────────────────────────────────────────────────────────

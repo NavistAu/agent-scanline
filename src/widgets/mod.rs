@@ -126,7 +126,10 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
         "scanline.session_bar" => Some(Box::new(session_bar::SessionBarWidget {
             color: values.session.color,
         })),
-        "scanline.cache" => Some(Box::new(cache_stats::CacheStatsWidget {
+        "scanline.cache_hit" => Some(Box::new(cache_stats::CacheHitWidget {
+            cache: values.cache.clone(),
+        })),
+        "scanline.cache_churn" => Some(Box::new(cache_stats::CacheChurnWidget {
             cache: values.cache.clone(),
         })),
         _ => None,

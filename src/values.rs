@@ -186,8 +186,9 @@ pub struct ApiStatusValues {
 /// Prompt-cache hit rate + churn (comb-model-correction plan Task 4),
 /// derived in `collect::collect` from `transcript::UsageStats`. Both fields
 /// are `None` together — never one without the other — when no usage has
-/// been seen for this session yet; `scanline.cache` renders nothing in that
-/// case (mirrors the git-widget blank-collapse convention).
+/// been seen for this session yet; `scanline.cache_hit`/`scanline.cache_churn`
+/// (the column pair `scanline.cache` split into) render nothing in that case
+/// (mirrors the git-widget blank-collapse convention).
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CacheValues {
     /// `cache_read / (cache_read + cache_creation + input) * 100`, from the

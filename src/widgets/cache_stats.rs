@@ -1,13 +1,27 @@
-//! `scanline.cache`: prompt-cache hit rate + churn from the transcript's most
-//! recent usage block (comb-model-correction plan Task 4). Compact one-row
-//! primitive: `▹99% +1.2k` — a dim gauge glyph, the hit percentage coloured
-//! by [`hit_color`] (the OPPOSITE sense from `ColorConfig::threshold`: a
-//! high hit rate is GOOD), then a space, then the last call's cache-creation
-//! churn, dim, k/M-abbreviated.
+//! `scanline.cache_hit`/`scanline.cache_churn`: prompt-cache hit rate and
+//! churn from the transcript's most recent usage block. Originally one
+//! combined primitive (`scanline.cache`, comb-model-correction plan Task 4:
+//! `▹99% +1.2k`), split into a two-widget column pair so a layout can place
+//! them in separate rows and align them like any other coupled column.
 //!
-//! Renders NOTHING (zero cells, `measure` 0) when no usage has been seen
-//! yet — mirrors `GitChangesWidget`'s blank-collapse convention for
-//! "nothing to show" (`git::delta_runs`).
+//! `cache_hit` paints the dim gauge glyph (`▹`) then the hit percentage,
+//! coloured by [`hit_color`] (the OPPOSITE sense from `ColorConfig::
+//! threshold`: a high hit rate is GOOD). `cache_churn` paints the last
+//! call's cache-creation churn, dim, k/M-abbreviated, with a leading `+`.
+//!
+//! Both render NOTHING (zero cells, `measure` 0) when no usage has been
+//! seen yet — mirrors `GitChangesWidget`'s blank-collapse convention for
+//! "nothing to show" (`git::delta_runs`). `CacheValues::hit_pct`/`churn` are
+//! `None` together only (never one without the other), so each widget's own
+//! field is a sufficient blank check.
+//!
+//! **Cross-row measure coupling**: `cache_hit`/`cache_churn` are meant to sit
+//! one per body row, forming a column — same pattern as `claude_changes`/
+//! `git_changes` (see `widgets::workspace`/`widgets::git`'s module docs):
+//! each `measure` returns `max(own, sibling)`, computed from the SAME
+//! `CacheValues` (both widgets always render the same session's cache
+//! stats), so the two rows solve to the same width without a real
+//! cross-widget reference.
 
 use crate::color::{Rgb, visible_width};
 use crate::config::ColorConfig;
@@ -18,25 +32,69 @@ use crate::widgets::{Avail, PaintCtx, Size2, Widget};
 /// A run of same-styled text, in paint order.
 type Run = (String, CellStyle);
 
-pub struct CacheStatsWidget {
+/// `scanline.cache_hit`: the dim gauge glyph + coloured hit percentage.
+pub struct CacheHitWidget {
     pub cache: CacheValues,
 }
 
-impl Widget for CacheStatsWidget {
+impl Widget for CacheHitWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
-        let runs = runs(&self.cache, &ColorConfig::default());
+        let palette = ColorConfig::default();
+        let own = runs_width(&hit_runs(&self.cache, &palette));
+        let sibling = churn_width(&self.cache);
         Size2 {
-            w: runs.iter().map(|(s, _)| visible_width(s)).sum(),
+            w: own.max(sibling),
             h: 1,
         }
     }
 
     fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
-        let mut x = 0;
-        for (text, style) in runs(&self.cache, ctx.palette) {
-            x += canvas.put_str(x, 0, &text, style);
+        paint_runs(canvas, &hit_runs(&self.cache, ctx.palette));
+    }
+}
+
+/// `scanline.cache_churn`: the dim, k/M-abbreviated cache-creation churn.
+pub struct CacheChurnWidget {
+    pub cache: CacheValues,
+}
+
+impl Widget for CacheChurnWidget {
+    fn measure(&self, _avail: Avail) -> Size2 {
+        let palette = ColorConfig::default();
+        let own = runs_width(&churn_runs(&self.cache));
+        let sibling = hit_width(&self.cache, &palette);
+        Size2 {
+            w: own.max(sibling),
+            h: 1,
         }
     }
+
+    fn paint(&self, canvas: &mut Canvas, _ctx: &PaintCtx) {
+        paint_runs(canvas, &churn_runs(&self.cache));
+    }
+}
+
+fn runs_width(runs: &[Run]) -> usize {
+    runs.iter().map(|(s, _)| visible_width(s)).sum()
+}
+
+fn paint_runs(canvas: &mut Canvas, runs: &[Run]) {
+    let mut x = 0;
+    for (text, style) in runs {
+        x += canvas.put_str(x, 0, text, *style);
+    }
+}
+
+/// `cache_hit`'s own content width, independent of its `cache_churn`
+/// sibling — the other half of the cross-widget coupling.
+fn hit_width(cache: &CacheValues, palette: &ColorConfig) -> usize {
+    runs_width(&hit_runs(cache, palette))
+}
+
+/// `cache_churn`'s own content width, independent of its `cache_hit`
+/// sibling.
+fn churn_width(cache: &CacheValues) -> usize {
+    runs_width(&churn_runs(cache))
 }
 
 /// Colour for the hit-rate percentage — the OPPOSITE sense from
@@ -67,8 +125,8 @@ fn abbreviate(n: u64) -> String {
     }
 }
 
-fn runs(cache: &CacheValues, palette: &ColorConfig) -> Vec<Run> {
-    let (Some(hit_pct), Some(churn)) = (cache.hit_pct, cache.churn) else {
+fn hit_runs(cache: &CacheValues, palette: &ColorConfig) -> Vec<Run> {
+    let Some(hit_pct) = cache.hit_pct else {
         return Vec::new();
     };
     let dim = CellStyle {
@@ -84,7 +142,16 @@ fn runs(cache: &CacheValues, palette: &ColorConfig) -> Vec<Run> {
                 ..Default::default()
             },
         ),
-        (" ".to_string(), CellStyle::default()),
-        (format!("+{}", abbreviate(churn)), dim),
     ]
+}
+
+fn churn_runs(cache: &CacheValues) -> Vec<Run> {
+    let Some(churn) = cache.churn else {
+        return Vec::new();
+    };
+    let dim = CellStyle {
+        dim: true,
+        ..Default::default()
+    };
+    vec![(format!("+{}", abbreviate(churn)), dim)]
 }

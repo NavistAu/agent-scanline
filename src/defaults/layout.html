@@ -3,13 +3,16 @@
   scanline.rate_5h, scanline.rate_7d, scanline.cwd, scanline.git_branch,
   scanline.claude_changes, scanline.git_changes, scanline.api_sparkline,
   scanline.api_status, scanline.vim_mode, scanline.messages,
-  scanline.session_bar, scanline.cache. Reorder, drop, or duplicate
-  <widget> elements below, or start new rows, to rearrange them; style.css
-  controls their sizing. cwd/git_branch are the long identity pair (col3,
-  flex-grow); claude_changes/git_changes are the short stats pair (col4,
-  content-sized, cross-measured — see style.css's header comment).
-  scanline.cache (prompt-cache hit rate + churn) isn't placed by default —
-  add <widget src="scanline.cache"/> to place it.
+  scanline.session_bar, scanline.cache_hit, scanline.cache_churn. Reorder,
+  drop, or duplicate <widget> elements below, or start new rows, to
+  rearrange them; style.css controls their sizing. cwd/git_branch are the
+  long identity pair (col3, flex-grow); claude_changes/git_changes are the
+  short stats pair (col4, content-sized, cross-measured — see style.css's
+  header comment).
+  scanline.cache_hit/scanline.cache_churn (prompt-cache hit rate + churn,
+  a coupled column pair) aren't placed by default — add
+  <widget src="scanline.cache_hit"/> and <widget src="scanline.cache_churn"/>
+  (one per row) to place them.
 -->
 <statusline>
   <widget id="session_bar" src="scanline.session_bar"/>
