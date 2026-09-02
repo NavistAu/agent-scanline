@@ -674,7 +674,7 @@ fn git_widget_bottom_worktree_without_branch() {
 
 /// The `(parent)` parenthetical (2026-09-03, operator decision): trails
 /// everything else — no glyph inside it, just `(name)` in the relationship
-/// colour (`palette.purple`).
+/// colour (`palette.blue`).
 #[test]
 fn git_widget_bottom_shows_parent_parenthetical() {
     let palette = ColorConfig::default();
@@ -688,7 +688,7 @@ fn git_widget_bottom_shows_parent_parenthetical() {
     let paren_start = "\u{e0a0} feat/x ".chars().count();
     assert_eq!(
         grid.get(paren_start, 0).unwrap().style.fg,
-        Some(palette.purple)
+        Some(palette.blue)
     );
 }
 
@@ -834,7 +834,7 @@ fn git_widget_top_clean_no_diff_is_blank() {
 /// The clean-tree parent-branch delta fallback (comb-model-correction plan
 /// Task 3; parent-based per the 2026-09-03 glyph-alignment revision): the
 /// SAME powerline branch glyph `GitBranchWidget` uses (U+E0A0), in the
-/// relationship colour (`palette.purple`), then `+N -N` at FULL brightness —
+/// relationship colour (`palette.blue`), then `+N -N` at FULL brightness —
 /// no dimming.
 #[test]
 fn git_widget_top_parent_delta_fallback_is_bright_not_dim() {
@@ -855,7 +855,7 @@ fn git_widget_top_parent_delta_fallback_is_bright_not_dim() {
         &palette,
     );
     assert_eq!(row_text(&grid, 0).trim_end(), "\u{e0a0} +12 -3");
-    assert_eq!(grid.get(0, 0).unwrap().style.fg, Some(palette.purple));
+    assert_eq!(grid.get(0, 0).unwrap().style.fg, Some(palette.blue));
     assert!(!grid.get(0, 0).unwrap().style.dim);
     let plus_start = 2;
     assert_eq!(

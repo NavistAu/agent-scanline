@@ -276,7 +276,7 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// block alone would never regenerate — its now-orphaned `[providers.
 /// <plugin>]` stanzas, or a missing `[providers.gitstats]`, would sit there
 /// forever without this).
-const GENERATOR_VERSION: u32 = 12;
+const GENERATOR_VERSION: u32 = 13;
 
 /// The twelve row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -816,7 +816,7 @@ fn expr_rate_7d(exe: &str) -> String {
 /// widget's `show`, not `show and dirty` — the dirty dot is the WORKDIR
 /// MODE'S leading glyph now, not a conditional trailing marker, so it leads
 /// whenever this arm renders at all. The old `"--dim"` flags are gone
-/// entirely: the parent-delta arm's glyph (`th.purple`, the relationship
+/// entirely: the parent-delta arm's glyph (`th.blue`, the relationship
 /// colour) and numbers (`th.green`/`th.red`, full brightness) now carry the
 /// "not uncommitted work" signal the dimming used to.
 ///
@@ -849,7 +849,7 @@ fn expr_git_changes(exe: &str) -> String {
             "{%- set da = git.lines_added_parent | default(0) | int -%}",
             "{%- set dr = git.lines_removed_parent | default(0) | int -%}",
             "{%- set showdelta = (not show) and ((da > 0) or (dr > 0)) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.yellow, (\"\u{25cf} \" if dot else \"\"), \"--fg\", th.green, ((\"+\" ~ la ~ \"/\" ~ fc) if stats else \"\"), (\" \" if stats else \"\"), \"--fg\", th.red, ((\"-\" ~ lr ~ \"/\" ~ fc) if stats else \"\"), \"--fg\", th.purple, (\"\u{e0a0} \" if showdelta else \"\"), \"--fg\", th.green, ((\"+\" ~ da) if showdelta else \"\"), (\" \" if showdelta else \"\"), \"--fg\", th.red, ((\"-\" ~ dr) if showdelta else \"\"), timeout_ms=1000) -}}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.yellow, (\"\u{25cf} \" if dot else \"\"), \"--fg\", th.green, ((\"+\" ~ la ~ \"/\" ~ fc) if stats else \"\"), (\" \" if stats else \"\"), \"--fg\", th.red, ((\"-\" ~ lr ~ \"/\" ~ fc) if stats else \"\"), \"--fg\", th.blue, (\"\u{e0a0} \" if showdelta else \"\"), \"--fg\", th.green, ((\"+\" ~ da) if showdelta else \"\"), (\" \" if showdelta else \"\"), \"--fg\", th.red, ((\"-\" ~ dr) if showdelta else \"\"), timeout_ms=1000) -}}",
         ],
         exe,
     )
@@ -875,7 +875,7 @@ fn expr_git_changes(exe: &str) -> String {
 /// `widgets::git`'s module doc): `showp` reproduces
 /// `bottom_runs`'s own omission rule (unknown/empty parent, or parent equal
 /// to the current branch) exactly, and the parenthetical — no glyph inside
-/// it, just `" (" ~ bp ~ ")"` in `th.purple`, the relationship colour —
+/// it, just `" (" ~ bp ~ ")"` in `th.blue`, the relationship colour —
 /// trails everything else, worktree tail included, same as the native.
 fn expr_git_branch(exe: &str) -> String {
     tmpl(
@@ -894,7 +894,7 @@ fn expr_git_branch(exe: &str) -> String {
             "{%- set post = (parts[1] if ((parts | length) > 1) else \"\") if inb else \"\" -%}",
             "{%- set tail = (wt != \"\") and (not inb) -%}",
             "{%- set showp = (bp != \"\") and (bp != br) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.purple, \"\u{e0a0}\", \"--fg\", th.cyan, (\"\u{2325}\" if (wt != \"\") else \"\"), (\" \" if (wt == \"\") else \"\"), \"--fg\", th.purple, pre, \"--fg\", th.cyan, (wt if inb else \"\"), \"--fg\", th.purple, post, ((\" +\" ~ ahead ~ \"\u{2191}\") if (ahead > 0) else \"\"), ((\" -\" ~ behind ~ \"\u{2193}\") if (behind > 0) else \"\"), (\" \" if tail else \"\"), \"--fg\", th.cyan, (wt if tail else \"\"), \"--fg\", th.purple, ((\" (\" ~ bp ~ \")\") if showp else \"\"), timeout_ms=1000) -}}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.purple, \"\u{e0a0}\", \"--fg\", th.cyan, (\"\u{2325}\" if (wt != \"\") else \"\"), (\" \" if (wt == \"\") else \"\"), \"--fg\", th.purple, pre, \"--fg\", th.cyan, (wt if inb else \"\"), \"--fg\", th.purple, post, ((\" +\" ~ ahead ~ \"\u{2191}\") if (ahead > 0) else \"\"), ((\" -\" ~ behind ~ \"\u{2193}\") if (behind > 0) else \"\"), (\" \" if tail else \"\"), \"--fg\", th.cyan, (wt if tail else \"\"), \"--fg\", th.blue, ((\" (\" ~ bp ~ \")\") if showp else \"\"), timeout_ms=1000) -}}",
             "{%- elif wt != \"\" -%}",
             "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.cyan, (\"\u{2325}\" ~ wt), timeout_ms=1000) -}}",
             "{%- endif -%}",

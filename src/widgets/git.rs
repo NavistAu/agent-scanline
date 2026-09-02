@@ -19,11 +19,11 @@
 //! (mirroring beachcomber's `lineage` source's parent resolution —
 //! `git::resolve_branch_parent` is the native mirror), and `git_branch`
 //! gained a matching `(parent)` parenthetical (see [`bottom_runs`]). Both
-//! use `palette.purple` as the "relationship colour": the natural first
-//! choice was `palette.cyan` at normal (non-dim) brightness, but
-//! [`bottom_runs`] already paints the worktree name in bright
-//! (non-dim) cyan, so cyan would collide with an existing, unrelated
-//! meaning; purple doesn't collide with anything else in this widget's
+//! use `palette.blue` as the "relationship colour": cyan collides with
+//! [`bottom_runs`]'s bright worktree-name styling and purple collides
+//! with the branch name/glyph itself (operator caught the purple
+//! collision live, 2026-09-03) — blue is the one bright colour with no
+//! existing meaning in this widget's
 //! *non-branch-text* vocabulary (it collides with the branch-name text
 //! itself, but the parenthetical's own parens already disambiguate that
 //! visually).
@@ -174,7 +174,7 @@ fn top_runs(git: &GitValues, palette: &ColorConfig) -> Vec<Run> {
 /// tree (comb-model-correction plan Task 3; parent-based per the 2026-09-03
 /// glyph-alignment revision, operator decision): the SAME powerline branch
 /// glyph [`bottom_runs`] uses (U+E0A0), in the relationship colour
-/// (`palette.purple` — `palette.cyan` collides with [`bottom_runs`]'s own
+/// (`palette.blue` — cyan and purple both collide with [`bottom_runs`]'s own
 /// bright-cyan worktree-name styling, so this uses the non-colliding
 /// alternative; see the widget module's doc), then `+N -N` at NORMAL
 /// brightness — no dimming (operator: "let's not dim things if we can"; the
@@ -187,7 +187,7 @@ fn parent_runs(git: &GitValues, palette: &ColorConfig) -> Vec<Run> {
         return vec![];
     }
     vec![
-        ("\u{e0a0} ".to_string(), style_fg(palette.purple)),
+        ("\u{e0a0} ".to_string(), style_fg(palette.blue)),
         (
             format!("+{}", git.lines_added_parent),
             style_fg(palette.green),
@@ -210,7 +210,7 @@ fn parent_runs(git: &GitValues, palette: &ColorConfig) -> Vec<Run> {
 ///
 /// Trailing `(parent)` parenthetical (2026-09-03, operator decision): a bare
 /// `(name)` — no glyph inside it — in the relationship colour
-/// (`palette.purple`; see the module doc), appended after everything else
+/// (`palette.blue`; see the module doc), appended after everything else
 /// (worktree tail included) whenever `git.branch_parent` resolves to
 /// something other than empty or the current branch itself. Omitted
 /// entirely otherwise, same blank-when-inapplicable convention as the rest
@@ -261,9 +261,9 @@ fn bottom_runs(git: &GitValues, palette: &ColorConfig) -> Vec<Run> {
         if let Some(parent) = git.branch_parent.as_deref().filter(|p| !p.is_empty())
             && parent != branch
         {
-            runs.push((" (".to_string(), style_fg(palette.purple)));
-            runs.push((parent.to_string(), style_fg(palette.purple)));
-            runs.push((")".to_string(), style_fg(palette.purple)));
+            runs.push((" (".to_string(), style_fg(palette.blue)));
+            runs.push((parent.to_string(), style_fg(palette.blue)));
+            runs.push((")".to_string(), style_fg(palette.blue)));
         }
     } else if let Some(name) = worktree {
         runs.push(("\u{2325}".to_string(), style_fg(palette.cyan)));
