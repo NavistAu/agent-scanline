@@ -143,17 +143,28 @@ pub struct GitValues {
     /// Total changed file count: staged + unstaged (from comb, 0 on subprocess fallback).
     pub files_changed: u32,
     pub worktree: Option<String>,
-    /// Lines added on the current branch since it diverged from the default
-    /// branch (`merge-base(origin/HEAD|main|master, HEAD)..HEAD`) — the
-    /// branch-vs-default delta `GitChangesWidget` falls back to showing when
-    /// the working tree is clean (comb-model-correction plan Task 3).
-    /// `git::branch_delta`'s local computation; `0` when there is no default
-    /// branch, no merge base, or the workdir isn't clean (never computed).
+    /// The branch's resolved parent: the reflog's recorded fork source when
+    /// it still names a distinct, existing local branch, else the
+    /// repository's default branch (`origin/HEAD`, else `main`/`master`) —
+    /// mirrors beachcomber's `lineage` source
+    /// (`beachcomber/src/provider/git.rs`'s `GitLineage::execute`;
+    /// `git::resolve_branch_parent` is the native mirror). `GitBranchWidget`
+    /// shows it as a `(name)` parenthetical whenever it differs from
+    /// `branch`; `None` when unresolvable (detached HEAD, no branch, no
+    /// reflog fork-source and no default branch either).
     #[serde(default)]
-    pub delta_added: u64,
-    /// Lines removed on the same delta — see [`Self::delta_added`].
+    pub branch_parent: Option<String>,
+    /// Lines added on the current branch since it diverged from
+    /// `branch_parent` (`merge-base(branch_parent, HEAD)..HEAD`) — the
+    /// parent-branch delta `GitChangesWidget` falls back to showing when the
+    /// working tree is clean. `0` when there is no parent, no merge base, or
+    /// the workdir isn't clean (never computed — see `git::get_git_info`'s
+    /// doc).
     #[serde(default)]
-    pub delta_removed: u64,
+    pub lines_added_parent: u64,
+    /// Lines removed on the same delta — see [`Self::lines_added_parent`].
+    #[serde(default)]
+    pub lines_removed_parent: u64,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]

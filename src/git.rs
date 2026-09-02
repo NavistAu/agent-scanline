@@ -19,20 +19,29 @@ pub struct GitInfo {
     pub lines_removed: u64,
     /// Total changed file count: staged + unstaged (from comb, 0 on subprocess fallback).
     pub files_changed: u32,
-    /// Branch-vs-default-branch delta — see [`crate::values::GitValues::delta_added`].
-    pub delta_added: u64,
-    /// See [`Self::delta_added`].
-    pub delta_removed: u64,
+    /// The branch's resolved parent — see
+    /// [`crate::values::GitValues::branch_parent`]. `None` when comb has no
+    /// `lineage` data and the native mirror below couldn't resolve one
+    /// either (detached HEAD, no branch, no reflog fork-source and no
+    /// default branch).
+    pub branch_parent: Option<String>,
+    /// Lines added on HEAD since it diverged from `branch_parent` — see
+    /// [`crate::values::GitValues::lines_added_parent`].
+    pub lines_added_parent: u64,
+    /// See [`Self::lines_added_parent`].
+    pub lines_removed_parent: u64,
 }
 
 /// Returns git info, trying beachcomber first, falling back to `git status`.
 ///
-/// The branch-vs-default delta (comb-model-correction plan Task 3) is always
-/// computed locally — never through comb, which has no equivalent field —
-/// and only when the working tree is otherwise clean (not dirty, no
-/// unstaged diff lines): that is the only state `GitChangesWidget` ever
-/// shows it in, so a dirty tree never pays the extra `git merge-base`/`git
-/// diff` subprocess cost.
+/// The parent branch NAME (comb-model-correction plan Task 3; parent-based
+/// per the 2026-09-03 glyph-alignment revision) is resolved whenever comb
+/// didn't already supply one — regardless of workdir dirtiness, since
+/// `GitBranchWidget`'s parenthetical shows it unconditionally. The line
+/// counts against that parent are only computed when the working tree is
+/// otherwise clean (not dirty, no unstaged diff lines) — that is the only
+/// state `GitChangesWidget` ever shows them in, so a dirty tree never pays
+/// the extra `git merge-base`/`git diff` subprocess cost for them.
 pub fn get_git_info(cwd: &str) -> GitInfo {
     let mut info = if let Some(info) = try_comb(cwd) {
         debug_log!("git: comb hit — branch={:?}", info.branch);
@@ -41,10 +50,16 @@ pub fn get_git_info(cwd: &str) -> GitInfo {
         debug_log!("git: comb miss, falling back to subprocess");
         get_git_info_subprocess(cwd)
     };
-    if !info.dirty && info.lines_added == 0 && info.lines_removed == 0 {
-        let (added, removed) = branch_delta(cwd);
-        info.delta_added = added;
-        info.delta_removed = removed;
+    if info.branch_parent.is_none()
+        && let Some(branch) = info.branch.as_deref().filter(|b| !b.is_empty())
+        && let Some((name, rev)) = resolve_branch_parent(cwd, branch)
+    {
+        info.branch_parent = Some(name);
+        if !info.dirty && info.lines_added == 0 && info.lines_removed == 0 {
+            let (added, removed) = lines_since(cwd, &rev);
+            info.lines_added_parent = added;
+            info.lines_removed_parent = removed;
+        }
     }
     info
 }
@@ -67,56 +82,138 @@ fn git_cmd(cwd: &str) -> Command {
     cmd
 }
 
-/// Resolves the default branch's ref for `cwd`: `origin/HEAD`, then `main`,
-/// then `master` — the first that exists. `None` when none do (or `cwd`
-/// isn't a git repo at all). Mirrors the gitstats generated provider's shell
-/// script (`materialise::GITSTATS_SCRIPT`) — kept in lockstep by hand, since
-/// there is no shared implementation between a Rust binary and a POSIX
-/// shell one-liner.
-fn default_branch_ref(cwd: &str) -> Option<&'static str> {
-    const CANDIDATES: [(&str, &str); 3] = [
-        ("refs/remotes/origin/HEAD", "origin/HEAD"),
-        ("refs/heads/main", "main"),
-        ("refs/heads/master", "master"),
-    ];
-    for (verify_ref, rev) in CANDIDATES {
-        let exists = git_cmd(cwd)
-            .args(["rev-parse", "--verify", "-q", verify_ref])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if exists {
-            return Some(rev);
-        }
-    }
-    None
+/// Whether `refs/heads/<branch>` resolves locally. Mirrors beachcomber's
+/// `local_branch_exists` (`beachcomber/src/provider/git.rs`).
+fn local_branch_exists(cwd: &str, branch: &str) -> bool {
+    git_cmd(cwd)
+        .args([
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}"),
+        ])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
-/// Lines added/removed on the current branch since it diverged from the
-/// default branch (`merge-base(default, HEAD)..HEAD`) — see
-/// [`crate::values::GitValues::delta_added`]. `(0, 0)` when there is no
-/// default branch, no merge base, or any step fails.
-pub fn branch_delta(cwd: &str) -> (u64, u64) {
-    let Some(default_ref) = default_branch_ref(cwd) else {
-        return (0, 0);
-    };
-    let Ok(mb_output) = git_cmd(cwd)
-        .args(["merge-base", default_ref, "HEAD"])
+/// The repository's default branch as (display name, revision to compare
+/// against). Mirrors beachcomber's `detect_default_branch`
+/// (`beachcomber/src/provider/git.rs`): prefers the local `origin/HEAD`
+/// symref — giving both the resolved branch NAME and `origin/<name>` as the
+/// comparison rev, so a checkout sitting ON the default branch still
+/// measures its unpushed work — else the first of `main`/`master` that
+/// exists locally (name and rev the same). One deliberate substitution:
+/// beachcomber reads `<commondir>/refs/remotes/origin/HEAD` directly (it's a
+/// daemon, avoiding subprocess spawns matters); this asks git for the same
+/// symref instead (`git symbolic-ref`), since scanline already spawns a git
+/// subprocess per fact anyway — same resolution, one way to get there.
+fn default_branch(cwd: &str) -> Option<(String, String)> {
+    let out = git_cmd(cwd)
+        .args(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"])
         .output()
-    else {
+        .ok()?;
+    if out.status.success() {
+        let full = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if let Some(name) = full.strip_prefix("origin/").filter(|n| !n.is_empty()) {
+            return Some((name.to_string(), full));
+        }
+    }
+    ["main", "master"]
+        .into_iter()
+        .find(|name| local_branch_exists(cwd, name))
+        .map(|name| (name.to_string(), name.to_string()))
+}
+
+/// The branch a branch was forked from, per the oldest entry of its reflog.
+/// Mirrors beachcomber's `read_reflog_parent`
+/// (`beachcomber/src/provider/git.rs`) — kept in lockstep by hand, the same
+/// as `detect_worktree_name`/`worktree_name_from_gitdir` mirrors comb's
+/// gitdir-worktree parse (see that pair's docs): beachcomber is the source
+/// of truth, this must be updated whenever that algorithm changes. One
+/// deliberate substitution, for the same reason as [`default_branch`]'s:
+/// beachcomber locates the common dir by parsing `.git`/`commondir` files
+/// directly; this asks git (`git rev-parse --git-common-dir`) instead of
+/// re-implementing that resolution a second time — same target directory,
+/// reached via subprocess rather than a file walk.
+fn read_reflog_parent(cwd: &str, branch: &str) -> Option<String> {
+    // `branch` comes from HEAD verbatim; keep a malformed one from walking
+    // out of the reflog directory. Git's own refname rules already forbid
+    // these.
+    if branch
+        .split('/')
+        .any(|c| c.is_empty() || c == "." || c == "..")
+    {
+        return None;
+    }
+    let common_dir = git_common_dir(cwd)?;
+    let mut reflog = common_dir.join("logs").join("refs").join("heads");
+    for component in branch.split('/') {
+        reflog.push(component);
+    }
+    let contents = std::fs::read_to_string(&reflog).ok()?;
+
+    // `<old> <new> <name> <email> <ts> <tz>\t<message>`
+    let message = contents.lines().next()?.split_once('\t')?.1;
+    let candidate = message.strip_prefix("branch: Created from ")?.trim();
+
+    if candidate.is_empty() || candidate == "HEAD" || is_hex_oid(candidate) {
+        return None;
+    }
+    Some(candidate.to_string())
+}
+
+fn is_hex_oid(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// `git rev-parse --git-common-dir`, resolved against `cwd` when relative
+/// (the usual case). `None` outside a repo or on any subprocess failure.
+fn git_common_dir(cwd: &str) -> Option<std::path::PathBuf> {
+    let output = git_cmd(cwd)
+        .args(["rev-parse", "--git-common-dir"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if raw.is_empty() {
+        return None;
+    }
+    let p = std::path::Path::new(&raw);
+    Some(if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::path::Path::new(cwd).join(p)
+    })
+}
+
+/// (name, rev) of `branch`'s resolved parent. Mirrors beachcomber's
+/// `GitLineage::execute` parent selection (`beachcomber/src/provider/git.rs`):
+/// the reflog's recorded fork source when it still names a distinct,
+/// existing local branch; otherwise the default branch.
+fn resolve_branch_parent(cwd: &str, branch: &str) -> Option<(String, String)> {
+    if let Some(p) =
+        read_reflog_parent(cwd, branch).filter(|p| p != branch && local_branch_exists(cwd, p))
+    {
+        return Some((p.clone(), p));
+    }
+    default_branch(cwd)
+}
+
+/// Lines added/removed on HEAD since it diverged from `rev` — see
+/// [`crate::values::GitValues::lines_added_parent`]. Mirrors beachcomber's
+/// `lines_since`/`merge_base` (`beachcomber/src/provider/git.rs`):
+/// fork-point first (`rev`'s own reflog, so it still finds the right point
+/// after `rev` has been rebased), falling back to a plain `merge-base` when
+/// the fork-point has nothing to say (pruned reflog, fresh clone). `(0, 0)`
+/// when there is no merge base or any step fails.
+fn lines_since(cwd: &str, rev: &str) -> (u64, u64) {
+    let Some(point) = merge_base(cwd, rev) else {
         return (0, 0);
     };
-    if !mb_output.status.success() {
-        return (0, 0);
-    }
-    let merge_base = String::from_utf8_lossy(&mb_output.stdout)
-        .trim()
-        .to_string();
-    if merge_base.is_empty() {
-        return (0, 0);
-    }
-
-    let range = format!("{merge_base}..HEAD");
+    let range = format!("{point}..HEAD");
     let Ok(diff_output) = git_cmd(cwd).args(["diff", "--numstat", &range]).output() else {
         return (0, 0);
     };
@@ -124,6 +221,56 @@ pub fn branch_delta(cwd: &str) -> (u64, u64) {
         return (0, 0);
     }
     parse_numstat_totals(&String::from_utf8_lossy(&diff_output.stdout))
+}
+
+fn merge_base(cwd: &str, rev: &str) -> Option<String> {
+    let fork_point = git_cmd(cwd)
+        .args(["merge-base", "--fork-point", rev, "HEAD"])
+        .output();
+    if let Some(point) = first_line_if_success(fork_point) {
+        return Some(point);
+    }
+    let plain = git_cmd(cwd).args(["merge-base", rev, "HEAD"]).output();
+    first_line_if_success(plain)
+}
+
+fn first_line_if_success(output: Result<std::process::Output, std::io::Error>) -> Option<String> {
+    let output = output.ok().filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next()?.trim();
+    if line.is_empty() {
+        None
+    } else {
+        Some(line.to_string())
+    }
+}
+
+/// Test-facing convenience wrapper: resolves the current branch itself
+/// (`git symbolic-ref --short -q HEAD`), then calls
+/// [`resolve_branch_parent`] and [`lines_since`] — mirrors the shape of the
+/// old `branch_delta(cwd)` this replaces, for tests that just want to point
+/// it at a repo. Production code (`get_git_info`) calls
+/// [`resolve_branch_parent`] directly, since it already knows the branch
+/// from `GitInfo::branch`.
+pub fn branch_parent(cwd: &str) -> (Option<String>, u64, u64) {
+    let Ok(out) = git_cmd(cwd)
+        .args(["symbolic-ref", "--short", "-q", "HEAD"])
+        .output()
+    else {
+        return (None, 0, 0);
+    };
+    if !out.status.success() {
+        return (None, 0, 0);
+    }
+    let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if branch.is_empty() {
+        return (None, 0, 0);
+    }
+    let Some((name, rev)) = resolve_branch_parent(cwd, &branch) else {
+        return (None, 0, 0);
+    };
+    let (added, removed) = lines_since(cwd, &rev);
+    (Some(name), added, removed)
 }
 
 /// Sums `git diff --numstat`'s `<added>\t<removed>\t<path>` lines. A binary
@@ -184,6 +331,24 @@ fn try_comb(cwd: &str) -> Option<GitInfo> {
             debug_log!("git/comb: hit age={age_ms}ms stale={stale}");
             let staged = data.get_i64("staged").unwrap_or(0) as u32;
             let unstaged = data.get_i64("unstaged").unwrap_or(0) as u32;
+            // `branch_parent`/`lines_added_parent`/`lines_removed_parent`
+            // come from comb's `lineage` source when present (a daemon build
+            // that carries it, and it's had a chance to poll at least once);
+            // absent on an older daemon or before the first poll, in which
+            // case `get_git_info`'s caller falls back to the native mirror —
+            // see that function's doc.
+            let branch_parent = data
+                .get_str("branch_parent")
+                .map(String::from)
+                .filter(|s| !s.is_empty());
+            let (lines_added_parent, lines_removed_parent) = if branch_parent.is_some() {
+                (
+                    data.get_i64("lines_added_parent").unwrap_or(0) as u64,
+                    data.get_i64("lines_removed_parent").unwrap_or(0) as u64,
+                )
+            } else {
+                (0, 0)
+            };
             Some(GitInfo {
                 branch: data.get_str("branch").map(String::from),
                 ahead: data.get_i64("ahead").unwrap_or(0) as u32,
@@ -196,8 +361,9 @@ fn try_comb(cwd: &str) -> Option<GitInfo> {
                 lines_added: data.get_i64("lines_added").unwrap_or(0) as u64,
                 lines_removed: data.get_i64("lines_removed").unwrap_or(0) as u64,
                 files_changed: (staged + unstaged) as u32,
-                delta_added: 0,
-                delta_removed: 0,
+                branch_parent,
+                lines_added_parent,
+                lines_removed_parent,
             })
         }
         Ok(CombResult::Miss) => {

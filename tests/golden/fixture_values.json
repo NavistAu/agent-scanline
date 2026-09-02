@@ -42,8 +42,9 @@
     "lines_removed": 0,
     "files_changed": 0,
     "worktree": null,
-    "delta_added": 0,
-    "delta_removed": 0
+    "branch_parent": "main",
+    "lines_added_parent": 0,
+    "lines_removed_parent": 0
   },
   "workspace": {
     "project_root": "/tmp/golden/fixture-repo",

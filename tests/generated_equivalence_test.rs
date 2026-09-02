@@ -120,14 +120,16 @@ fn native_row(field: &str, values: &ScanlineValues, width: usize) -> Vec<Cell> {
 }
 
 /// A `MapSource` serving `git.*`/`gitstats.*` consistent with `values.git`
-/// (comb-model-correction plan Task 3): `git_changes`/`git_branch`'s
-/// generated defaults now read comb's own `git.*` provider (branch/ahead/
-/// behind/dirty/lines_added/lines_removed/staged/unstaged, plus the
-/// lineage source's `lines_added_default`/`lines_removed_default` for the
-/// branch-delta fallback) and the `gitstats` prototype provider (now just
-/// `worktree` — the deltas were superseded when comb's lineage source
-/// landed upstream) instead of the in-process `scanline.git.*` payload,
-/// so proving generated == native requires the fixture to serve both.
+/// (comb-model-correction plan Task 3; parent-based per the 2026-09-03
+/// glyph-alignment revision): `git_changes`/`git_branch`'s generated
+/// defaults now read comb's own `git.*` provider (branch/ahead/behind/dirty/
+/// lines_added/lines_removed/staged/unstaged, plus the lineage source's
+/// `branch_parent`/`lines_added_parent`/`lines_removed_parent` for the
+/// clean-tree delta fallback and `git_branch`'s parenthetical) and the
+/// `gitstats` prototype provider (just `worktree` — the deltas were
+/// superseded when comb's lineage source landed upstream) instead of the
+/// in-process `scanline.git.*` payload, so proving generated == native
+/// requires the fixture to serve both.
 ///
 /// `staged`/`unstaged` are synthesised as `(0, files_changed)` rather than
 /// derived from `GitValues::added`/`modified`: the fixtures below set
@@ -137,26 +139,40 @@ fn native_row(field: &str, values: &ScanlineValues, width: usize) -> Vec<Cell> {
 /// (`fc == staged + unstaged`, the formula `expr_git_changes` uses) true
 /// for whatever `files_changed` a fixture (or a test mutating one) sets, the
 /// split between the two comb fields being otherwise unobserved by the
-/// widget. `gitstats`'s two numeric fields are strings, matching its real
+/// widget. `gitstats`'s numeric field is a string, matching its real
 /// `output = "kv"` wire shape.
+///
+/// `branch_parent`/`lines_added_parent`/`lines_removed_parent` are inserted
+/// as a group, OMITTED entirely when `g.branch_parent` is `None` — matching
+/// beachcomber's real `GitLineage::execute`, which only ever calls
+/// `SourceResult::insert` for these three together (`beachcomber/src/provider/
+/// git.rs`), never emits an explicit JSON `null`. This distinction is
+/// load-bearing: `expr_git_branch`/`expr_git_changes`'s `| default("")` only
+/// replaces a genuinely UNDEFINED ref, not an explicit `none` — sending
+/// `"branch_parent": null` here (as a naive `Option<String>` serialisation
+/// would) leaves `bp`/`da`/`dr` as `none` past the `default()` call, and a
+/// bare `~` string-concat then stringifies that as the literal text `None`
+/// (proven live: an earlier draft of this fixture produced a `(None)`
+/// parenthetical instead of no parenthetical at all).
 fn git_source_for(values: &ScanlineValues) -> MapSource {
     let g = &values.git;
+    let mut git_json = serde_json::json!({
+        "branch": g.branch,
+        "ahead": g.ahead,
+        "behind": g.behind,
+        "dirty": g.dirty,
+        "lines_added": g.lines_added,
+        "lines_removed": g.lines_removed,
+        "staged": 0,
+        "unstaged": g.files_changed,
+    });
+    if let Some(parent) = g.branch_parent.as_deref().filter(|p| !p.is_empty()) {
+        git_json["branch_parent"] = serde_json::json!(parent);
+        git_json["lines_added_parent"] = serde_json::json!(g.lines_added_parent);
+        git_json["lines_removed_parent"] = serde_json::json!(g.lines_removed_parent);
+    }
     let mut source = MapSource::default();
-    source.insert(
-        "git",
-        serde_json::json!({
-            "branch": g.branch,
-            "ahead": g.ahead,
-            "behind": g.behind,
-            "dirty": g.dirty,
-            "lines_added": g.lines_added,
-            "lines_removed": g.lines_removed,
-            "staged": 0,
-            "unstaged": g.files_changed,
-            "lines_added_default": g.delta_added,
-            "lines_removed_default": g.delta_removed,
-        }),
-    );
+    source.insert("git", git_json);
     source.insert(
         "gitstats",
         serde_json::json!({
@@ -335,8 +351,9 @@ fn busy_values() -> ScanlineValues {
             lines_removed: 42,
             files_changed: 9,
             worktree: Some("widget-platform".to_string()),
-            delta_added: 0,
-            delta_removed: 0,
+            branch_parent: None,
+            lines_added_parent: 0,
+            lines_removed_parent: 0,
         },
         workspace: WorkspaceValues {
             project_root: "/Users/x/ws/claude".to_string(),
@@ -447,8 +464,9 @@ fn overage_values() -> ScanlineValues {
             lines_removed: 0,
             files_changed: 0,
             worktree: Some("hotfix".to_string()),
-            delta_added: 0,
-            delta_removed: 0,
+            branch_parent: None,
+            lines_added_parent: 0,
+            lines_removed_parent: 0,
         },
         workspace: WorkspaceValues {
             project_root: "/Users/x/ws/other".to_string(),
@@ -616,20 +634,78 @@ fn git_branch_matches_native() {
     check("git_branch", [40, 12]);
 }
 
-/// Comb-model-correction plan Task 3's branch-delta fallback: `quiet_values`
+/// Comb-model-correction plan Task 3's parent-branch delta fallback
+/// (parent-based per the 2026-09-03 glyph-alignment revision): `quiet_values`
 /// already exercises the "workdir AND delta both zero -> nothing" arm (its
 /// `GitValues` is all defaults past `branch`), so this pins the OTHER arm —
-/// a clean workdir with a non-zero delta renders `⎇ +N -N` dim, cell for
-/// cell identical between the native and the generated default.
+/// a clean workdir with a non-zero parent delta renders the branch-glyph
+/// prefix (`\u{e0a0}`) in the relationship colour, then `+N -N` at FULL
+/// brightness (no more dim styling), cell for cell identical between the
+/// native and the generated default.
 #[test]
-fn git_changes_delta_fallback_matches_native() {
+fn git_changes_parent_delta_fallback_matches_native() {
     let dir = tempfile::tempdir().unwrap();
     let engine = engine_in(dir.path());
     let mut values = quiet_values();
-    values.git.delta_added = 12;
-    values.git.delta_removed = 3;
-    assert_equivalent(&engine, "git_changes", "clean-with-delta", &values, 40);
-    assert_equivalent(&engine, "git_changes", "clean-with-delta", &values, 12);
+    values.git.branch_parent = Some("develop".to_string());
+    values.git.lines_added_parent = 12;
+    values.git.lines_removed_parent = 3;
+    assert_equivalent(
+        &engine,
+        "git_changes",
+        "clean-with-parent-delta",
+        &values,
+        40,
+    );
+    assert_equivalent(
+        &engine,
+        "git_changes",
+        "clean-with-parent-delta",
+        &values,
+        12,
+    );
+}
+
+/// `git_branch`'s `(parent)` parenthetical (2026-09-03, operator decision):
+/// a resolved parent that differs from the current branch renders as a
+/// trailing `" (parent)"` in the relationship colour, cell for cell
+/// identical between the native and the generated default — proven with a
+/// worktree AND ahead/behind both present, so the parenthetical's position
+/// after every other optional segment is actually exercised.
+#[test]
+fn git_branch_parenthetical_present_matches_native() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_in(dir.path());
+    let mut values = busy_values();
+    values.git.branch_parent = Some("develop".to_string());
+    assert_equivalent(&engine, "git_branch", "with-parent", &values, 60);
+    assert_equivalent(&engine, "git_branch", "with-parent", &values, 12);
+}
+
+/// The parenthetical's two omission rules — `busy_values` and `overage_values`
+/// already exercise "no parent resolved at all" (`branch_parent: None`)
+/// implicitly via `check(...)`'s existing coverage; this makes both rules
+/// explicit: an empty-string parent (the same falsy shape a comb miss
+/// resolves to through `| default("")`) and a parent equal to the current
+/// branch both omit the parenthetical, native and generated agreeing.
+#[test]
+fn git_branch_parenthetical_omitted_matches_native() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_in(dir.path());
+
+    let mut empty_parent = busy_values();
+    empty_parent.git.branch_parent = Some(String::new());
+    assert_equivalent(&engine, "git_branch", "empty-parent", &empty_parent, 60);
+
+    let mut same_as_branch = busy_values();
+    same_as_branch.git.branch_parent = same_as_branch.git.branch.clone();
+    assert_equivalent(
+        &engine,
+        "git_branch",
+        "parent-equals-branch",
+        &same_as_branch,
+        60,
+    );
 }
 
 #[test]

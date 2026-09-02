@@ -129,33 +129,48 @@ fn paint_runs(canvas: &mut Canvas, y: usize, runs: &[Run]) {
 
 /// Ported from the legacy `render_workspace_top`; the spinner frame
 /// uses `now % 4` instead of reading the clock.
+///
+/// **Glyph-aligned stats column** (2026-09-03, operator decision): whenever
+/// this row has anything to show, it now leads with a 2-cell pencil prefix
+/// (U+270E, plain foreground — width-1, verified with `UnicodeWidthChar`, so
+/// no ambiguous-width fallback is needed) so its `+N -N` numbers start at
+/// the same column as `git.rs`'s `top_runs` dot/branch-glyph prefixes in the
+/// paired col4 stats row. An idle row (nothing to show at all) stays
+/// entirely blank — the pencil is a content prefix, not a permanent mode
+/// indicator like the dirty dot in that sibling function.
 fn top_runs(w: &WorkspaceValues, now: u64, palette: &ColorConfig) -> Vec<Run> {
-    let mut runs: Vec<Run> = Vec::new();
+    let mut content: Vec<Run> = Vec::new();
 
     if w.lines_added > 0 || w.lines_removed > 0 {
-        runs.push((format!("+{}", w.lines_added), style_fg(palette.green)));
-        runs.push((" ".to_string(), CellStyle::default()));
-        runs.push((format!("-{}", w.lines_removed), style_fg(palette.red)));
+        content.push((format!("+{}", w.lines_added), style_fg(palette.green)));
+        content.push((" ".to_string(), CellStyle::default()));
+        content.push((format!("-{}", w.lines_removed), style_fg(palette.red)));
     }
 
     if let Some(tool) = &w.active_tool {
-        if !runs.is_empty() {
-            runs.push((" ".to_string(), CellStyle::default()));
+        if !content.is_empty() {
+            content.push((" ".to_string(), CellStyle::default()));
         }
         let spinner = SPINNER_CHARS[(now % 4) as usize];
-        runs.push((format!("{spinner} {tool}"), style_fg(palette.blue)));
+        content.push((format!("{spinner} {tool}"), style_fg(palette.blue)));
     }
 
     if w.running_agents > 0 {
-        if !runs.is_empty() {
-            runs.push((" ".to_string(), CellStyle::default()));
+        if !content.is_empty() {
+            content.push((" ".to_string(), CellStyle::default()));
         }
-        runs.push((
+        content.push((
             format!("\u{23f3}{}", w.running_agents),
             CellStyle::default(),
         ));
     }
 
+    if content.is_empty() {
+        return content;
+    }
+
+    let mut runs: Vec<Run> = vec![("\u{270e} ".to_string(), CellStyle::default())];
+    runs.append(&mut content);
     runs
 }
 

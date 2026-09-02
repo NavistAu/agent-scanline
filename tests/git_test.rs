@@ -1,4 +1,4 @@
-use claude_scanline::git::{GitInfo, branch_delta, parse_porcelain_v2};
+use claude_scanline::git::{GitInfo, branch_parent, parse_porcelain_v2};
 
 #[test]
 fn parse_clean_repo() {
@@ -210,7 +210,10 @@ fn main_repo_from_gitdir_parses() {
     assert_eq!(main_repo_from_gitdir("junk"), None);
 }
 
-// ─── branch_delta (comb-model-correction plan Task 3) ──────────────────────
+// ─── branch_parent (comb-model-correction plan Task 3; parent-based per the
+// 2026-09-03 glyph-alignment revision — mirrors beachcomber's
+// `GitLineage::execute` parent resolution, `beachcomber/src/provider/git.rs`)
+// ────────────────────────────────────────────────────────────────────────
 
 /// Runs `git <args>` in `cwd`, panicking with stderr on failure — a test-only
 /// helper, unrelated to `git.rs`'s own defensive `git_cmd` (private to the
@@ -233,9 +236,34 @@ fn write(path: &std::path::Path, contents: &str) {
     std::fs::write(path, contents).unwrap();
 }
 
+/// Commits everything currently staged in `cwd` with a fixed, throwaway
+/// identity (irrelevant for a local-only fixture repo).
+fn commit(cwd: &std::path::Path, message: &str) {
+    git(
+        cwd,
+        &[
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            message,
+        ],
+    );
+}
+
 /// A repo on `main` with one commit, then a `feature` branch two commits
 /// ahead (each appending one line to `file.txt`, no removals) — so the
-/// branch-vs-default delta is a known, small (+2, -0).
+/// branch-vs-default delta is a known, small (+2, -0). `feature` is created
+/// with `checkout -b feature` (no explicit start point), so its reflog
+/// records the fork source as literally `HEAD`, not `main` by name — a case
+/// `git.rs`'s reflog-parent resolution must fall through on (see
+/// `git::read_reflog_parent`'s doc), landing on the default-branch
+/// fallback.
 fn delta_fixture() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -243,100 +271,97 @@ fn delta_fixture() -> tempfile::TempDir {
     git(root, &["checkout", "-q", "-b", "main"]);
     write(&root.join("file.txt"), "line1\n");
     git(root, &["add", "file.txt"]);
-    git(
-        root,
-        &[
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "user.name=test",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "-m",
-            "initial",
-        ],
-    );
+    commit(root, "initial");
     git(root, &["checkout", "-q", "-b", "feature"]);
     write(&root.join("file.txt"), "line1\nline2\n");
     git(root, &["add", "file.txt"]);
-    git(
-        root,
-        &[
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "user.name=test",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "-m",
-            "add line2",
-        ],
-    );
+    commit(root, "add line2");
     write(&root.join("file.txt"), "line1\nline2\nline3\n");
     git(root, &["add", "file.txt"]);
-    git(
-        root,
-        &[
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "user.name=test",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "-m",
-            "add line3",
-        ],
-    );
+    commit(root, "add line3");
+    tmp
+}
+
+/// A repo on `main` (one commit), then `intermediate` (one commit ahead of
+/// `main`), then `feature` created with an EXPLICIT start point
+/// (`checkout -b feature intermediate`) so its reflog names `intermediate`
+/// by name, not `HEAD` — the case [`delta_fixture`] deliberately does NOT
+/// exercise. `intermediate` differs from the repo's default branch (`main`),
+/// so a test can tell "reflog parent wins" apart from "fell back to
+/// default" by which name comes back. `feature`'s delta against
+/// `intermediate` is a known, small (+1, -0); against `main` it's (+2, -0)
+/// (both of `intermediate`'s and `feature`'s own commits).
+fn parent_fixture() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    git(root, &["checkout", "-q", "-b", "main"]);
+    write(&root.join("file.txt"), "line1\n");
+    git(root, &["add", "file.txt"]);
+    commit(root, "initial");
+    git(root, &["checkout", "-q", "-b", "intermediate"]);
+    write(&root.join("file.txt"), "line1\nline2\n");
+    git(root, &["add", "file.txt"]);
+    commit(root, "add line2");
+    git(root, &["checkout", "-q", "-b", "feature", "intermediate"]);
+    write(&root.join("file.txt"), "line1\nline2\nline3\n");
+    git(root, &["add", "file.txt"]);
+    commit(root, "add line3");
     tmp
 }
 
 #[test]
-fn branch_delta_sums_lines_since_default_branch_diverged() {
-    let tmp = delta_fixture();
-    assert_eq!(branch_delta(tmp.path().to_str().unwrap()), (2, 0));
+fn branch_parent_reflog_named_branch_wins_over_default() {
+    let tmp = parent_fixture();
+    assert_eq!(
+        branch_parent(tmp.path().to_str().unwrap()),
+        (Some("intermediate".to_string()), 1, 0)
+    );
 }
 
 #[test]
-fn branch_delta_zero_on_the_default_branch_itself() {
+fn branch_parent_falls_back_to_default_when_recorded_source_is_head() {
+    let tmp = delta_fixture();
+    assert_eq!(
+        branch_parent(tmp.path().to_str().unwrap()),
+        (Some("main".to_string()), 2, 0)
+    );
+}
+
+#[test]
+fn branch_parent_falls_back_to_default_when_recorded_branch_no_longer_exists() {
+    let tmp = parent_fixture();
+    git(tmp.path(), &["branch", "-D", "intermediate"]);
+    assert_eq!(
+        branch_parent(tmp.path().to_str().unwrap()),
+        (Some("main".to_string()), 2, 0)
+    );
+}
+
+#[test]
+fn branch_parent_on_the_default_branch_itself_has_zero_delta() {
     let tmp = delta_fixture();
     git(tmp.path(), &["checkout", "-q", "main"]);
-    assert_eq!(branch_delta(tmp.path().to_str().unwrap()), (0, 0));
+    assert_eq!(
+        branch_parent(tmp.path().to_str().unwrap()),
+        (Some("main".to_string()), 0, 0)
+    );
 }
 
 #[test]
-fn branch_delta_zero_with_no_default_branch() {
+fn branch_parent_none_with_no_default_branch() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     git(root, &["init", "-q"]);
     git(root, &["checkout", "-q", "-b", "custom"]);
     write(&root.join("f.txt"), "x\n");
     git(root, &["add", "f.txt"]);
-    git(
-        root,
-        &[
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "user.name=test",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "-m",
-            "only commit",
-        ],
-    );
-    assert_eq!(branch_delta(root.to_str().unwrap()), (0, 0));
+    commit(root, "only commit");
+    assert_eq!(branch_parent(root.to_str().unwrap()), (None, 0, 0));
 }
 
 #[test]
-fn branch_delta_zero_outside_a_repo() {
+fn branch_parent_none_outside_a_repo() {
     let tmp = tempfile::tempdir().unwrap();
-    assert_eq!(branch_delta(tmp.path().to_str().unwrap()), (0, 0));
+    assert_eq!(branch_parent(tmp.path().to_str().unwrap()), (None, 0, 0));
 }

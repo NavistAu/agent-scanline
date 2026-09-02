@@ -264,7 +264,9 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// a `[providers.gitstats]` stanza started being emitted, and
 /// `git_changes`/`git_branch`'s expressions re-pointed at `git.*`/
 /// `gitstats.*`; Task 4: a new `cache` primitive was added; Task 4 addendum:
-/// `cache` split into the `cache_hit`/`cache_churn` column pair).
+/// `cache` split into the `cache_hit`/`cache_churn` column pair; 2026-09-03:
+/// `git_changes`/`git_branch`/`claude_changes` re-pointed at the glyph-aligned,
+/// parent-based expressions — see `widgets::git`'s module doc).
 /// `resync_if_needed` compares this against the persisted
 /// value and treats a mismatch as a regeneration trigger (alongside the exe
 /// path) — otherwise a binary upgrade would never rewrite a generated file
@@ -274,7 +276,7 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// block alone would never regenerate — its now-orphaned `[providers.
 /// <plugin>]` stanzas, or a missing `[providers.gitstats]`, would sit there
 /// forever without this).
-const GENERATOR_VERSION: u32 = 11;
+const GENERATOR_VERSION: u32 = 12;
 
 /// The twelve row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -798,33 +800,40 @@ fn expr_rate_7d(exe: &str) -> String {
 /// model-correction plan Task 5) — `GitChangesWidget::measure` returns
 /// `max(own, sibling)`, so measuring like the native is what keeps the
 /// column's two rows aligned; see `widgets::git`'s module doc):
-/// `widgets::git::top_runs`, re-pointed at comb's own `git.*` provider for
-/// workdir diffstats/dirty (comb-model-correction plan Task 3 — see the
-/// gitstats module section's doc for exactly which fields comb already
-/// serves) and, for the branch-vs-default delta fallback, `git.lines_added_default`/
-/// `git.lines_removed_default` — comb's own `lineage` source (beachcomber
-/// develop `79a0bf6`/`2ab5120`), which superseded the gitstats prototype's
-/// `delta_added`/`delta_removed` fields within a day of this task landing;
-/// `gitstats` now serves only `worktree`, the one fact comb still lacks.
-/// `fc` (files changed) is derived as `git.staged + git.unstaged` — the
-/// SAME formula the native's own `git::try_comb` uses (`(staged + unstaged)
-/// as u32`, from those two comb fields directly), so this is not an
-/// approximation.
+/// `widgets::git::top_runs`/`parent_runs`, re-pointed at comb's own `git.*`
+/// provider for workdir diffstats/dirty (comb-model-correction plan Task 3
+/// — see the gitstats module section's doc for exactly which fields comb
+/// already serves) and, for the clean-tree parent-branch delta fallback,
+/// `git.lines_added_parent`/`git.lines_removed_parent` — comb's own
+/// `lineage` source (beachcomber develop `79a0bf6`/`2ab5120`); `gitstats`
+/// serves only `worktree`, the one fact comb still lacks. `fc` (files
+/// changed) is derived as `git.staged + git.unstaged` — the SAME formula the
+/// native's own `git::try_comb` uses (`(staged + unstaged) as u32`, from
+/// those two comb fields directly), so this is not an approximation.
+///
+/// **Glyph-aligned stats column, no dimming** (2026-09-03, operator
+/// decision — see `widgets::git`'s module doc): `dot` now reproduces the
+/// widget's `show`, not `show and dirty` — the dirty dot is the WORKDIR
+/// MODE'S leading glyph now, not a conditional trailing marker, so it leads
+/// whenever this arm renders at all. The old `"--dim"` flags are gone
+/// entirely: the parent-delta arm's glyph (`th.purple`, the relationship
+/// colour) and numbers (`th.green`/`th.red`, full brightness) now carry the
+/// "not uncommitted work" signal the dimming used to.
 ///
 /// Every ref defaults defensively (`| default(0)`/`| default(false)`): these
 /// are now genuine daemon fetches that can legitimately miss (no `git`
 /// cache entry yet, or on a pre-lineage daemon build where
-/// `lines_added_default`/`lines_removed_default` don't exist at all — see
+/// `lines_added_parent`/`lines_removed_parent` don't exist at all — see
 /// the gitstats module section's doc for the version gate), unlike the old
 /// `scanline.git.*` refs, which were always fully populated
 /// (`ScanlineValues::git`'s serialisation never omits a field). `| int` on
 /// top of `| default(0)` costs nothing when the source is already numeric
 /// and guards against a still-string-typed daemon build.
 ///
-/// A tree that is neither dirty nor has any changed lines, with no delta
-/// either, renders as a genuinely EMPTY row (zero cells) — `show`/`showdelta`
-/// both false leaves every argument to the one `exec()` call below an empty
-/// string.
+/// A tree that is neither dirty nor has any changed lines, with no parent
+/// delta either, renders as a genuinely EMPTY row (zero cells) — `show`/
+/// `showdelta` both false leaves every argument to the one `exec()` call
+/// below an empty string.
 fn expr_git_changes(exe: &str) -> String {
     tmpl(
         &[
@@ -836,11 +845,11 @@ fn expr_git_changes(exe: &str) -> String {
             "{%- set fc = (git.staged | default(0)) + (git.unstaged | default(0)) -%}",
             "{%- set show = dirty or (la > 0) or (lr > 0) -%}",
             "{%- set stats = show and ((la > 0) or (lr > 0) or (fc > 0)) -%}",
-            "{%- set dot = show and dirty -%}",
-            "{%- set da = git.lines_added_default | default(0) | int -%}",
-            "{%- set dr = git.lines_removed_default | default(0) | int -%}",
+            "{%- set dot = show -%}",
+            "{%- set da = git.lines_added_parent | default(0) | int -%}",
+            "{%- set dr = git.lines_removed_parent | default(0) | int -%}",
             "{%- set showdelta = (not show) and ((da > 0) or (dr > 0)) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.green, ((\"+\" ~ la ~ \"/\" ~ fc) if stats else \"\"), (\" \" if stats else \"\"), \"--fg\", th.red, ((\"-\" ~ lr ~ \"/\" ~ fc) if stats else \"\"), (\" \" if (dot and stats) else \"\"), \"--fg\", th.yellow, (\"\u{25cf}\" if dot else \"\"), \"--dim\", (\"\u{2387} \" if showdelta else \"\"), \"--fg\", th.green, \"--dim\", ((\"+\" ~ da) if showdelta else \"\"), \"--dim\", (\" \" if showdelta else \"\"), \"--fg\", th.red, \"--dim\", ((\"-\" ~ dr) if showdelta else \"\"), timeout_ms=1000) -}}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.yellow, (\"\u{25cf} \" if dot else \"\"), \"--fg\", th.green, ((\"+\" ~ la ~ \"/\" ~ fc) if stats else \"\"), (\" \" if stats else \"\"), \"--fg\", th.red, ((\"-\" ~ lr ~ \"/\" ~ fc) if stats else \"\"), \"--fg\", th.purple, (\"\u{e0a0} \" if showdelta else \"\"), \"--fg\", th.green, ((\"+\" ~ da) if showdelta else \"\"), (\" \" if showdelta else \"\"), \"--fg\", th.red, ((\"-\" ~ dr) if showdelta else \"\"), timeout_ms=1000) -}}",
         ],
         exe,
     )
@@ -858,9 +867,16 @@ fn expr_git_changes(exe: &str) -> String {
 /// second time, and a repo with no branch at all renders the worktree alone
 /// rather than a bare glyph pair.
 ///
-/// `br`/`wt` default to `""` (falsy, same as the native's `None`) rather
-/// than erroring on a miss — see `expr_git_changes`'s doc for why every ref
-/// here now needs a defensive default.
+/// `br`/`wt`/`bp` default to `""` (falsy, same as the native's `None`)
+/// rather than erroring on a miss — see `expr_git_changes`'s doc for why
+/// every ref here now needs a defensive default.
+///
+/// **`(parent)` parenthetical** (2026-09-03, operator decision — see
+/// `widgets::git`'s module doc): `showp` reproduces
+/// `bottom_runs`'s own omission rule (unknown/empty parent, or parent equal
+/// to the current branch) exactly, and the parenthetical — no glyph inside
+/// it, just `" (" ~ bp ~ ")"` in `th.purple`, the relationship colour —
+/// trails everything else, worktree tail included, same as the native.
 fn expr_git_branch(exe: &str) -> String {
     tmpl(
         &[
@@ -870,13 +886,15 @@ fn expr_git_branch(exe: &str) -> String {
             "{%- set br = git.branch | default(\"\") -%}",
             "{%- set ahead = git.ahead | default(0) -%}",
             "{%- set behind = git.behind | default(0) -%}",
+            "{%- set bp = git.branch_parent | default(\"\") -%}",
             "{%- if br -%}",
             "{%- set inb = (wt != \"\") and (wt in br) -%}",
             "{%- set parts = (br | split(wt, 1) | list) if inb else [] -%}",
             "{%- set pre = parts[0] if inb else br -%}",
             "{%- set post = (parts[1] if ((parts | length) > 1) else \"\") if inb else \"\" -%}",
             "{%- set tail = (wt != \"\") and (not inb) -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.purple, \"\u{e0a0}\", \"--fg\", th.cyan, (\"\u{2325}\" if (wt != \"\") else \"\"), (\" \" if (wt == \"\") else \"\"), \"--fg\", th.purple, pre, \"--fg\", th.cyan, (wt if inb else \"\"), \"--fg\", th.purple, post, ((\" +\" ~ ahead ~ \"\u{2191}\") if (ahead > 0) else \"\"), ((\" -\" ~ behind ~ \"\u{2193}\") if (behind > 0) else \"\"), (\" \" if tail else \"\"), \"--fg\", th.cyan, (wt if tail else \"\"), timeout_ms=1000) -}}",
+            "{%- set showp = (bp != \"\") and (bp != br) -%}",
+            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.purple, \"\u{e0a0}\", \"--fg\", th.cyan, (\"\u{2325}\" if (wt != \"\") else \"\"), (\" \" if (wt == \"\") else \"\"), \"--fg\", th.purple, pre, \"--fg\", th.cyan, (wt if inb else \"\"), \"--fg\", th.purple, post, ((\" +\" ~ ahead ~ \"\u{2191}\") if (ahead > 0) else \"\"), ((\" -\" ~ behind ~ \"\u{2193}\") if (behind > 0) else \"\"), (\" \" if tail else \"\"), \"--fg\", th.cyan, (wt if tail else \"\"), \"--fg\", th.purple, ((\" (\" ~ bp ~ \")\") if showp else \"\"), timeout_ms=1000) -}}",
             "{%- elif wt != \"\" -%}",
             "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.cyan, (\"\u{2325}\" ~ wt), timeout_ms=1000) -}}",
             "{%- endif -%}",
@@ -895,6 +913,12 @@ fn expr_git_branch(exe: &str) -> String {
 /// space is now conditional on there actually being a run either side of it,
 /// so an idle row is empty rather than one blank cell wide; the spinner frame
 /// indexes the same four glyphs by `scanline.now % 4`.
+///
+/// **Glyph-aligned stats column** (2026-09-03, operator decision — see
+/// `widgets::workspace`'s module doc): `show` reproduces the native's own
+/// "is there anything to paint at all" check, and — when true — a plain
+/// (unstyled) pencil prefix (U+270E) leads everything else, matching
+/// `git_changes`'s dot/branch-glyph prefixes in the paired col4 row.
 fn expr_claude_changes(exe: &str) -> String {
     tmpl(
         &[
@@ -904,8 +928,9 @@ fn expr_claude_changes(exe: &str) -> String {
             "{%- set stats = (ws.lines_added > 0) or (ws.lines_removed > 0) -%}",
             "{%- set tool = ws.active_tool -%}",
             "{%- set ag = ws.running_agents > 0 -%}",
+            "{%- set show = stats or tool or ag -%}",
             "{%- set sp = [\"\u{25d0}\", \"\u{25d3}\", \"\u{25d1}\", \"\u{25d2}\"][scanline.now % 4] -%}",
-            "{{- exec(@EXE@, \"render\", \"span\", \"--fg\", th.green, ((\"+\" ~ ws.lines_added) if stats else \"\"), (\" \" if stats else \"\"), \"--fg\", th.red, ((\"-\" ~ ws.lines_removed) if stats else \"\"), (\" \" if (tool and stats) else \"\"), \"--fg\", th.blue, ((sp ~ \" \" ~ tool) if tool else \"\"), (\" \" if (ag and (stats or tool)) else \"\"), ((\"\u{23f3}\" ~ ws.running_agents) if ag else \"\"), timeout_ms=1000) -}}",
+            "{{- exec(@EXE@, \"render\", \"span\", (\"\u{270e} \" if show else \"\"), \"--fg\", th.green, ((\"+\" ~ ws.lines_added) if stats else \"\"), (\" \" if stats else \"\"), \"--fg\", th.red, ((\"-\" ~ ws.lines_removed) if stats else \"\"), (\" \" if (tool and stats) else \"\"), \"--fg\", th.blue, ((sp ~ \" \" ~ tool) if tool else \"\"), (\" \" if (ag and (stats or tool)) else \"\"), ((\"\u{23f3}\" ~ ws.running_agents) if ag else \"\"), timeout_ms=1000) -}}",
         ],
         exe,
     )

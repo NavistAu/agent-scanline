@@ -497,8 +497,9 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
             lines_removed: git_info.lines_removed,
             files_changed: git_info.files_changed,
             worktree: worktree_name,
-            delta_added: git_info.delta_added,
-            delta_removed: git_info.delta_removed,
+            branch_parent: git_info.branch_parent,
+            lines_added_parent: git_info.lines_added_parent,
+            lines_removed_parent: git_info.lines_removed_parent,
         },
         workspace: WorkspaceValues {
             project_root,

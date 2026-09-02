@@ -672,6 +672,70 @@ fn git_widget_bottom_worktree_without_branch() {
     assert_eq!(row_text(&grid, 0).trim_end(), "\u{2325}demo");
 }
 
+/// The `(parent)` parenthetical (2026-09-03, operator decision): trails
+/// everything else — no glyph inside it, just `(name)` in the relationship
+/// colour (`palette.purple`).
+#[test]
+fn git_widget_bottom_shows_parent_parenthetical() {
+    let palette = ColorConfig::default();
+    let git = GitValues {
+        branch: Some("feat/x".to_string()),
+        branch_parent: Some("develop".to_string()),
+        ..Default::default()
+    };
+    let grid = paint_into(&GitBranchWidget { git }, 30, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "\u{e0a0} feat/x (develop)");
+    let paren_start = "\u{e0a0} feat/x ".chars().count();
+    assert_eq!(
+        grid.get(paren_start, 0).unwrap().style.fg,
+        Some(palette.purple)
+    );
+}
+
+#[test]
+fn git_widget_bottom_omits_parenthetical_when_parent_equals_branch() {
+    let palette = ColorConfig::default();
+    let git = GitValues {
+        branch: Some("main".to_string()),
+        branch_parent: Some("main".to_string()),
+        ..Default::default()
+    };
+    let grid = paint_into(&GitBranchWidget { git }, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "\u{e0a0} main");
+}
+
+#[test]
+fn git_widget_bottom_omits_parenthetical_when_no_parent_resolved() {
+    let palette = ColorConfig::default();
+    let git = GitValues {
+        branch: Some("main".to_string()),
+        branch_parent: None,
+        ..Default::default()
+    };
+    let grid = paint_into(&GitBranchWidget { git }, 20, 1, &palette);
+    assert_eq!(row_text(&grid, 0).trim_end(), "\u{e0a0} main");
+}
+
+/// The parenthetical trails the worktree tail, not just the ahead/behind
+/// markers — proven with all three optional segments present at once.
+#[test]
+fn git_widget_bottom_parenthetical_trails_ahead_behind_and_worktree() {
+    let palette = ColorConfig::default();
+    let git = GitValues {
+        branch: Some("feat/x".to_string()),
+        worktree: Some("feat-x".to_string()),
+        ahead: 2,
+        behind: 1,
+        branch_parent: Some("develop".to_string()),
+        ..Default::default()
+    };
+    let grid = paint_into(&GitBranchWidget { git }, 50, 1, &palette);
+    assert_eq!(
+        row_text(&grid, 0).trim_end(),
+        "\u{e0a0}\u{2325}feat/x +2\u{2191} -1\u{2193} feat-x (develop)"
+    );
+}
+
 #[test]
 fn git_widget_top_shows_diff_stats_and_dirty_dot() {
     let palette = ColorConfig::default();
@@ -698,12 +762,122 @@ fn git_widget_top_shows_diff_stats_and_dirty_dot() {
     assert!(row0.contains('●'));
 }
 
+/// The 2-cell glyph-aligned prefix (2026-09-03, operator decision): the
+/// dirty dot LEADS the row (moved from its old trailing position), full
+/// brightness throughout — same colours as the diff stats it precedes.
+#[test]
+fn git_widget_top_workdir_mode_leads_with_dirty_dot() {
+    let palette = ColorConfig::default();
+    let git = GitValues {
+        lines_added: 5,
+        lines_removed: 2,
+        files_changed: 1,
+        dirty: true,
+        ..Default::default()
+    };
+    let grid = paint_into(
+        &GitChangesWidget {
+            git,
+            workspace: WorkspaceValues::default(),
+            now: 0,
+        },
+        20,
+        1,
+        &palette,
+    );
+    assert_eq!(row_text(&grid, 0).trim_end(), "● +5/1 -2/1");
+    assert_eq!(grid.get(0, 0).unwrap().style.fg, Some(palette.yellow));
+    assert!(!grid.get(0, 0).unwrap().style.dim);
+}
+
+/// A dirty tree with no counted diff lines (e.g. an untracked-only change,
+/// or the `git status` subprocess fallback, which never populates
+/// `lines_added`/`lines_removed`/`files_changed`) still leads with the dot —
+/// the glyph is this row's MODE indicator now, not conditional on there
+/// being stats to follow.
+#[test]
+fn git_widget_top_dirty_with_no_stats_is_dot_only() {
+    let palette = ColorConfig::default();
+    let git = GitValues {
+        dirty: true,
+        ..Default::default()
+    };
+    let grid = paint_into(
+        &GitChangesWidget {
+            git,
+            workspace: WorkspaceValues::default(),
+            now: 0,
+        },
+        20,
+        1,
+        &palette,
+    );
+    assert_eq!(row_text(&grid, 0).trim_end(), "●");
+}
+
 #[test]
 fn git_widget_top_clean_no_diff_is_blank() {
     let palette = ColorConfig::default();
     let grid = paint_into(
         &GitChangesWidget {
             git: GitValues::default(),
+            workspace: WorkspaceValues::default(),
+            now: 0,
+        },
+        20,
+        1,
+        &palette,
+    );
+    assert_eq!(row_text(&grid, 0).trim_end(), "");
+}
+
+/// The clean-tree parent-branch delta fallback (comb-model-correction plan
+/// Task 3; parent-based per the 2026-09-03 glyph-alignment revision): the
+/// SAME powerline branch glyph `GitBranchWidget` uses (U+E0A0), in the
+/// relationship colour (`palette.purple`), then `+N -N` at FULL brightness —
+/// no dimming.
+#[test]
+fn git_widget_top_parent_delta_fallback_is_bright_not_dim() {
+    let palette = ColorConfig::default();
+    let git = GitValues {
+        lines_added_parent: 12,
+        lines_removed_parent: 3,
+        ..Default::default()
+    };
+    let grid = paint_into(
+        &GitChangesWidget {
+            git,
+            workspace: WorkspaceValues::default(),
+            now: 0,
+        },
+        20,
+        1,
+        &palette,
+    );
+    assert_eq!(row_text(&grid, 0).trim_end(), "\u{e0a0} +12 -3");
+    assert_eq!(grid.get(0, 0).unwrap().style.fg, Some(palette.purple));
+    assert!(!grid.get(0, 0).unwrap().style.dim);
+    let plus_start = 2;
+    assert_eq!(
+        grid.get(plus_start, 0).unwrap().style.fg,
+        Some(palette.green)
+    );
+    assert!(!grid.get(plus_start, 0).unwrap().style.dim);
+}
+
+/// A branch with a resolved parent but nothing to report against it (fresh
+/// branch, zero lines diverged) still renders nothing — the parent-delta
+/// fallback is content-gated the same way the old default-branch delta was.
+#[test]
+fn git_widget_top_parent_resolved_but_zero_delta_is_blank() {
+    let palette = ColorConfig::default();
+    let git = GitValues {
+        branch_parent: Some("main".to_string()),
+        ..Default::default()
+    };
+    let grid = paint_into(
+        &GitChangesWidget {
+            git,
             workspace: WorkspaceValues::default(),
             now: 0,
         },
@@ -774,7 +948,8 @@ fn claude_changes_and_git_changes_measure_agree() {
         files_changed: 1,
         ..Default::default()
     };
-    let expected_claude_heavy = visible_width("+3 -1 \u{25d0} SomeVeryLongToolNameHere \u{23f3}12");
+    let expected_claude_heavy =
+        visible_width("\u{270e} +3 -1 \u{25d0} SomeVeryLongToolNameHere \u{23f3}12");
     let changes = ClaudeChangesWidget {
         workspace: claude_heavy_workspace.clone(),
         git: claude_heavy_git.clone(),
@@ -800,7 +975,7 @@ fn claude_changes_and_git_changes_measure_agree() {
         files_changed: 99,
         ..Default::default()
     };
-    let expected_git_heavy = visible_width("+999/99 -999/99 \u{25cf}");
+    let expected_git_heavy = visible_width("\u{25cf} +999/99 -999/99");
     let changes = ClaudeChangesWidget {
         workspace: git_heavy_workspace.clone(),
         git: git_heavy_git.clone(),
@@ -902,6 +1077,9 @@ fn workspace_widget_top_no_agents_no_hourglass() {
 fn workspace_widget_top_spinner_cycles_with_now_mod_4() {
     // The spinner frame is `now % 4` into ['◐', '◓', '◑', '◒'] — pinned here
     // so the cycle can't silently drift or start reading the clock again.
+    // The row itself now starts with the pencil glyph-alignment prefix
+    // (2026-09-03, operator decision), so the spinner is checked with
+    // `contains`, not `starts_with`.
     let palette = ColorConfig::default();
     let workspace = WorkspaceValues {
         active_tool: Some("bash".to_string()),
@@ -917,7 +1095,8 @@ fn workspace_widget_top_spinner_cycles_with_now_mod_4() {
         1,
         &palette,
     );
-    assert!(row_text(&grid0, 0).starts_with('◐'));
+    assert!(row_text(&grid0, 0).starts_with("\u{270e} "));
+    assert!(row_text(&grid0, 0).contains('◐'));
 
     let grid3 = paint_into(
         &ClaudeChangesWidget {
@@ -929,7 +1108,7 @@ fn workspace_widget_top_spinner_cycles_with_now_mod_4() {
         1,
         &palette,
     );
-    assert!(row_text(&grid3, 0).starts_with('◒'));
+    assert!(row_text(&grid3, 0).contains('◒'));
 }
 
 #[test]

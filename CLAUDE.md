@@ -140,9 +140,9 @@ paints:
 - `scanline.model` — model name/quota bar (fast/thinking glyphs, effort tag, agent/session name)
 - `scanline.rate_5h` / `scanline.rate_7d` — 5-hour / 7-day rate-limit bars, or the overage countdown bar (5H slot only)
 - `scanline.cwd` — project path + subdir
-- `scanline.git_branch` — branch name + ahead/behind + worktree indicator
-- `scanline.claude_changes` — `+N -N`, active tool spinner, running-agent count
-- `scanline.git_changes` — diff stats + dirty dot, or (clean working tree) a dim `⎇ +N -N` branch-vs-default-branch delta — see "gitstats prototype provider" below
+- `scanline.git_branch` — branch name + ahead/behind + worktree indicator, plus a trailing `(parent)` parenthetical naming the branch's resolved parent (2026-09-03 glyph-alignment revision) when it differs from the current branch
+- `scanline.claude_changes` — a leading pencil glyph (U+270E, 2026-09-03), then `+N -N`, active tool spinner, running-agent count
+- `scanline.git_changes` — a leading dirty-dot glyph, then diff stats; or (clean working tree) the SAME powerline branch glyph `git_branch` uses, in the relationship colour, then a bright (not dimmed) `+N -N` branch-vs-PARENT-branch delta (2026-09-03 glyph-alignment revision; was branch-vs-default, dim — see "gitstats prototype provider" below). Every state leads with a 2-cell glyph prefix so the numbers column-align with `claude_changes`'s across the two stats rows.
 - `scanline.api_sparkline` — hourly incident sparkline
 - `scanline.api_status` — claude.ai/API/CLI component status
 - `scanline.vim_mode` — vim mode indicator, `OVERAGE` when rate-limited (outside the thirteen row primitives below — single-purpose already, no decomposition needed)
@@ -302,7 +302,7 @@ every `<widget src="NAME">`:
   script-provider stanza (see "gitstats prototype provider" below, skipped
   entirely when the user's own config already defines that provider name),
   then a `[providers.scanline.virtual]` block of default expressions for
-  the row primitives (eleven of the twelve — every one except
+  the row primitives (twelve of the thirteen — every one except
   `session_bar` — see "Generated defaults" below), skipping any `(provider,
   field)` pair already defined in `config.toml` or any other conf.d file
   (`user_virtual_fields_excluding`). Resync runs at most once per render,
@@ -322,31 +322,43 @@ every workdir-diffstat and branch-metadata field the git widgets need.
 genuinely lacked, per the plan's decisions of record ("prove it as config
 first, then propose it to comb as a built-in field" — rather than asking
 comb to grow the field itself sight unseen). It originally carried two
-things: the branch-vs-default-branch delta (`delta_added`/`delta_removed`)
-and the worktree name. **The delta half was superseded within a day**:
-comb grew a built-in `lineage` source (beachcomber develop `79a0bf6`/
-`2ab5120`) serving `lines_added_default`/`lines_removed_default` directly
-(plus a `_parent` pair, the same delta against the branch's immediate
-parent instead of the default branch) — `expr_git_changes` now reads those
-`git.*` fields directly, and `gitstats` was cut back to its one remaining
-field, `worktree` (comb's gitdir resolver still never surfaces it). The
-prototype-then-propose approach validated itself in under a day for the
-half comb accepted.
+things: a branch-vs-default-branch delta and the worktree name. **The
+delta half was superseded within a day**: comb grew a built-in `lineage`
+source (beachcomber develop `79a0bf6`/`2ab5120`) serving
+`lines_added_default`/`lines_removed_default` (a delta against the
+repository's default branch) plus a `_parent` pair (the same delta against
+the branch's immediate PARENT instead) — `gitstats` was cut back to its one
+remaining field, `worktree` (comb's gitdir resolver still never surfaces
+it). The prototype-then-propose approach validated itself in under a day
+for the half comb accepted.
 
-**Version gate**: `lines_added_default`/`lines_removed_default` only exist
-on a daemon build carrying the `lineage` source (beachcomber develop,
-unreleased as of this batch). Against an older daemon (e.g. released
-0.9.1) those two refs simply miss — `expr_git_changes`'s `| default(0)`
-guards render the delta fallback blank rather than erroring, the same as
-any other comb miss (see the failure table below). This resolves itself at
-the existing 0.10.0 release gate (see the handover); no separate action
-needed.
+**Parent, not default** (2026-09-03, glyph-alignment revision, operator
+decision): `expr_git_changes`'s clean-tree fallback and `expr_git_branch`'s
+new `(parent)` parenthetical (see "Native widgets" above) both switched
+from the `_default` pair to the `_parent` pair — `git.branch_parent`/
+`git.lines_added_parent`/`git.lines_removed_parent` — so the delta and the
+parenthetical always agree on which branch they're comparing against.
 
-Natives are unaffected by any of this: `git::branch_delta` (a local `git
-diff --numstat` against the merge-base) remains the comb-absent floor,
-computed the same way regardless of what comb's `lineage` source does or
-doesn't have. The gitstats shell script mirrors only `worktree`'s parse by
-hand now — the delta logic it used to duplicate is gone.
+**Version gate**: `lines_added_parent`/`lines_removed_parent`/
+`branch_parent` only exist on a daemon build carrying the `lineage` source
+(beachcomber develop, unreleased as of the comb-model-correction batch).
+Against an older daemon those refs simply miss — `expr_git_changes`'s
+`| default(0)` guards render the delta fallback blank rather than erroring,
+the same as any other comb miss (see the failure table below). This
+resolves itself at the existing 0.10.0 release gate (see the handover); no
+separate action needed.
+
+Natives are unaffected by any of this in kind, though not unchanged in
+detail: `git::resolve_branch_parent` + `git::lines_since` (a local
+`git merge-base`/`git diff --numstat`, mirroring beachcomber's own
+`GitLineage::execute` parent-resolution algorithm — see `widgets::git`'s
+module doc for the mirror relationship) are the comb-absent floor, computed
+the same way regardless of what comb's `lineage` source does or doesn't
+have; `branch_parent`'s NAME is resolved unconditionally (git_branch's
+parenthetical needs it regardless of workdir state) while the line counts
+against it are only computed on a clean tree, same cost-saving rationale
+this floor always had. The gitstats shell script mirrors only `worktree`'s
+parse by hand now — the delta logic it used to duplicate is gone.
 
 **Per-kind failure table** (spec §7's `source=`/`error=` fields; `source=`
 in the debug line now also distinguishes `comb-hit` from `fallback`, since
@@ -358,7 +370,7 @@ nothing viable in step 2):
 | Native | Never misses — always available as the step-3 floor. When debug is enabled (runtime: `--verbose`, config `debug`, or `CLAUDE_STATUSLINE_DEBUG` — not a build profile) comb is still probed even when a native is about to be used (`comb_probe=`, `ResolvedWidget::probe`), purely for the debug line; the probe is never awaited for correctness and can't change what gets painted. |
 | Template (comb-data ladder, step 2) | Renders empty for the missing ref; a render never aborts over a fetch miss. A genuinely broken template *expression* (parse/eval error) is different — that surfaces as a positioned `MarkupError` and aborts, since a broken `layout.html` must be visible. |
 | Virtual field (step 1) — user-authored | A definition that exists but fails to evaluate is a positioned load error (loud), exactly like a broken `<text>` template — never silently falls through to the native, which would mask a broken override. |
-| Virtual field (step 1) — scanline-generated, unmodified | Falls through silently to steps 2/3 on an environmental failure (§3.3a's carve-out — provenance-from-`10-scanline.toml` AND byte-equal to what `materialise` would generate). For nine of the eleven generated defaults (everything but `git_changes`/`git_branch`), which reference only `scanline.*` resolved in-process, a daemon that is merely down is *not* such a failure — no daemon round trip is ever made. For `git_changes`/`git_branch` it now IS one (comb-model-correction plan Task 3): those two fetch real `git.*`/`gitstats.*` daemon refs, and `template.rs`'s widget-grade fetch closure fails the eval with `Fetch::Unavailable` (distinct from a genuine `Fetch::Miss`, which stays silently falsy) precisely so a down daemon trips this carve-out and falls back to the native's own in-memory git data, rather than rendering blank. |
+| Virtual field (step 1) — scanline-generated, unmodified | Falls through silently to steps 2/3 on an environmental failure (§3.3a's carve-out — provenance-from-`10-scanline.toml` AND byte-equal to what `materialise` would generate). For ten of the twelve generated defaults (everything but `git_changes`/`git_branch`), which reference only `scanline.*` resolved in-process, a daemon that is merely down is *not* such a failure — no daemon round trip is ever made. For `git_changes`/`git_branch` it now IS one (comb-model-correction plan Task 3): those two fetch real `git.*`/`gitstats.*` daemon refs, and `template.rs`'s widget-grade fetch closure fails the eval with `Fetch::Unavailable` (distinct from a genuine `Fetch::Miss`, which stays silently falsy) precisely so a down daemon trips this carve-out and falls back to the native's own in-memory git data, rather than rendering blank. |
 | Widget (any non-native `src`, no virtual field, step 2 miss) | `node.collapsed = true` — the widget disappears from the layout (spec §3 "Collapses"). No partial content, no panic. This is a `<widget>` miss specifically, not a "renderable" miss: `CombBinder::resolve` collapses on `Resolution::Miss` before `resolve_value` ever runs, so a missing value's *kind* (template vs. renderable) is never even determined. |
 
 **Generated file path and precedence**: `<beachcomber config dir>/conf.d/10-scanline.toml`
@@ -391,19 +403,23 @@ machinery with nothing left to feed them.
 `materialise::generate` writes a `[providers.scanline.virtual]` block —
 one default expression per row primitive except `session_bar` (excluded:
 height-dependent, only `widget.width` is ever bound, native-only by
-design) — eleven as of the comb-model-correction batch's Task 4, which
-added `cache` to the original ten — skipping any name the user's own
-`config.toml` already defines. Every expression composes `claude-scanline
-render bar|spark|span` via beachcomber's `exec()` jinja function; nine of
-the eleven do so against bare `scanline.*`/`scanline.theme.*` refs only —
-resolved in-process from the local put payload, never a daemon round
-trip — while `git_changes`/`git_branch` also reference real daemon refs
+design) — twelve as of the comb-model-correction batch's Task 4 addendum,
+which split `cache` into the `cache_hit`/`cache_churn` pair (Task 4 itself
+made it eleven, adding the single `cache` to the original ten) —
+skipping any name the user's own `config.toml` already defines. Every
+expression composes `claude-scanline render bar|spark|span` via
+beachcomber's `exec()` jinja function; ten of the twelve do so against
+bare `scanline.*`/`scanline.theme.*` refs only — resolved in-process from
+the local put payload, never a daemon round trip — while
+`git_changes`/`git_branch` also reference real daemon refs
 (`git.*`/`gitstats.*`, comb-model-correction plan Task 3 — see "gitstats
 prototype provider" above). **The contract is uniform width-deferral**:
-all eleven reference `widget.width` and therefore all take the §3.1
+all twelve reference `widget.width` and therefore all take the §3.1
 deferred path — including the five (`git_changes`, `git_branch`,
-`claude_changes`, `cwd`, `cache`) whose own rendering doesn't depend on the
-width and only bind it as an unused `SET_DEFER` marker. This isn't
+`claude_changes`, `cache_hit`, `cache_churn`) whose own rendering doesn't
+depend on the width and only bind it as an unused `SET_DEFER` marker
+(`cwd` is NOT in that five — it reads `widget.width` for real, to decide
+whether the un-elided path form fits). This isn't
 tidiness, it's the correctness property: a *non*-deferred default would
 bind a plain `RenderableWidget`, whose `measure` is the sum of its own
 painted cells — but several natives measure something else on purpose
@@ -425,7 +441,7 @@ otherwise recurse into itself and die with "virtual field cycle detected"
 prefix's name is an unrelated coincidence with the `scanline.cache`
 primitive it now also shields); scanline's own engine still answers it
 in-process (`template.rs`'s `is_scanline_key`) so nothing actually changes
-except which resolution rule applies. Each of the eleven renders
+except which resolution rule applies. Each of the twelve renders
 cell-for-cell identically to the native it stands in for
 (`tests/generated_equivalence_test.rs`, extended in Task 3 with a
 `git`/`gitstats` `MapSource` fixture now that two of them fetch through

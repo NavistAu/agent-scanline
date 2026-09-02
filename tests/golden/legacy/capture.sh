@@ -21,13 +21,18 @@ trap 'rm -rf "$WORK"' EXIT
 #     collapses it to /…/golden/fixture-repo, regardless of machine. ---
 REPO="$WORK/golden/fixture-repo"
 mkdir -p "$REPO"
-git -C "$REPO" init -q -b feat/golden-fixture-with-a-long-name
+git -C "$REPO" init -q -b main
 git -C "$REPO" config user.email "golden@example.com"
 git -C "$REPO" config user.name "Golden Fixture"
 git -C "$REPO" config commit.gpgsign false
 echo "committed" > "$REPO/committed.txt"
 git -C "$REPO" add committed.txt
 git -C "$REPO" commit -q -m "initial commit"
+# Branch off `main` with an EXPLICIT start point (2026-09-03, glyph-alignment
+# revision) so the reflog records "branch: Created from main" and
+# git_branch's new `(parent)` parenthetical has something real to resolve —
+# see tests/golden/legacy/README.md's "Fixture" section.
+git -C "$REPO" checkout -q -b feat/golden-fixture-with-a-long-name main
 echo "modified" > "$REPO/committed.txt"   # unstaged change -> dirty
 
 # --- Substitute the fixture repo path into a temp copy of stdin.json. ---
