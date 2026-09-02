@@ -2,5 +2,9 @@
 /plugin/data/
 /.worktrees/
 # local symlink to ~/ws/beachcomber — a repo cross-check reference for spec
-# and plan reviews (buddysystem deep rounds); not a build dependency
+# and plan reviews (buddysystem deep rounds). TEMPORARILY also a build
+# dependency: Cargo.toml's [patch.crates-io] path-patches libbeachcomber
+# through it until the exec()-bearing 0.10 release lands on crates.io and
+# the pin is swapped (release-prep, operator-gated). A clean clone without
+# the symlink does not build until then.
 /beachcomber

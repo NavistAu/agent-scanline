@@ -31,7 +31,7 @@ Install the plugin via the marketplace, then point Claude Code's statusline at t
 
    (The exact `${CLAUDE_PLUGIN_DATA}` path is printed by the install hook on first run.)
 
-Building from source instead: `cargo build --release`, then point `statusLine.command` at `target/release/claude-scanline`.
+Building from source instead: `cargo build --release`, then point `statusLine.command` at `target/release/claude-scanline`. (Interim note: until libbeachcomber 0.10 is on crates.io, the build needs a `beachcomber` symlink at the repo root pointing at a checkout of beachcomber's `develop` — `Cargo.toml` path-patches the dependency through it.)
 
 Unix-targeted (macOS/Linux). It builds and mostly runs elsewhere, but a couple of `terminal_width()`'s fallback probes (`/dev/tty`, borrowed-fd `stderr`) are `#[cfg(unix)]`-gated and silently skipped on other platforms, falling back further down the detection order (`$COLUMNS`, then the `terminal_size` crate, then a hardcoded 80).
 

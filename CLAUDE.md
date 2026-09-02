@@ -252,8 +252,11 @@ every `<widget src="NAME">`:
   `[providers.<name>]` legacy-flat-shape stanza per discovered
   `WidgetSource`, plus (since the revision) a `[providers.scanline.virtual]`
   block of default expressions for the ten row primitives — see
-  "Generated defaults" below. Skips any provider/virtual-field name the
-  user's own `config.toml` already defines. Resync runs at most once per
+  "Generated defaults" below. Skips any provider name the user's own
+  `config.toml` already defines; for virtual fields the skip is wider —
+  any name defined in `config.toml` OR any conf.d file other than the
+  generated `10-scanline.toml` itself (`user_virtual_fields_excluding`).
+  Resync runs at most once per
   render, in `main.rs`, **before** comb is contacted — see "Ordering"
   below.
 
@@ -264,7 +267,7 @@ nothing viable in step 2):
 
 | Widget kind | On comb miss/unavailable |
 |---|---|
-| Native | Never misses — always available as the step-3 floor. Debug builds still probe comb even when a native is about to be used (`comb_probe=`, `ResolvedWidget::probe`), purely for the debug line; the probe is never awaited for correctness and can't change what gets painted. |
+| Native | Never misses — always available as the step-3 floor. When debug is enabled (runtime: `--verbose`, config `debug`, or `CLAUDE_STATUSLINE_DEBUG` — not a build profile) comb is still probed even when a native is about to be used (`comb_probe=`, `ResolvedWidget::probe`), purely for the debug line; the probe is never awaited for correctness and can't change what gets painted. |
 | Template (comb-data ladder, step 2) | Renders empty for the missing ref; a render never aborts over a fetch miss. A genuinely broken template *expression* (parse/eval error) is different — that surfaces as a positioned `MarkupError` and aborts, since a broken `layout.html` must be visible. |
 | Virtual field (step 1) — user-authored | A definition that exists but fails to evaluate is a positioned load error (loud), exactly like a broken `<text>` template — never silently falls through to the native, which would mask a broken override. |
 | Virtual field (step 1) — scanline-generated, unmodified | Falls through silently to steps 2/3 on an environmental failure (§3.3a's carve-out — provenance-from-`10-scanline.toml` AND byte-equal to what `materialise` would generate). A daemon that is merely down is *not* such a failure — generated defaults evaluate in-process against the local put payload via `exec()`, no daemon round trip needed. |
@@ -340,8 +343,8 @@ renders cell-for-cell identically to the native it stands in for
 (`tests/generated_equivalence_test.rs`; live-verified against a real
 isolated daemon in the revision's E2E, not just the in-process test
 harness). **Cost**: not small — measured on an M-series Mac, release
-build, warm cache: ~44ms/render with natives vs. ~123-145ms with these
-defaults active (13-16 `exec()` spawns for the default two-row layout —
+build, warm cache (Task 11 E2E, 5-run medians): 54ms/render with natives
+vs. 123ms with these defaults active (13-16 `exec()` spawns for the default two-row layout —
 a rate row alone spawns three). Most of the delta is not spawn cost itself
 but `libbeachcomber::exec::run`'s 1ms→10ms doubling poll backoff for
 child collection; a lower poll floor is a `libbeachcomber` question, not
