@@ -12,7 +12,7 @@ By default, two rows:
 - **Workspace** — lines changed, the active tool (with a spinner) and running-agent count, and the project path — tracking the actual file being edited (the *activity locus*), not just the shell's cwd, so branch work in a worktree via absolute paths still shows the right place.
 - **API status** — an hourly incident sparkline plus claude.ai/API/CLI component status.
 
-All of this is driven by two editable files (`layout.html`, `style.css`) rather than hardcoded — see [Customising the layout](#customising-the-layout).
+All of this is driven by two editable files (`layout.html`, `style.css`) rather than hardcoded — see [Customising the layout](#customising-the-layout). Under the hood each row above is one of eleven independent widget primitives (`scanline.context_bar`, `scanline.model`, `scanline.rate_5h`/`scanline.rate_7d`, `scanline.git_changes`/`scanline.git_branch`, `scanline.claude_changes`/`scanline.cwd`, `scanline.api_sparkline`/`scanline.api_status`, plus the full-height `scanline.session_bar`) — see the `<widget src="...">` table below and [Overriding a widget's rendering](#overriding-a-widgets-rendering) to replace one independently.
 
 ## Installation
 
@@ -96,7 +96,7 @@ writes the built-in defaults to `$XDG_CONFIG_HOME/claude-scanline/{layout.html,s
 |---|---|
 | `<statusline>` | The root. Exactly one, forced to the terminal's usable width; `flex-direction: column` by default. |
 | `<row>` / `<box>` | Flex containers, functionally identical (`flex-direction: row` by default, like everything but `<statusline>`) — pick whichever name reads better. |
-| `<widget src="...">` | A native or plugin widget. Built-in `src` values: `scanline.context`, `scanline.rate`, `scanline.git`, `scanline.workspace`, `scanline.api_status`, `scanline.vim_mode`, `scanline.messages`. Anything else is looked up through [beachcomber](https://beachcomber.sh) — see [Plugin widgets](#plugin-widgets). |
+| `<widget src="...">` | A native or plugin widget. Built-in `src` values: `scanline.session_bar`, `scanline.context_bar`, `scanline.model`, `scanline.rate_5h`, `scanline.rate_7d`, `scanline.git_changes`, `scanline.git_branch`, `scanline.claude_changes`, `scanline.cwd`, `scanline.api_sparkline`, `scanline.api_status`, `scanline.vim_mode`, `scanline.messages`. Anything else is looked up through [beachcomber](https://beachcomber.sh) — see [Plugin widgets](#plugin-widgets). |
 | `<text>` | Literal text, or a `{{ }}` template evaluated through beachcomber's expression syntax — see [Plugin widgets](#plugin-widgets). |
 | `<widgets-auto>` | Expands to one `<widget>` per discovered plugin widget not already placed elsewhere in the layout — see [Plugin widgets](#plugin-widgets). |
 
@@ -222,6 +222,66 @@ exec node "$HOME/.claude/plugins/cache/chronoclaude/chronoclaude/0.5.4/scripts/s
 `~/.claude/plugins/cache/chronoclaude/`.) Add `<widgets-auto/>` to
 `layout.html` and the fragment shows up as `chronoclaude.value` on the next
 render.
+
+## Overriding a widget's rendering
+
+Every built-in widget — native or generated — checks for a beachcomber
+[virtual field](https://beachcomber.sh) of its own exact name first: define
+`[providers.scanline.virtual]` in your own beachcomber `conf.d/` drop-in
+(e.g. `~/.config/beachcomber/conf.d/20-mine.toml`, which sorts after
+scanline's own generated `10-scanline.toml` and so wins) and it replaces
+that widget's rendering, machine-wide, for scanline and any other comb
+consumer that evaluates it — no Rust change, no rebuild:
+
+```toml
+# ~/.config/beachcomber/conf.d/20-mine.toml
+[providers.scanline.virtual]
+git_branch = "{{ exec(\"/path/to/claude-scanline\", \"render\", \"span\", \"--fg\", \"#ff00ff\", \"--bold\", \"on \" ~ scanline.git.branch, timeout_ms=1000) }}"
+```
+
+The expression is beachcomber's usual `{{ }}` syntax (`comb eval` syntax) —
+`scanline.*` refs resolve straight from scanline's own last-published
+values, no round trip needed, so this keeps working even if the beachcomber
+daemon is down. A bar-shaped override that needs to know its own solved
+width binds `widget.width` (e.g. `{%- set w = widget.width -%}`); scanline
+detects that reference and defers evaluating the field until after layout
+solves, so it paints to exactly the right cell count. An override that
+fails to evaluate is a loud, positioned error — same as a broken
+`layout.html` — never a silent fallback to the built-in.
+
+## Render commands
+
+`claude-scanline render bar|spark|span` are three generic SGR fragment
+renderers, usable standalone (no scanline config/stdin/cache involved) —
+what the generated default overrides above compose via `exec()`, and handy
+for previewing a fragment before dropping it into a virtual field:
+
+```sh
+# a 20-cell usage bar, 65% filled, green
+claude-scanline render bar --width 20 --filled 13 --fill '#a6e22e' --text ' 65% '
+
+# a 4-glyph severity sparkline (quiet, minor, major, critical)
+claude-scanline render spark --width 4 --color '#a6e22e' 0 --color '#e6db74' 1 --color '#fd971f' 2 --color '#f92672' 3
+
+# styled text segments
+claude-scanline render span --fg '#66d9ef' --bold 'main' ' ' --fg '#a0a090' '(clean)'
+```
+
+Run `claude-scanline render <cmd> --help` for each command's full flag
+reference.
+
+## Session keying
+
+scanline publishes its values under two beachcomber coordinates every
+render: a session-keyed slot (so concurrent sessions sharing one directory
+don't clobber each other) and a pathless "latest" mirror (what a plugin
+provider or any other session-agnostic consumer reads). To read one
+session's exact slice from another tool or terminal:
+
+```sh
+comb get scanline.stdin --path "<project-dir>#<session-id>"   # exact session
+comb get scanline.stdin                                        # latest writer, any session
+```
 
 ## Value reference
 

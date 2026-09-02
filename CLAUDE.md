@@ -127,16 +127,31 @@ the layout itself overflows its box.
 
 Each widget implements the `Widget` trait (`measure` + `paint`, `mod.rs`)
 and is looked up by its `<widget src="...">` value via the `native`
-registry, which clones the slice of `ScanlineValues` it needs:
-- `scanline.context` — context window bar + model name/quota bar
-- `scanline.rate` — 5H/7D rate bars, or the overage countdown bar
-- `scanline.git` — diff stats, dirty dot, branch + ahead/behind + worktree
-- `scanline.workspace` — `+N -N`, active tool spinner, running-agent count, path
-- `scanline.api_status` — hourly incident sparkline + component status
-- `scanline.vim_mode` — vim mode indicator, `OVERAGE` when rate-limited
-- `scanline.messages` — up to two notification lines
+registry, which clones the slice of `ScanlineValues` it needs. The revision
+(2026-09-01, see the spec cross-referenced below) decomposed the original
+five aggregate widgets into eleven independently placeable, styleable,
+overridable primitives — one Rust struct per row, no more 2-row fused
+paints:
+- `scanline.session_bar` — full-height session-colour accent bar (`align-self: stretch`; not a 1-row primitive like the other ten)
+- `scanline.context_bar` — context window usage bar
+- `scanline.model` — model name/quota bar (fast/thinking glyphs, effort tag, agent/session name)
+- `scanline.rate_5h` / `scanline.rate_7d` — 5-hour / 7-day rate-limit bars, or the overage countdown bar (5H slot only)
+- `scanline.git_changes` — diff stats + dirty dot
+- `scanline.git_branch` — branch name + ahead/behind + worktree indicator
+- `scanline.claude_changes` — `+N -N`, active tool spinner, running-agent count
+- `scanline.cwd` — project path + subdir
+- `scanline.api_sparkline` — hourly incident sparkline
+- `scanline.api_status` — claude.ai/API/CLI component status
+- `scanline.vim_mode` — vim mode indicator, `OVERAGE` when rate-limited (outside the eleven primitives — single-purpose already, no decomposition needed)
+- `scanline.messages` — up to two notification lines (same as `vim_mode`)
 
-`widgets/bar.rs` holds the shared bar-painting primitive; `timeutil.rs`
+The default `layout.html` recomposes the ten row primitives (plus
+`session_bar`) back into the original two-row look; the legacy golden
+captures are unchanged and still assert cell-for-cell equality against
+that recomposition at all eight widths.
+
+`widgets/bar.rs` holds the shared bar-painting primitive (also what
+`render_cli.rs`'s `render bar` shells out to — see below); `timeutil.rs`
 (top-level, not under `widgets/`) holds `parse_iso_to_unix_secs`, the one
 pure time helper shared between a widget (`api_status`) and `collect.rs` —
 kept out of `widgets/` so `collect.rs` never needs to import from the
@@ -146,7 +161,43 @@ widget layer.
 
 Plan 2 wires every `<widget>`, `<text>`, and `<widgets-auto/>` through
 [beachcomber](https://beachcomber.sh) (`comb`), a daemon that caches shell
-environment state, instead of hardcoded columns:
+environment state, instead of hardcoded columns. The 2026-09-01 revision
+(`docs/superpowers/specs/2026-09-01-widget-platform-revision-comb-first.md`)
+made this comb-first: a comb virtual field of a widget's exact name now
+wins over the native, not the other way around.
+
+**§3.1 resolution order** — `CombBinder::resolve` tries, in order, for
+every `<widget src="NAME">`:
+1. **Virtual field** — a comb virtual field named `NAME` (two-segment srcs
+   only; a deeper src like a Complex plugin's `p.widgets.clock` has no
+   expressible virtual name and skips straight to step 2). Evaluated
+   widget-grade (`TemplateEngine::render_widget`, not `render` —
+   fragment-parsed so SGR colour survives, unlike a `<text>` template's
+   ESC-stripping `sanitize_text`), through the same `libbeachcomber::eval`
+   front half `<text>` templates use. An expression referencing
+   `widget.width` (a scanline-supplied eval-context binding that shadows
+   any provider literally named `widget` — `widget` is therefore a
+   reserved provider name alongside `scanline`/`env`/`cache`, enforced by
+   `plugins::RESERVED`) can't evaluate until the flexbox solve has run, so
+   it binds a native-measuring placeholder now (`widgets::deferred::DeferredWidget`)
+   and defers to a post-solve, pre-paint pass (`render.rs`, capped at once,
+   same philosophy as the tier-2 `@container` pass). A user-authored
+   override that fails to evaluate is a positioned load error (loud, spec
+   §7) — **except** a scanline-*generated, unmodified* default (§3.3a's
+   carve-out: same provenance — winning definition came from
+   `10-scanline.toml` itself — and byte-equal to what `materialise` would
+   generate), which falls through to step 3 silently on an environmental
+   failure (a moved binary, not a down daemon — generated defaults exec
+   locally and don't need one).
+2. **comb data** — the pre-revision shape ladder over a daemon `get`,
+   **except the `scanline` namespace**: `bind.rs`'s `CombBinder::resolve`
+   never runs step 2 for a `scanline.*` src, because that would read
+   scanline's own just-published payload back and let a same-named scalar
+   field (`scanline.vim_mode` collided in practice) silently replace a
+   native's rich paint with its bare JSON text.
+3. **Native fallback** — the Rust widget, from in-memory `ScanlineValues`;
+   the floor, not the ceiling. Natives never miss.
+4. **Collapse** — `node.collapsed = true`, unchanged from pre-revision.
 
 - **`comb.rs`** — the `Source` trait (`put`/`get`/`available`) and `Fetch`
   (`Hit{stale,age_ms}` / `Miss` / `Unavailable`, distinguishing a semantic
@@ -170,20 +221,27 @@ environment state, instead of hardcoded columns:
   `user_provider_names()` feeds `materialise`'s resync (a name already in
   the user's own `[providers.<name>]` is never auto-generated or
   auto-placed).
-- **`template.rs`** — `TemplateEngine` renders `<text>` templates through
-  `libbeachcomber::eval`, the same one-expression syntax `comb eval` uses;
-  scanline links no minijinja and does no templating of its own.
-  `scanline.*` refs resolve from the put payload directly (never round-trip
-  through comb); every other ref fetches via `Source`.
-- **`bind.rs`** — `bind()` resolves every `<widget src>`, renders every
-  `<text>` template, and expands every `<widgets-auto/>`, all before the
-  cascade runs (the cascade needs to know which widgets collapsed).
-  `NativeBinder` reproduces plan 1 exactly (natives only, no daemon).
-  `CombBinder` is the full path: a native `src` still answers from
-  in-memory `values` first (natives never round-trip through comb);
-  everything else resolves via `Source`, classified `Origin::Plugin` (a
-  provider in `state.sources`) or `Origin::Comb` (anything else, including
-  `scanline.*` read back and a user's hand-written provider).
+- **`template.rs`** — `TemplateEngine` renders `<text>` templates
+  (`render`, text-grade — ESC-stripped) and `<widget>` virtual fields
+  (`render_widget`, widget-grade — fragment-parsed, exec-enabled, takes
+  `widget.width` as caller-supplied context) through `libbeachcomber::eval`,
+  the same one-expression syntax `comb eval` uses; scanline links no
+  minijinja and does no templating of its own. `scanline.*` refs resolve
+  from the put payload directly (never round-trip through comb); every
+  other ref fetches via `Source`. `from_config` additionally records, per
+  `(provider, field)`, whether the winning definition's file was exactly
+  the generated `10-scanline.toml` — the provenance half of §3.1's
+  loud-failure carve-out.
+- **`bind.rs`** — `bind()` resolves every `<widget src>` per §3.1's order
+  above, renders every `<text>` template, and expands every
+  `<widgets-auto/>`, all before the cascade runs (the cascade needs to
+  know which widgets collapsed). `NativeBinder` reproduces plan 1 exactly
+  (natives only, no daemon, nothing ever defers) — still used by plan 1's
+  own tests. `CombBinder` is the full §3.1 path; `Origin::Plugin` (a
+  provider in `state.sources`) vs. `Origin::Comb` (anything else,
+  including a user's hand-written provider) is still recorded for the
+  debug line, now alongside `WidgetKind::Renderable`'s two sources
+  (virtual-field hit vs. plugin/user comb-data hit).
 - **`plugins.rs`** — `discover()` probes `~/.claude/plugins/installed_plugins.json`
   entries plus `$XDG_CONFIG_HOME/claude-scanline/widgets/<name>/` drop-ins
   for two widget-executable contracts (`scanline`/Complex before
@@ -192,17 +250,25 @@ environment state, instead of hardcoded columns:
 - **`materialise.rs`** — `generate()`/`resync_if_needed()` write
   `<beachcomber config dir>/conf.d/10-scanline.toml`, one
   `[providers.<name>]` legacy-flat-shape stanza per discovered
-  `WidgetSource`, skipping any name the user's own `config.toml` already
-  defines. Resync runs at most once per render, in `main.rs`, **before**
-  comb is contacted — see "Ordering" below.
+  `WidgetSource`, plus (since the revision) a `[providers.scanline.virtual]`
+  block of default expressions for the ten row primitives — see
+  "Generated defaults" below. Skips any provider/virtual-field name the
+  user's own `config.toml` already defines. Resync runs at most once per
+  render, in `main.rs`, **before** comb is contacted — see "Ordering"
+  below.
 
-**Per-kind failure table** (spec §7's `source=`/`error=` fields):
+**Per-kind failure table** (spec §7's `source=`/`error=` fields; `source=`
+in the debug line now also distinguishes `comb-hit` from `fallback`, since
+step 3 is reached for every native whose src has no virtual field and
+nothing viable in step 2):
 
 | Widget kind | On comb miss/unavailable |
 |---|---|
-| Native | Never touches comb for its value (a debug-only probe aside) — comes from in-memory `ScanlineValues`, so it never misses. |
-| Template | Renders empty for the missing ref; a render never aborts over a fetch miss. A genuinely broken template *expression* (parse/eval error) is different — that surfaces as a positioned `MarkupError` and aborts, since a broken `layout.html` must be visible. |
-| Widget (any non-native `src`) | `node.collapsed = true` — the widget disappears from the layout (spec §3 "Collapses"). No partial content, no panic. This is a `<widget>` miss specifically, not a "renderable" miss: `CombBinder::resolve` collapses on `Resolution::Miss` before `resolve_value` ever runs, so a missing value's *kind* (template vs. renderable) is never even determined. |
+| Native | Never misses — always available as the step-3 floor. Debug builds still probe comb even when a native is about to be used (`comb_probe=`, `ResolvedWidget::probe`), purely for the debug line; the probe is never awaited for correctness and can't change what gets painted. |
+| Template (comb-data ladder, step 2) | Renders empty for the missing ref; a render never aborts over a fetch miss. A genuinely broken template *expression* (parse/eval error) is different — that surfaces as a positioned `MarkupError` and aborts, since a broken `layout.html` must be visible. |
+| Virtual field (step 1) — user-authored | A definition that exists but fails to evaluate is a positioned load error (loud), exactly like a broken `<text>` template — never silently falls through to the native, which would mask a broken override. |
+| Virtual field (step 1) — scanline-generated, unmodified | Falls through silently to steps 2/3 on an environmental failure (§3.3a's carve-out — provenance-from-`10-scanline.toml` AND byte-equal to what `materialise` would generate). A daemon that is merely down is *not* such a failure — generated defaults evaluate in-process against the local put payload via `exec()`, no daemon round trip needed. |
+| Widget (any non-native `src`, no virtual field, step 2 miss) | `node.collapsed = true` — the widget disappears from the layout (spec §3 "Collapses"). No partial content, no panic. This is a `<widget>` miss specifically, not a "renderable" miss: `CombBinder::resolve` collapses on `Resolution::Miss` before `resolve_value` ever runs, so a missing value's *kind* (template vs. renderable) is never even determined. |
 
 **Generated file path and precedence**: `<beachcomber config dir>/conf.d/10-scanline.toml`
 (`materialise::generated_path`, via `comb_config::beachcomber_config_dir()` +
@@ -237,6 +303,102 @@ writing `10-scanline.toml` makes beachcomber restart itself (its
 means the render that changes the plugin set pays the reconnect backoff
 once, and its `put` has the best chance of landing on the new daemon rather
 than one about to restart out from under it.
+
+**Generated defaults (spec §3.3a, `materialise::generate_virtual_block` +
+`generated_virtual_stanza`)**: alongside the plugin provider stanzas,
+`materialise::generate` writes a `[providers.scanline.virtual]` block —
+one default expression per row primitive except `session_bar` (excluded:
+height-dependent, only `widget.width` is ever bound, native-only by
+design), skipping any name the user's own `config.toml` already defines.
+Every expression composes `claude-scanline render bar|spark|span` via
+beachcomber's `exec()` jinja function against bare `scanline.*`/
+`scanline.theme.*` refs — the canonical ref form generated expressions
+use, resolved in-process from the local put payload, never a daemon round
+trip. **The contract is uniform width-deferral**: all ten reference
+`widget.width` and therefore all take the §3.1 deferred path — including
+the four (`git_changes`, `git_branch`, `claude_changes`, `cwd`) whose own
+rendering doesn't depend on the width and only bind it as an unused
+`SET_DEFER` marker. This isn't tidiness, it's the correctness property: a
+*non*-deferred default would bind a plain `RenderableWidget`, whose
+`measure` is the sum of its own painted cells — but several natives
+measure something else on purpose (`GitChangesWidget::measure` returns
+`top.max(bottom)` so the git column's two rows solve to the same width).
+Deferring instead binds `DeferredWidget`, which delegates `measure`
+straight to the native of the same `src`, so layout is native-identical
+by construction for every generated default regardless of what measure
+rule the native has now or grows later — paint is the only thing the
+expression owns. The one ref-naming exception: an expression whose first
+two segments spell its *own* enclosing field (`scanline.model.…` inside
+the `scanline.model` expression, `scanline.api_status.…` inside
+`scanline.api_status`) would otherwise recurse into itself and die with
+"virtual field cycle detected" — those two self-references use a
+`cache.` prefix (`cache.scanline.model.short`) instead, a `Ref::CacheField`
+documented as bypassing virtual-field routing; scanline's own engine still
+answers it in-process (`template.rs`'s `is_scanline_key`) so nothing
+actually changes except which resolution rule applies. Each of the ten
+renders cell-for-cell identically to the native it stands in for
+(`tests/generated_equivalence_test.rs`; live-verified against a real
+isolated daemon in the revision's E2E, not just the in-process test
+harness). **Cost**: not small — measured on an M-series Mac, release
+build, warm cache: ~44ms/render with natives vs. ~123-145ms with these
+defaults active (13-16 `exec()` spawns for the default two-row layout —
+a rate row alone spawns three). Most of the delta is not spawn cost itself
+but `libbeachcomber::exec::run`'s 1ms→10ms doubling poll backoff for
+child collection; a lower poll floor is a `libbeachcomber` question, not
+this generator's.
+
+**Render CLI (`render_cli.rs`, `claude-scanline render bar|spark|span`)**:
+three generic, scanline-agnostic SGR fragment renderers, dispatched
+before config/stdin are ever read (same tier as `--help`) — pure
+argv→stdout, no stdin/config/cache involvement, routed through the same
+cell painter (`widgets::bar::paint_bar`, a bare `Canvas`) the native
+widgets paint with, so output is byte-identical to a native's for
+equivalent inputs. `render bar --width N --filled N --fill #rrggbb [--text
+STR] [--marker N] [--fill-from-right] [--bar-empty/--bar-dark-fg/--bar-label-fg
+#rrggbb]` paints one fill bar. `render spark --width N [--color #rrggbb]
+V...` paints one row of the 4-level sparkline ramp (▁▃▅█), one glyph per
+0-3 value; a bare `-` positional splices whitespace-separated tokens from
+stdin in at that argv position (`stdin=` in an `exec()` call) — how a
+generated default supplies a value count only known at eval time (e.g.
+`api_sparkline`'s per-hour severities). `render span [--fg #rrggbb] [--bg
+#rrggbb] [--bold] [--dim] TEXT...` paints styled segments concatenated on
+one row, each flag styling the TEXT immediately following it. All three
+are the vocabulary the generated defaults compose (§3.3a) but are
+explicitly generic — extraction to a standalone binary/crate later is
+unforeclosed, so the CLI contract carries nothing scanline-specific.
+
+**Dual put + `scanline.theme` (`collect::publish_scanline`/`put_payload`,
+spec §3.3/§3.4)**: every render publishes the same `scanline.*` payload
+under **two** comb coordinates — `put --path "<locus root or cwd>#<session-id>"`
+(the session-keyed slot, separating concurrent sessions that share a cwd)
+and a second, pathless put (the "latest" mirror). **The pathless put is
+not new** — it's the pre-revision behaviour, preserved unchanged, because
+the generated plugin provider commands (`comb eval '{{ scanline.stdin }}'`)
+run daemon-side with no session context and read comb's pathless global
+slot; without the mirror they'd see a stale/empty slot forever once puts
+became session-keyed. A path-keyed put writes only its own slot (verified
+live: two same-cwd sessions each keep their own slot, and the pathless
+mirror always reflects whichever session put most recently — the
+documented "plugin providers see the global slot" limit). `put_payload`
+also adds a `"theme"` key: the `[colors]` palette plus the resolved
+session colour pair, all `#rrggbb` strings, snake_case field names
+(`config::Theme`) — so a generated expression can pass `scanline.theme.red`
+instead of hardcoding a colour. **Config-default-only, stated limit**: a
+native widget's palette is resolved *per-node*, after the CSS cascade;
+`scanline.theme` is published before layout/style are even loaded, so a
+node-scoped CSS palette override never flows into it — a virtual-field
+widget always renders with the config `[colors]`/session-pair defaults,
+never a per-node CSS override (which still applies to it the way it
+applies to any renderable — `color:`/`background-color` still work, they
+just can't re-theme what the jinja expression itself already consulted).
+
+**Upstream dependency**: the deferred/exec path needs beachcomber's
+`exec()` jinja function, landing in the *next* beachcomber release
+(0.10.0-to-be) — not yet on crates.io. `Cargo.toml` is path-patched to the
+exec()-bearing `develop` branch of the sibling `beachcomber` repo
+(symlinked, gitignored, at `./beachcomber`) for the duration of this
+development; swapping back to a crates.io `libbeachcomber` pin (and
+scanline's minimum-comb-version bump) is gated on that upstream release.
 
 ### Config surface
 
