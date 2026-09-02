@@ -1,0 +1,15 @@
+{#- defer:begin -#}
+{%- set _w = widget.width -%}
+{#- defer:end -#}
+{%- set th = scanline.theme -%}
+{%- set dirty = git.dirty | default(false) -%}
+{%- set la = git.lines_added | default(0) -%}
+{%- set lr = git.lines_removed | default(0) -%}
+{%- set fc = (git.staged | default(0)) + (git.unstaged | default(0)) -%}
+{%- set show = dirty or (la > 0) or (lr > 0) -%}
+{%- set stats = show and ((la > 0) or (lr > 0) or (fc > 0)) -%}
+{%- set dot = show -%}
+{%- set da = git.lines_added_parent | default(0) | int -%}
+{%- set dr = git.lines_removed_parent | default(0) | int -%}
+{%- set showdelta = (not show) and ((da > 0) or (dr > 0)) -%}
+{{- (("● " if dot else "") | fg(th.yellow)) ~ ((("+" ~ la ~ "/" ~ fc) if stats else "") | fg(th.green)) ~ (" " if stats else "") ~ ((("-" ~ lr ~ "/" ~ fc) if stats else "") | fg(th.red)) ~ ((" " if showdelta else "") | fg(th.blue)) ~ ((("+" ~ da) if showdelta else "") | fg(th.green)) ~ (" " if showdelta else "") ~ ((("-" ~ dr) if showdelta else "") | fg(th.red)) -}}

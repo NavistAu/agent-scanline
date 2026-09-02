@@ -45,12 +45,6 @@ pub struct TemplateEngine {
     /// the other half is byte equality against
     /// [`materialise::generated_virtual_stanza`].
     generated: HashSet<(String, String)>,
-    /// The executable path the generated expressions are expected to embed —
-    /// `std::env::current_exe()` in production, since that is what
-    /// `materialise::resync_if_needed` writes into the file (and a moved
-    /// binary is itself a regeneration trigger). Overridable via
-    /// [`Self::with_exe`] so a test can pin a path without moving a binary.
-    exe: PathBuf,
 }
 
 impl TemplateEngine {
@@ -78,7 +72,6 @@ impl TemplateEngine {
             vf: VirtualFields::with_config_overrides(user_virtual),
             env_vars,
             generated: HashSet::new(),
-            exe: std::env::current_exe().unwrap_or_default(),
         }
     }
 
@@ -112,14 +105,6 @@ impl TemplateEngine {
             generated,
             ..Self::new(fields, env_vars)
         }
-    }
-
-    /// Pins the executable path the carve-out's byte comparison splices into
-    /// [`materialise::generated_virtual_stanza`]. Defaults to
-    /// `std::env::current_exe()`.
-    pub fn with_exe(mut self, exe: PathBuf) -> Self {
-        self.exe = exe;
-        self
     }
 
     /// Whether `text` is a template that needs evaluation, as opposed to
@@ -316,8 +301,7 @@ impl TemplateEngine {
     fn is_generated_default(&self, provider: &str, field: &str, expr: &str) -> bool {
         self.generated
             .contains(&(provider.to_string(), field.to_string()))
-            && materialise::generated_virtual_stanza(provider, field, &self.exe).as_deref()
-                == Some(expr)
+            && materialise::generated_virtual_stanza(provider, field) == Some(expr)
     }
 }
 

@@ -1,0 +1,9 @@
+{#- defer:begin -#}
+{%- set _w = widget.width -%}
+{#- defer:end -#}
+{%- set th = scanline.theme -%}
+{%- set c = cache.scanline.cache -%}
+{%- set show = not (c.hit_pct is none) -%}
+{%- set hp = (c.hit_pct | float) if show else 0.0 -%}
+{%- set col = th.green if (hp >= 80) else (th.orange if (hp >= 50) else th.red) -%}
+{{- (("▹" if show else "") | dim) ~ ((((("%.0f" | format(hp)) ~ "%") if show else "")) | fg(col)) -}}

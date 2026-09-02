@@ -1,0 +1,8 @@
+{#- defer:begin -#}
+{%- set _w = widget.width -%}
+{#- defer:end -#}
+{%- set c = cache.scanline.cache -%}
+{%- set show = not (c.churn is none) -%}
+{%- set chn = (c.churn | int) if show else 0 -%}
+{%- set abbr = (("%.1f" | format(chn / 1000000.0)) ~ "M") if (chn >= 1000000) else ((("%.1f" | format(chn / 1000.0)) ~ "k") if (chn >= 1000) else (chn ~ "")) -%}
+{{- ((("+" ~ abbr) if show else "") | dim) -}}

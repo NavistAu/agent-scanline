@@ -1,0 +1,20 @@
+{#- defer:begin -#}
+{%- set _w = widget.width -%}
+{#- defer:end -#}
+{%- set th = scanline.theme -%}
+{%- set wt = gitstats.worktree | default("") -%}
+{%- set br = git.branch | default("") -%}
+{%- set ahead = git.ahead | default(0) -%}
+{%- set behind = git.behind | default(0) -%}
+{%- set bp = git.branch_parent | default("") -%}
+{%- if br -%}
+    {%- set inb = (wt != "") and (wt in br) -%}
+    {%- set parts = (br | split(wt, 1) | list) if inb else [] -%}
+    {%- set pre = parts[0] if inb else br -%}
+    {%- set post = (parts[1] if ((parts | length) > 1) else "") if inb else "" -%}
+    {%- set tail = (wt != "") and (not inb) -%}
+    {%- set showp = (bp != "") and (bp != br) -%}
+    {{- ("" | fg(th.purple)) ~ (("⌥" if (wt != "") else "") | fg(th.cyan)) ~ (" " if (wt == "") else "") ~ (pre | fg(th.purple)) ~ ((wt if inb else "") | fg(th.cyan)) ~ (post | fg(th.purple)) ~ ((" +" ~ ahead ~ "↑") if (ahead > 0) else "") ~ ((" -" ~ behind ~ "↓") if (behind > 0) else "") ~ (" " if tail else "") ~ ((wt if tail else "") | fg(th.cyan)) ~ (((" (" ~ bp ~ ")") if showp else "") | fg(th.blue)) -}}
+{%- elif wt != "" -%}
+    {{- (("⌥" ~ wt) | fg(th.cyan)) -}}
+{%- endif -%}

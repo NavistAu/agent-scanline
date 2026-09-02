@@ -48,12 +48,6 @@ fn with_xdg<R>(root: &Path, f: impl FnOnce() -> R) -> R {
 
 // ─── generate ───────────────────────────────────────────────────────────────
 
-/// A fixed exe path for tests that don't care what gets spliced into the
-/// generated virtual expressions, only that `generate` runs without error.
-fn test_exe() -> PathBuf {
-    PathBuf::from("/opt/claude-scanline")
-}
-
 // ─── split_virtual_key ──────────────────────────────────────────────────────
 
 #[test]
@@ -78,44 +72,84 @@ fn split_virtual_key_no_dot_returns_none() {
 
 #[test]
 fn generated_virtual_stanza_context_bar_pinned_bytes() {
-    let exe = PathBuf::from("/opt/claude-scanline");
-    let expr = generated_virtual_stanza("scanline", "context_bar", &exe).unwrap();
+    // An INDEPENDENT literal, deliberately not `include_str!`-ed from the same
+    // file the implementation reads — that would make the assertion vacuous.
+    // This is the one template whose exact emitted bytes are pinned: it is the
+    // shortest one carrying a `bar-cells` copy, so it catches both an
+    // accidental edit to a template file and a change in how `generate` hands
+    // the file's bytes on (the trailing newline included — TOML's multi-line
+    // string keeps it, and the closing `{{- -}}` trims it away at render).
+    // Update it deliberately, alongside `GENERATOR_VERSION`.
+    let expr = generated_virtual_stanza("scanline", "context_bar").unwrap();
     assert_eq!(
         expr,
-        "{%- set w = widget.width -%}\n{%- set c = scanline.context -%}\n{%- set th = scanline.theme -%}\n{%- set p = c.used_pct | float -%}\n{%- set col = th.green if p < 50 else (th.orange if p <= 80 else th.red) -%}\n{%- set filled = [((p / 100 * w) | round | int), w] | min -%}\n{%- set label = (\"%.0f\" | format(p)) ~ \"% \" -%}\n{%- set pl = label | length -%}\n{%- set mcol = ([((65.0 / 100 * w) | int), w - 1] | min) if (w > 0) else w -%}\n{%- set right_start = [0, w - pl] | max -%}\n{%- set collides = (mcol >= right_start) and (mcol < w) -%}\n{%- set pstart = ([mcol - pl, 0] | max) if collides else right_start -%}\n{%- set pend = mcol if collides else w -%}\n{%- set lbl = label[0:(pend - pstart)] -%}\n{%- set text = (\" \" * pstart) ~ lbl ~ (\" \" * ([0, w - pend] | max)) -%}\n{%- set bfl = [filled, w] | min -%}\n{%- set bns = namespace(s=\"\", c=0, i=0) -%}\n{%- for bz in range(w) -%}\n{%- if bns.c < w -%}\n{%- set bt = text[bns.i:bns.i + 1] -%}\n{%- set bh = bt != \"\" -%}\n{%- set bm = bns.c == (mcol) -%}\n{%- set bd = (\"!\") if (bm and bh) else (bt if bh else \" \") -%}\n{%- set bns.s = bns.s ~ ((bd | fg((th.red if bm else th.bar_dark_fg)) | bg(col) | bold) if (bh and (bns.c < bfl)) else ((bd | fg((th.red if bm else col)) | bg(th.bar_empty) | bold) if (bh and (bm or (bd != \" \"))) else (bd | bg(th.bar_empty)))) -%}\n{%- set bns.c = bns.c + (2 if ((bd == \"\u{26a1}\") or (bd == \"\u{1f4ad}\")) else 1) -%}\n{%- set bns.i = bns.i + 1 -%}\n{%- endif -%}\n{%- endfor -%}\n{{- bns.s -}}"
+        r##"{%- set w = widget.width -%}
+{%- set c = scanline.context -%}
+{%- set th = scanline.theme -%}
+{%- set p = c.used_pct | float -%}
+{%- set col = th.green if p < 50 else (th.orange if p <= 80 else th.red) -%}
+{%- set filled = [((p / 100 * w) | round | int), w] | min -%}
+{%- set label = ("%.0f" | format(p)) ~ "% " -%}
+{%- set pl = label | length -%}
+{%- set mcol = ([((65.0 / 100 * w) | int), w - 1] | min) if (w > 0) else w -%}
+{%- set right_start = [0, w - pl] | max -%}
+{%- set collides = (mcol >= right_start) and (mcol < w) -%}
+{%- set pstart = ([mcol - pl, 0] | max) if collides else right_start -%}
+{%- set pend = mcol if collides else w -%}
+{%- set lbl = label[0:(pend - pstart)] -%}
+{%- set text = (" " * pstart) ~ lbl ~ (" " * ([0, w - pend] | max)) -%}
+{%- set _bw = w -%}
+{%- set _bfilled = filled -%}
+{%- set _bfill = col -%}
+{%- set _bfromright = false -%}
+{%- set _bmk = mcol -%}
+{%- set _bmc = "!" -%}
+{%- set _bmfg = th.red -%}
+{%- set _btext = text -%}
+{%- set _blfg = col -%}
+{#- bar-cells:begin -#}
+{%- set _bxfl = [_bfilled, _bw] | min -%}
+{%- set _bxns = namespace(s="", c=0, i=0) -%}
+{%- for _bxz in range(_bw) -%}
+    {%- if _bxns.c < _bw -%}
+        {%- set _bxc = _btext[_bxns.i:_bxns.i + 1] -%}
+        {%- set _bxh = _bxc != "" -%}
+        {%- set _bxm = _bxns.c == _bmk -%}
+        {%- set _bxd = _bmc if (_bxm and _bxh) else (_bxc if _bxh else " ") -%}
+        {%- set _bxff = _bmfg if (_bxm and (_bmfg != "")) else th.bar_dark_fg -%}
+        {%- set _bxef = _bmfg if (_bxm and (_bmfg != "")) else _blfg -%}
+        {%- set _bxin = (_bxns.c >= (_bw - _bxfl)) if _bfromright else (_bxns.c < _bxfl) -%}
+        {%- set _bxns.s = _bxns.s ~ ((_bxd | fg(_bxff) | bg(_bfill) | bold) if (_bxh and _bxin) else ((_bxd | fg(_bxef) | bg(th.bar_empty) | bold) if (_bxh and (_bxm or (_bxd != " "))) else (_bxd | bg(th.bar_empty)))) -%}
+        {%- set _bxns.c = _bxns.c + (2 if ((_bxd == "⚡") or (_bxd == "💭")) else 1) -%}
+        {%- set _bxns.i = _bxns.i + 1 -%}
+    {%- endif -%}
+{%- endfor -%}
+{{- _bxns.s -}}
+{#- bar-cells:end -#}
+"##
     );
 }
 
 #[test]
 fn generated_virtual_stanza_none_for_session_bar() {
-    let exe = test_exe();
-    assert_eq!(
-        generated_virtual_stanza("scanline", "session_bar", &exe),
-        None
-    );
+    assert_eq!(generated_virtual_stanza("scanline", "session_bar"), None);
 }
 
 #[test]
 fn generated_virtual_stanza_none_for_unknown_field() {
-    let exe = test_exe();
-    assert_eq!(
-        generated_virtual_stanza("scanline", "nonexistent", &exe),
-        None
-    );
+    assert_eq!(generated_virtual_stanza("scanline", "nonexistent"), None);
 }
 
 #[test]
 fn generated_virtual_stanza_none_for_non_scanline_provider() {
-    let exe = test_exe();
-    assert_eq!(generated_virtual_stanza("other", "context_bar", &exe), None);
+    assert_eq!(generated_virtual_stanza("other", "context_bar"), None);
 }
 
 #[test]
 fn every_primitive_has_a_generated_stanza_except_session_bar() {
-    let exe = test_exe();
     for field in GENERATED_ROW_PRIMITIVES {
         assert!(
-            generated_virtual_stanza("scanline", field, &exe).is_some(),
+            generated_virtual_stanza("scanline", field).is_some(),
             "expected a generated stanza for {field}"
         );
     }
@@ -139,17 +173,16 @@ fn every_primitive_has_a_generated_stanza_except_session_bar() {
 /// form (where a slice would drop every ref) is caught.
 #[test]
 fn every_generated_expression_compiles() {
-    let exe = test_exe();
     for field in GENERATED_ROW_PRIMITIVES {
-        let expr = generated_virtual_stanza("scanline", field, &exe)
+        let expr = generated_virtual_stanza("scanline", field)
             .unwrap_or_else(|| panic!("expected a generated stanza for {field}"));
         assert_eq!(
-            eval::classify(&expr),
+            eval::classify(expr),
             eval::Form::Template,
             "{field}: expected the template form: {expr}"
         );
 
-        let refs = eval::discover_refs(&expr);
+        let refs = eval::discover_refs(expr);
         assert!(
             !refs.is_empty(),
             "{field}: discover_refs returned no refs — the template either failed to compile or \
@@ -159,7 +192,7 @@ fn every_generated_expression_compiles() {
         let vf = VirtualFields::defaults_only();
         let (env_vars, daemon_data) = (HashMap::new(), HashMap::new());
         let ctx = libbeachcomber::virtual_fields::EvalContext::new(&env_vars, &daemon_data);
-        if let Err(msg) = eval::evaluate(&expr, &vf, &ctx) {
+        if let Err(msg) = eval::evaluate(expr, &vf, &ctx) {
             assert!(
                 !msg.contains("compile error"),
                 "{field}: expression failed to compile: {msg}\n{expr}"
@@ -172,7 +205,7 @@ fn every_generated_expression_compiles() {
 
 #[test]
 fn generate_includes_virtual_block_for_all_twelve_primitives() {
-    let out = generate(&test_exe(), &BTreeSet::new(), &BTreeSet::new());
+    let out = generate(&BTreeSet::new(), &BTreeSet::new());
     let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
     let virtual_table = parsed["providers"]["scanline"]["virtual"]
         .as_table()
@@ -193,7 +226,7 @@ fn generate_skips_user_defined_virtual_field() {
         [("scanline".to_string(), "context_bar".to_string())]
             .into_iter()
             .collect();
-    let out = generate(&test_exe(), &user_defined_virtual, &BTreeSet::new());
+    let out = generate(&user_defined_virtual, &BTreeSet::new());
     let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
     let virtual_table = parsed["providers"]["scanline"]["virtual"]
         .as_table()
@@ -208,7 +241,7 @@ fn generate_omits_virtual_table_entirely_when_every_primitive_is_shadowed() {
         .iter()
         .map(|f| ("scanline".to_string(), f.to_string()))
         .collect();
-    let out = generate(&test_exe(), &user_defined_virtual, &BTreeSet::new());
+    let out = generate(&user_defined_virtual, &BTreeSet::new());
     assert!(!out.contains("[providers.scanline.virtual]"));
 }
 
@@ -216,7 +249,7 @@ fn generate_omits_virtual_table_entirely_when_every_primitive_is_shadowed() {
 
 #[test]
 fn generate_includes_gitstats_provider_stanza() {
-    let out = generate(&test_exe(), &BTreeSet::new(), &BTreeSet::new());
+    let out = generate(&BTreeSet::new(), &BTreeSet::new());
     let parsed: toml::Value = toml::from_str(&out).expect("generated TOML must parse");
     let gitstats = parsed["providers"]["gitstats"]
         .as_table()
@@ -256,7 +289,7 @@ fn generate_includes_gitstats_provider_stanza() {
 #[test]
 fn generate_skips_user_defined_gitstats_provider() {
     let user_defined_providers: BTreeSet<String> = ["gitstats".to_string()].into_iter().collect();
-    let out = generate(&test_exe(), &BTreeSet::new(), &user_defined_providers);
+    let out = generate(&BTreeSet::new(), &user_defined_providers);
     assert!(!out.contains("[providers.gitstats]"));
 }
 

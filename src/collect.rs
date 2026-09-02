@@ -686,7 +686,7 @@ fn extract_components(data: &serde_json::Value) -> Vec<(String, String)> {
 /// [`Theme`](crate::config::Theme). `"git"` is dropped: comb's own git
 /// provider owns path-keyed git facts (decisions of record), and since
 /// Task 3 re-pointed the generated git-widget virtual defaults
-/// (`materialise.rs`'s `expr_git_changes`/`expr_git_branch`) at that
+/// (`src/templates/git_changes.jinja`/`git_branch.jinja`) at that
 /// provider's `git.*`/`gitstats.*` refs instead of `scanline.git.*`, nothing
 /// left needs it in the in-process eval context either — so the eval
 /// context now matches the publish exactly.

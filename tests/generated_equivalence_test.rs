@@ -1,16 +1,18 @@
-// Plan 2 Task 10: exec-equivalence between the generated virtual-field
-// defaults (`materialise.rs`'s `expr_*`) and the native widgets they stand in
-// for.
+// Plan 2 Task 10: equivalence between the generated virtual-field defaults
+// (`src/templates/*.jinja`) and the native widgets they stand in for.
 //
 // Each test evaluates one generated expression through the REAL Task 9
 // resolution path — `TemplateEngine::render_widget` over an engine built by
 // `from_config` from a fixture beachcomber config dir holding the file
-// `materialise::generate` actually writes, with the real binary's absolute
-// path (`CARGO_BIN_EXE_claude-scanline`) spliced in as `exec()`'s command —
-// paints the resulting fragment into a grid, and asserts CELL-FOR-CELL
-// equality against the corresponding native widget's paint at the same width
-// and the same `ScanlineValues`. The `exec()` calls spawn the real binary;
-// that is the point of the test.
+// `materialise::generate` actually writes — paints the resulting fragment
+// into a grid, and asserts CELL-FOR-CELL equality against the corresponding
+// native widget's paint at the same width and the same `ScanlineValues`.
+//
+// This is the semantic gate for anything done to those template files: they
+// are pure jinja, nothing spawns a process, and the only thing that matters
+// about their on-disk shape (indentation from `scripts/fmt-templates.sh`, the
+// shared-block comment fences) is that it renders to the same cells. If it
+// doesn't, one of these fails.
 //
 // **`generated_path: None` is deliberate** (see `engine`): it turns off spec
 // §3.1's generated-default carve-out for this harness, so an expression that
@@ -21,7 +23,7 @@
 // wiring separately.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use claude_scanline::bind::{CombBinder, NativeBinder};
 use claude_scanline::color::Rgb;
@@ -40,15 +42,11 @@ use claude_scanline::{collect, materialise as m};
 
 // ─── engine ─────────────────────────────────────────────────────────────────
 
-fn exe() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_claude-scanline"))
-}
-
 /// Writes the real generated `conf.d/10-scanline.toml` into `dir` and reads it
 /// back the way `main.rs` does. `generated_path` is `None` on purpose — see
 /// the module doc.
 fn engine_in(dir: &Path) -> TemplateEngine {
-    let content = m::generate(&exe(), &BTreeSet::new(), &BTreeSet::new());
+    let content = m::generate(&BTreeSet::new(), &BTreeSet::new());
     let path = materialise::generated_path_in(dir);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, &content).unwrap();
@@ -58,19 +56,19 @@ fn engine_in(dir: &Path) -> TemplateEngine {
         !fields.is_empty(),
         "the generated file should define virtual fields"
     );
-    TemplateEngine::from_config(fields, HashMap::new(), None).with_exe(exe())
+    TemplateEngine::from_config(fields, HashMap::new(), None)
 }
 
 /// The same engine with the carve-out ARMED (`generated_path` pointing at the
 /// file that was actually written), i.e. exactly what `main.rs` builds.
 fn engine_with_carve_out(dir: &Path) -> TemplateEngine {
-    let content = m::generate(&exe(), &BTreeSet::new(), &BTreeSet::new());
+    let content = m::generate(&BTreeSet::new(), &BTreeSet::new());
     let path = materialise::generated_path_in(dir);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, &content).unwrap();
 
     let fields = comb_config::user_virtual_fields_in_sourced(dir);
-    TemplateEngine::from_config(fields, HashMap::new(), Some(path)).with_exe(exe())
+    TemplateEngine::from_config(fields, HashMap::new(), Some(path))
 }
 
 // ─── painting ───────────────────────────────────────────────────────────────
@@ -136,7 +134,7 @@ fn native_row(field: &str, values: &ScanlineValues, width: usize) -> Vec<Cell> {
 /// `files_changed` directly, independent of `added`/`modified` (as real
 /// `git::try_comb` output never would, `files_changed` there is exactly
 /// `staged + unstaged`) — this keeps the fixture's own invariant
-/// (`fc == staged + unstaged`, the formula `expr_git_changes` uses) true
+/// (`fc == staged + unstaged`, the formula `git_changes.jinja` uses) true
 /// for whatever `files_changed` a fixture (or a test mutating one) sets, the
 /// split between the two comb fields being otherwise unobserved by the
 /// widget. `gitstats`'s numeric field is a string, matching its real
@@ -147,7 +145,7 @@ fn native_row(field: &str, values: &ScanlineValues, width: usize) -> Vec<Cell> {
 /// beachcomber's real `GitLineage::execute`, which only ever calls
 /// `SourceResult::insert` for these three together (`beachcomber/src/provider/
 /// git.rs`), never emits an explicit JSON `null`. This distinction is
-/// load-bearing: `expr_git_branch`/`expr_git_changes`'s `| default("")` only
+/// load-bearing: `git_branch.jinja`/`git_changes.jinja`'s `| default("")` only
 /// replaces a genuinely UNDEFINED ref, not an explicit `none` — sending
 /// `"branch_parent": null` here (as a naive `Option<String>` serialisation
 /// would) leaves `bp`/`da`/`dr` as `none` past the `default()` call, and a
@@ -598,7 +596,7 @@ fn rate_7d_matches_native() {
 /// fixtures' rate percentages are single-digit AND left-aligned at once
 /// (`busy`/`overage` are two-digit; `quiet`'s 0% stays right-aligned at
 /// both tested widths), so this exercises `pad_single_digit_pct` /
-/// `dual_bar`'s mirrored padding on its own — width 20, `resets_at:
+/// the `dual-bar` block's mirrored padding on its own — width 20, `resets_at:
 /// 10_800` forces LEFT alignment (same math as
 /// `widgets_test::rate_widget_left_aligned_single_digit_pct_padded`), with
 /// a single-digit 5H (4%) and a double-digit 7D (19%) pct so both digit
@@ -855,7 +853,7 @@ fn every_generated_default_is_width_deferred() {
             defers,
             "scanline.{field} does not reference widget.width, so it binds a RenderableWidget \
              and measures its own cells instead of measuring like the native — add the \
-             SET_DEFER marker (see materialise's generated-default contract)"
+             `defer` marker block (see materialise's generated-default contract)"
         );
     }
 }

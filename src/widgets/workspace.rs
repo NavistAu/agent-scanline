@@ -230,7 +230,7 @@ fn bottom_runs_full(w: &WorkspaceValues, palette: &ColorConfig) -> Vec<Run> {
 /// The plain-text (unstyled) concatenation of the un-elided path form —
 /// what [`CwdWidget::paint`] measures against the solved canvas width to
 /// decide whether the full form fits. Char count, not [`visible_width`]: a
-/// generated `scanline.cwd` default (`materialise::expr_cwd`) makes this
+/// generated `scanline.cwd` default (`src/templates/cwd.jinja`) makes this
 /// same fits/doesn't-fit call in a MiniJinja expression, whose `length`
 /// filter is a char count — matching that exactly is what keeps the
 /// generated default cell-for-cell identical to this native (see

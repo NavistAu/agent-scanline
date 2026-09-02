@@ -1,0 +1,51 @@
+{%- set w = widget.width -%}
+{%- set th = scanline.theme -%}
+{%- set now = scanline.now -%}
+{%- set start = now - (w * 3600) -%}
+{%- set ns = namespace(ev=[]) -%}
+{%- if (w > 0) and (now > 0) -%}
+    {%- for inc in cache.scanline.api_status.incidents -%}
+        {%- set imp = inc.impact -%}
+        {%- set rank = 3 if imp == "critical" else (2 if imp == "major" else (1 if imp == "minor" else 0)) -%}
+        {%- if rank > 0 -%}
+            {%- set _praw = inc.created_at -%}
+            {#- parse-iso:begin -#}
+            {%- set _pok = (_praw is string) and ((_praw | length) >= 19) -%}
+            {%- set _pxt = _praw if _pok else "1970-01-01T00:00:00Z" -%}
+            {%- set _pxy = _pxt[0:4] | int -%}
+            {%- set _pxmo = _pxt[5:7] | int -%}
+            {%- set _pxlp = (((_pxy % 4) == 0) and ((_pxy % 100) != 0)) or ((_pxy % 400) == 0) -%}
+            {%- set _pxdd = ((_pxy - 1970) * 365) + ((_pxy - 1969) // 4) - ((_pxy - 1901) // 100) + ((_pxy - 1601) // 400) + ([0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334][_pxmo - 1]) + (1 if (_pxlp and (_pxmo > 2)) else 0) + ((_pxt[8:10] | int) - 1) -%}
+            {%- set _pe = (_pxdd * 86400) + ((_pxt[11:13] | int) * 3600) + ((_pxt[14:16] | int) * 60) + (_pxt[17:19] | int) -%}
+            {#- parse-iso:end -#}
+            {%- set created = _pe if _pok else now -%}
+            {%- set _praw = inc.resolved_at -%}
+            {#- parse-iso:begin -#}
+            {%- set _pok = (_praw is string) and ((_praw | length) >= 19) -%}
+            {%- set _pxt = _praw if _pok else "1970-01-01T00:00:00Z" -%}
+            {%- set _pxy = _pxt[0:4] | int -%}
+            {%- set _pxmo = _pxt[5:7] | int -%}
+            {%- set _pxlp = (((_pxy % 4) == 0) and ((_pxy % 100) != 0)) or ((_pxy % 400) == 0) -%}
+            {%- set _pxdd = ((_pxy - 1970) * 365) + ((_pxy - 1969) // 4) - ((_pxy - 1901) // 100) + ((_pxy - 1601) // 400) + ([0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334][_pxmo - 1]) + (1 if (_pxlp and (_pxmo > 2)) else 0) + ((_pxt[8:10] | int) - 1) -%}
+            {%- set _pe = (_pxdd * 86400) + ((_pxt[11:13] | int) * 3600) + ((_pxt[14:16] | int) * 60) + (_pxt[17:19] | int) -%}
+            {#- parse-iso:end -#}
+            {%- set resolved = _pe if _pok else now -%}
+            {%- set sb = [created, start] | max -%}
+            {%- set eb = [resolved, now] | min -%}
+            {%- if sb <= eb -%}
+                {%- set ns.ev = ns.ev + [[rank, ((sb - start) // 3600), ([((eb - start) // 3600), w - 1] | min)]] -%}
+            {%- endif -%}
+        {%- endif -%}
+    {%- endfor -%}
+{%- endif -%}
+{%- set out = namespace(s="") -%}
+{%- for i in range(w) -%}
+    {%- set b = namespace(r=0) -%}
+    {%- for e in ns.ev -%}
+        {%- if (e[0] > b.r) and (i >= e[1]) and (i <= e[2]) -%}{%- set b.r = e[0] -%}{%- endif -%}
+        {%- endfor -%}
+        {%- set c = th.green if b.r == 0 else (th.yellow if b.r == 1 else (th.orange if b.r == 2 else th.red)) -%}
+        {%- set g = "▁" if b.r == 0 else ("▃" if b.r == 1 else ("▅" if b.r == 2 else "█")) -%}
+        {%- set out.s = out.s ~ (g | fg(c)) -%}
+    {%- endfor -%}
+    {{- out.s -}}

@@ -1,0 +1,83 @@
+{%- set w = widget.width -%}
+{%- set th = scanline.theme -%}
+{%- set m = cache.scanline.model -%}
+{%- set s = scanline.session -%}
+{%- set q = m.quota -%}
+{%- if q -%}
+    {%- set ra = q.resets_at -%}
+    {%- set hast = not (ra is none) -%}
+    {%- set rem = [0, ([0, ra] | max) - scanline.now] | max if hast else 0 -%}
+    {%- set tp = ((604800 - ([rem, 604800] | min)) / 604800 * 100) if hast else 0 -%}
+    {%- set p = q.pct | float -%}
+    {%- set _up = p -%}
+    {%- set _utp = tp -%}
+    {#- usage-color:begin -#}
+    {%- set _uxr = [[0, (100 - _utp) / 100] | max, 1] | min -%}
+    {%- set _uxg = 10 * _uxr -%}
+    {%- set _uxw = 20 * _uxr -%}
+    {%- set _uxd = _up - _utp -%}
+    {%- set ucol = th.green if ((_uxd | abs) < _uxg) else ((th.orange if (_uxd < _uxw) else th.red) if (_uxd > 0) else (th.cyan if (_uxd > (0 - _uxw)) else th.purple)) -%}
+    {#- usage-color:end -#}
+    {%- set col = ucol if hast else (th.green if p < 50 else (th.orange if p <= 80 else th.red)) -%}
+    {%- set filled = [((p / 100 * w) | round | int), w] | min -%}
+    {%- set mk = [((tp / 100 * w) | round | int), ([0, w - 1] | max)] | min -%}
+    {%- set hasmk = hast and (tp > 0) -%}
+    {%- set ps = ("%.0f" | format(p)) ~ "%" -%}
+    {%- set pl = ps | length -%}
+    {%- set budget = [0, w - (pl + 3)] | max -%}
+    {%- set base = m.short -%}
+    {%- set bl = base | length -%}
+    {%- set nm = base if bl <= budget else base[0:budget] -%}
+    {%- set nw = bl if bl <= budget else budget -%}
+    {%- set hg = m.fast or m.thinking -%}
+    {%- set spok = hg and ((nw + 1) <= budget) -%}
+    {%- set nm = (nm ~ " ") if spok else nm -%}
+    {%- set nw = (nw + 1) if spok else nw -%}
+    {%- set ff = m.fast and spok and ((nw + 2) <= budget) -%}
+    {%- set nm = (nm ~ "⚡") if ff else nm -%}
+    {%- set nw = (nw + 2) if ff else nw -%}
+    {%- set tf = m.thinking and spok and ((not m.fast) or ff) and ((nw + 2) <= budget) -%}
+    {%- set nm = (nm ~ "💭") if tf else nm -%}
+    {%- set nw = (nw + 2) if tf else nw -%}
+    {%- set rstart = [0, w - (pl + 1)] | max -%}
+    {%- set pstart = ([nw + 2, rstart] | min) if (hasmk and (mk >= rstart) and (mk < (rstart + pl))) else rstart -%}
+    {%- set after = ([pstart, nw + 1] | max) + pl -%}
+    {%- set text = " " ~ nm ~ (" " * ([0, pstart - (nw + 1)] | max)) ~ ps ~ (" " * ([0, w - after] | max)) -%}
+    {%- set _bw = w -%}
+    {%- set _bfilled = filled -%}
+    {%- set _bfill = col -%}
+    {%- set _bfromright = false -%}
+    {%- set _bmk = mk if hasmk else w -%}
+    {%- set _bmc = "▏" -%}
+    {%- set _bmfg = "" -%}
+    {%- set _btext = text -%}
+    {%- set _blfg = th.bar_label_fg -%}
+    {#- bar-cells:begin -#}
+    {%- set _bxfl = [_bfilled, _bw] | min -%}
+    {%- set _bxns = namespace(s="", c=0, i=0) -%}
+    {%- for _bxz in range(_bw) -%}
+        {%- if _bxns.c < _bw -%}
+            {%- set _bxc = _btext[_bxns.i:_bxns.i + 1] -%}
+            {%- set _bxh = _bxc != "" -%}
+            {%- set _bxm = _bxns.c == _bmk -%}
+            {%- set _bxd = _bmc if (_bxm and _bxh) else (_bxc if _bxh else " ") -%}
+            {%- set _bxff = _bmfg if (_bxm and (_bmfg != "")) else th.bar_dark_fg -%}
+            {%- set _bxef = _bmfg if (_bxm and (_bmfg != "")) else _blfg -%}
+            {%- set _bxin = (_bxns.c >= (_bw - _bxfl)) if _bfromright else (_bxns.c < _bxfl) -%}
+            {%- set _bxns.s = _bxns.s ~ ((_bxd | fg(_bxff) | bg(_bfill) | bold) if (_bxh and _bxin) else ((_bxd | fg(_bxef) | bg(th.bar_empty) | bold) if (_bxh and (_bxm or (_bxd != " "))) else (_bxd | bg(th.bar_empty)))) -%}
+            {%- set _bxns.c = _bxns.c + (2 if ((_bxd == "⚡") or (_bxd == "💭")) else 1) -%}
+            {%- set _bxns.i = _bxns.i + 1 -%}
+        {%- endif -%}
+    {%- endfor -%}
+    {{- _bxns.s -}}
+    {#- bar-cells:end -#}
+{%- else -%}
+    {%- set glyphs = ("⚡" if m.fast else "") ~ ("💭" if m.thinking else "") -%}
+    {%- set name = m.short ~ ((" " ~ glyphs) if (m.fast or m.thinking) else "") -%}
+    {%- set eff = m.effort -%}
+    {%- set tag = (" ·" ~ eff) if (eff and (eff != "medium")) else "" -%}
+    {%- set ag = s.agent -%}
+    {%- set agn = "" if (not ag) else (ag if ((ag | length) <= 8) else (ag[0:7] ~ "…")) -%}
+    {%- set sn = s.name -%}
+    {{- name ~ (tag | dim) ~ ((" " ~ agn) if ag else "") ~ (" " if sn else "") ~ ((sn if sn else "") | bold) -}}
+{%- endif -%}

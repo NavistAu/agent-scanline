@@ -13,6 +13,7 @@ Run `mise install` if a required tool version is missing.
 - `cargo build --release` — optimized binary (LTO, strip, size-optimized)
 - `cargo test` — run all tests
 - `cargo test <test_name>` — run a single test (e.g. `cargo test statusline_width_reserves_claude_code_inset`)
+- `scripts/fmt-templates.sh` — reformat `src/templates/*.jinja` (djlint, pinned, via `uvx`); `--check` to verify only. `tests/templates_fmt_test.rs` runs the check when `uvx` is reachable and skips otherwise.
 
 Tests live in `tests/` as integration tests against the `claude_scanline` library crate.
 
@@ -333,7 +334,7 @@ it). The prototype-then-propose approach validated itself in under a day
 for the half comb accepted.
 
 **Parent, not default** (2026-09-03, glyph-alignment revision, operator
-decision): `expr_git_changes`'s clean-tree fallback and `expr_git_branch`'s
+decision): `git_changes.jinja`'s clean-tree fallback and `git_branch.jinja`'s
 new `(parent)` parenthetical (see "Native widgets" above) both switched
 from the `_default` pair to the `_parent` pair — `git.branch_parent`/
 `git.lines_added_parent`/`git.lines_removed_parent` — so the delta and the
@@ -342,7 +343,7 @@ parenthetical always agree on which branch they're comparing against.
 **Version gate**: `lines_added_parent`/`lines_removed_parent`/
 `branch_parent` only exist on a daemon build carrying the `lineage` source
 (beachcomber develop, unreleased as of the comb-model-correction batch).
-Against an older daemon those refs simply miss — `expr_git_changes`'s
+Against an older daemon those refs simply miss — `git_changes.jinja`'s
 `| default(0)` guards render the delta fallback blank rather than erroring,
 the same as any other comb miss (see the failure table below). This
 resolves itself at the existing 0.10.0 release gate (see the handover); no
@@ -398,6 +399,34 @@ plan Task 2: there is no `<widgets-auto/>` candidate list to build (no
 no `materialise::record_observed_ttls` step; both were plugin-subsystem
 machinery with nothing left to feed them.
 
+**Where the templates live**: one file per primitive under
+`src/templates/<field>.jinja` (plus `src/templates/gitstats.sh` for the
+script provider), pulled into `materialise.rs` with `include_str!` and
+emitted VERBATIM into `10-scanline.toml` — so what a user reads inside the
+`"""` strings is byte-for-byte the file in this repo, and the carve-out's
+byte comparison and the emitter read the same source. There is **no
+splicing**: a template is a static file, not a format string (the old
+`@EXE@` marker went with the last `exec()` call, and with it the `exe`
+parameter on `generate`/`generated_virtual_stanza`/`TemplateEngine`).
+`scripts/fmt-templates.sh` is the formatter — djlint at a pinned version
+via `uvx`, `--profile=jinja --no-function-formatting --no-set-formatting`;
+`--check` is the CI/test mode. Because `eval` compiles one standalone
+expression with no loader, a template cannot `{% include %}` anything, so a
+shared fragment is **denormalised** — copied into every file that needs it,
+fenced by `{#- <name>:begin -#}` … `{#- <name>:end -#}` jinja comments and
+parameterised through plain locals the call site sets just above it
+(`_b…` for `bar-cells`, `_u…`/`_t…`/`_p…`/`_s…`/`_d…` for the rest), which
+is what lets each copy stay literally identical. `tests/templates_fmt_test.rs`
+guards all of it: it extracts every fenced copy and asserts they match
+(modulo leading whitespace — djlint indents a block to its nesting depth,
+which is render-neutral), pins the per-block copy census, pins the file set
+against the twelve primitives, and re-runs the formatter in check mode when
+`uvx` is reachable (skipping with a printed note when it isn't). One
+construct is banned by that formatter and must not come back: an untrimmed
+`{%- if x %} {% endif -%}` whose payload is the literal space between the
+tags — djlint splits it across lines, turning the space into a newline plus
+an indent. Write `{{- (" " if x else "") -}}` instead.
+
 **Generated defaults (spec §3.3a, `materialise::generate_virtual_block` +
 `generated_virtual_stanza`)**: alongside the gitstats stanza,
 `materialise::generate` writes a `[providers.scanline.virtual]` block —
@@ -418,7 +447,7 @@ prototype provider" above). **The contract is uniform width-deferral**:
 all twelve reference `widget.width` and therefore all take the §3.1
 deferred path — including the five (`git_changes`, `git_branch`,
 `claude_changes`, `cache_hit`, `cache_churn`) whose own rendering doesn't
-depend on the width and only bind it as an unused `SET_DEFER` marker
+depend on the width and only bind it as an unused `defer`-block marker
 (`cwd` is NOT in that five — it reads `widget.width` for real, to decide
 whether the un-elided path form fits). This isn't
 tidiness, it's the correctness property: a *non*-deferred default would
@@ -456,7 +485,7 @@ poll backoff for child collection rather than spawn cost. 2026-09-03 they
 went **pure jinja**, which closed that gap: the coloured-string primitives
 became one `~`-joined chain of `(segment | fg(colour))` per row, and the
 bars/sparkline a `{%- for -%}` emitting one styled cell per column
-(`materialise::BAR_CELLS` reproduces `widgets::bar::paint_bar`'s cell
+(the `bar-cells` template block reproduces `widgets::bar::paint_bar`'s cell
 rules). This works because a widget's fragment is ANSI text parsed back
 into cells by `ansi::parse_fragment` either way — an expression only has
 to produce a string that PARSES to the same cells, not the same bytes —

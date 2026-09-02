@@ -1,0 +1,116 @@
+{#- rate-preamble:begin -#}
+{%- set w = widget.width -%}
+{%- set th = scanline.theme -%}
+{%- set r = scanline.rate -%}
+{%- set fh = r.five_hour -%}
+{%- set sd = r.seven_day -%}
+{%- set fp = (fh.used_pct | float) if fh else 0.0 -%}
+{%- set fr = [0, ((fh.resets_at if fh else 0) - scanline.now)] | max -%}
+{%- set sp = (sd.used_pct | float) if sd else 0.0 -%}
+{%- set sr = [0, ((sd.resets_at if sd else 0) - scanline.now)] | max -%}
+{%- set avail = [0, w - 6] | max -%}
+{%- set lw = avail // 2 -%}
+{%- set rw = avail - lw -%}
+{%- set ftp = (18000 - ([fr, 18000] | min)) / 18000 * 100 -%}
+{%- set stp = (604800 - ([sr, 604800] | min)) / 604800 * 100 -%}
+{%- set fmk = [([0, (lw - ((ftp / 100 * lw) | round | int))] | max), ([0, lw - 1] | max)] | min -%}
+{%- set fpl = (("%.0f" | format(fp)) ~ "%") | length -%}
+{%- set fst = [0, ([0, lw - 1] | max) - fpl] | max -%}
+{%- set fcol = (lw > 0) and (ftp > 0) and (fmk >= fst) and (fmk < (fst + fpl)) -%}
+{%- set smk = [([0, (lw - ((stp / 100 * lw) | round | int))] | max), ([0, lw - 1] | max)] | min -%}
+{%- set spl = (("%.0f" | format(sp)) ~ "%") | length -%}
+{%- set sst = [0, ([0, lw - 1] | max) - spl] | max -%}
+{%- set scol = (lw > 0) and (stp > 0) and (smk >= sst) and (smk < (sst + spl)) -%}
+{#- rate-preamble:end -#}
+{%- set alignleft = scol if r.overage else (fcol or scol) -%}
+{%- set _dp = sp -%}
+{%- set _dr = sr -%}
+{%- set _dtp = stp -%}
+{%- set _dl = "7D" -%}
+{#- dual-bar:begin -#}
+{%- set rp = 100 - _dtp -%}
+{%- set _up = _dp -%}
+{%- set _utp = _dtp -%}
+{#- usage-color:begin -#}
+{%- set _uxr = [[0, (100 - _utp) / 100] | max, 1] | min -%}
+{%- set _uxg = 10 * _uxr -%}
+{%- set _uxw = 20 * _uxr -%}
+{%- set _uxd = _up - _utp -%}
+{%- set ucol = th.green if ((_uxd | abs) < _uxg) else ((th.orange if (_uxd < _uxw) else th.red) if (_uxd > 0) else (th.cyan if (_uxd > (0 - _uxw)) else th.purple)) -%}
+{#- usage-color:end -#}
+{%- set lfill = ((_dp / 100 * lw) | round | int) -%}
+{%- set mk = [([0, (lw - ((_dtp / 100 * lw) | round | int))] | max), ([0, lw - 1] | max)] | min -%}
+{%- set hasmk = (lw > 0) and (_dtp > 0) -%}
+{%- set ps = ("%.0f" | format(_dp)) ~ "%" -%}
+{%- set psl = (" " ~ ps) if ((ps | length) == 2) else ps -%}
+{%- set lpad = [0, ([0, lw - 1] | max) - (ps | length)] | max -%}
+{%- set lpadl = [0, ([0, lw - 1] | max) - (psl | length)] | max -%}
+{%- set ltext = (" " ~ psl ~ (" " * lpadl)) if alignleft else ((" " * lpad) ~ ps ~ " ") -%}
+{%- set tcol = th.green if rp < 20 else (th.yellow if rp < 50 else (th.orange if rp < 80 else th.red)) -%}
+{%- set rfill = ((_dtp / 100 * rw) | round | int) -%}
+{%- set _tr = _dr -%}
+{#- time-str:begin -#}
+{%- set _txd = _tr // 86400 -%}
+{%- set _txh = (_tr % 86400) // 3600 -%}
+{%- set _txm = (_tr % 3600) // 60 -%}
+{%- set _tts = (_txd ~ "d" ~ _txh ~ "h") if _txd > 0 else ((_txh ~ "h" ~ _txm ~ "m") if _txh > 0 else (_txm ~ "m")) -%}
+{#- time-str:end -#}
+{%- set rtext = " " ~ _tts ~ (" " * ([0, ([0, rw - 1] | max) - (_tts | length)] | max)) -%}
+{%- set _bw = lw -%}
+{%- set _bfilled = lfill -%}
+{%- set _bfill = ucol -%}
+{%- set _bfromright = true -%}
+{%- set _bmk = mk if hasmk else lw -%}
+{%- set _bmc = "▏" -%}
+{%- set _bmfg = "" -%}
+{%- set _btext = ltext -%}
+{%- set _blfg = th.bar_label_fg -%}
+{#- bar-cells:begin -#}
+{%- set _bxfl = [_bfilled, _bw] | min -%}
+{%- set _bxns = namespace(s="", c=0, i=0) -%}
+{%- for _bxz in range(_bw) -%}
+    {%- if _bxns.c < _bw -%}
+        {%- set _bxc = _btext[_bxns.i:_bxns.i + 1] -%}
+        {%- set _bxh = _bxc != "" -%}
+        {%- set _bxm = _bxns.c == _bmk -%}
+        {%- set _bxd = _bmc if (_bxm and _bxh) else (_bxc if _bxh else " ") -%}
+        {%- set _bxff = _bmfg if (_bxm and (_bmfg != "")) else th.bar_dark_fg -%}
+        {%- set _bxef = _bmfg if (_bxm and (_bmfg != "")) else _blfg -%}
+        {%- set _bxin = (_bxns.c >= (_bw - _bxfl)) if _bfromright else (_bxns.c < _bxfl) -%}
+        {%- set _bxns.s = _bxns.s ~ ((_bxd | fg(_bxff) | bg(_bfill) | bold) if (_bxh and _bxin) else ((_bxd | fg(_bxef) | bg(th.bar_empty) | bold) if (_bxh and (_bxm or (_bxd != " "))) else (_bxd | bg(th.bar_empty)))) -%}
+        {%- set _bxns.c = _bxns.c + (2 if ((_bxd == "⚡") or (_bxd == "💭")) else 1) -%}
+        {%- set _bxns.i = _bxns.i + 1 -%}
+    {%- endif -%}
+{%- endfor -%}
+{{- _bxns.s -}}
+{#- bar-cells:end -#}
+{{- (("  " ~ _dl ~ "  ") | fg(th.bar_label_fg) | bg(th.bar_empty) | bold) -}}
+{%- set _bw = rw -%}
+{%- set _bfilled = rfill -%}
+{%- set _bfill = tcol -%}
+{%- set _bfromright = false -%}
+{%- set _bmk = rw -%}
+{%- set _bmc = "▏" -%}
+{%- set _bmfg = "" -%}
+{%- set _btext = rtext -%}
+{%- set _blfg = th.bar_label_fg -%}
+{#- bar-cells:begin -#}
+{%- set _bxfl = [_bfilled, _bw] | min -%}
+{%- set _bxns = namespace(s="", c=0, i=0) -%}
+{%- for _bxz in range(_bw) -%}
+    {%- if _bxns.c < _bw -%}
+        {%- set _bxc = _btext[_bxns.i:_bxns.i + 1] -%}
+        {%- set _bxh = _bxc != "" -%}
+        {%- set _bxm = _bxns.c == _bmk -%}
+        {%- set _bxd = _bmc if (_bxm and _bxh) else (_bxc if _bxh else " ") -%}
+        {%- set _bxff = _bmfg if (_bxm and (_bmfg != "")) else th.bar_dark_fg -%}
+        {%- set _bxef = _bmfg if (_bxm and (_bmfg != "")) else _blfg -%}
+        {%- set _bxin = (_bxns.c >= (_bw - _bxfl)) if _bfromright else (_bxns.c < _bxfl) -%}
+        {%- set _bxns.s = _bxns.s ~ ((_bxd | fg(_bxff) | bg(_bfill) | bold) if (_bxh and _bxin) else ((_bxd | fg(_bxef) | bg(th.bar_empty) | bold) if (_bxh and (_bxm or (_bxd != " "))) else (_bxd | bg(th.bar_empty)))) -%}
+        {%- set _bxns.c = _bxns.c + (2 if ((_bxd == "⚡") or (_bxd == "💭")) else 1) -%}
+        {%- set _bxns.i = _bxns.i + 1 -%}
+    {%- endif -%}
+{%- endfor -%}
+{{- _bxns.s -}}
+{#- bar-cells:end -#}
+{#- dual-bar:end -#}

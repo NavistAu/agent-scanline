@@ -469,9 +469,7 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
     let dir = tempfile::TempDir::new().unwrap();
     let conf_d = dir.path().join("conf.d");
     std::fs::create_dir_all(&conf_d).unwrap();
-    let exe = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
     let content = materialise::generate(
-        &exe,
         &std::collections::BTreeSet::new(),
         &std::collections::BTreeSet::new(),
     );
@@ -483,7 +481,7 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
     // (Task 3) — populate it so the expression actually reaches the colour
     // filter that fails, instead of evaluating to an empty string.
     let mut source = source_with_branch();
-    let templates = engine_for(dir.path()).with_exe(exe);
+    let templates = engine_for(dir.path());
 
     // EVERY generated default references `widget.width` (the generated-default
     // contract — see `materialise`'s module doc), so `resolve` answers
@@ -548,9 +546,7 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
         ),
     )
     .unwrap();
-    let mismatched = engine_for(edited.path()).with_exe(std::path::PathBuf::from(
-        "/nonexistent/claude-scanline-bogus",
-    ));
+    let mismatched = engine_for(edited.path());
     let mut binder = CombBinder {
         values: &values,
         local,
@@ -572,11 +568,13 @@ fn user_authored_copy_of_a_generated_default_is_loud() {
     // Asserted at `resolve_deferred` because every generated default now
     // references `widget.width` — see the sibling test above.
     let dir = tempfile::TempDir::new().unwrap();
-    let exe = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
-    let expr = materialise::generated_virtual_stanza("scanline", "git_branch", &exe).unwrap();
+    let expr = materialise::generated_virtual_stanza("scanline", "git_branch").unwrap();
     let mut table = toml::value::Table::new();
     let mut virt = toml::value::Table::new();
-    virt.insert("git_branch".to_string(), toml::Value::String(expr));
+    virt.insert(
+        "git_branch".to_string(),
+        toml::Value::String(expr.to_string()),
+    );
     let mut scanline = toml::value::Table::new();
     scanline.insert("virtual".to_string(), toml::Value::Table(virt));
     let mut providers = toml::value::Table::new();
@@ -594,7 +592,7 @@ fn user_authored_copy_of_a_generated_default_is_loud() {
     // actually reach the colour filter that fails for this to prove anything
     // about provenance rather than about an unresolved ref.
     let mut source = source_with_branch();
-    let templates = engine_for(dir.path()).with_exe(exe);
+    let templates = engine_for(dir.path());
     let mut binder = CombBinder {
         values: &values,
         local,
@@ -621,11 +619,7 @@ fn daemon_unavailable_falls_through_to_the_native_not_blank() {
     let dir = tempfile::TempDir::new().unwrap();
     let conf_d = dir.path().join("conf.d");
     std::fs::create_dir_all(&conf_d).unwrap();
-    // A real exe: an outage — not a bogus exec() spawn failure — is what
-    // must trigger the fallback here.
-    let exe = std::env::current_exe().unwrap();
     let content = materialise::generate(
-        &exe,
         &std::collections::BTreeSet::new(),
         &std::collections::BTreeSet::new(),
     );
@@ -634,7 +628,7 @@ fn daemon_unavailable_falls_through_to_the_native_not_blank() {
     let values = values_with_branch();
     let local = collect::put_payload(&values, "", &AppConfig::default());
     let mut source = UnavailableSource;
-    let templates = engine_for(dir.path()).with_exe(exe);
+    let templates = engine_for(dir.path());
     let mut binder = CombBinder {
         values: &values,
         local,
@@ -762,9 +756,7 @@ fn deferred_generated_default_falls_back_to_the_native_in_its_reserved_rect() {
     let dir = tempfile::TempDir::new().unwrap();
     let conf_d = dir.path().join("conf.d");
     std::fs::create_dir_all(&conf_d).unwrap();
-    let bogus = std::path::PathBuf::from("/nonexistent/claude-scanline-bogus");
     let content = materialise::generate(
-        &bogus,
         &std::collections::BTreeSet::new(),
         &std::collections::BTreeSet::new(),
     );
@@ -773,7 +765,7 @@ fn deferred_generated_default_falls_back_to_the_native_in_its_reserved_rect() {
     let values = ScanlineValues::default();
     let local = collect::put_payload(&values, "", &AppConfig::default());
     let mut source = MapSource::default();
-    let templates = engine_for(dir.path()).with_exe(bogus);
+    let templates = engine_for(dir.path());
 
     // `scanline.context_bar` is width-deferred, so this exercises
     // `resolve_deferred`'s carve-out, not `resolve`'s.
