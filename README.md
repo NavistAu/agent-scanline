@@ -8,7 +8,7 @@ By default, two rows:
 
 - **Context bar** — context window usage percentage, plus the model name (or a per-model quota bar, when the current model has its own weekly quota meter).
 - **Rate limits** — 5-hour / 7-day usage bars with a pace marker, or an overage countdown bar once the 5-hour window is spent.
-- **Git** — diff stats and a dirty dot, plus branch name, ahead/behind counts, and a worktree indicator.
+- **Git** — diff stats and a dirty dot (or, on a clean tree, a dim branch-vs-default-branch delta), plus branch name, ahead/behind counts, and a worktree indicator. Backed by comb's own `git` provider plus a small `gitstats` provider scanline generates for the one thing comb doesn't have yet (the worktree name) — see [Value reference](#value-reference).
 - **Workspace** — lines changed, the active tool (with a spinner) and running-agent count, and the project path — tracking the actual file being edited (the *activity locus*), not just the shell's cwd, so branch work in a worktree via absolute paths still shows the right place.
 - **API status** — an hourly incident sparkline plus claude.ai/API/CLI component status.
 
@@ -201,13 +201,16 @@ consumer that evaluates it — no Rust change, no rebuild:
 ```toml
 # ~/.config/beachcomber/conf.d/20-mine.toml
 [providers.scanline.virtual]
-git_branch = "{{ exec(\"/path/to/claude-scanline\", \"render\", \"span\", \"--fg\", \"#ff00ff\", \"--bold\", \"on \" ~ scanline.git.branch, timeout_ms=1000) }}"
+git_branch = "{{ exec(\"/path/to/claude-scanline\", \"render\", \"span\", \"--fg\", \"#ff00ff\", \"--bold\", \"on \" ~ (git.branch | default(\"\")), timeout_ms=1000) }}"
 ```
 
-The expression is beachcomber's usual `{{ }}` syntax (`comb eval` syntax) —
+The expression is beachcomber's usual `{{ }}` syntax (`comb eval` syntax).
 `scanline.*` refs resolve straight from scanline's own last-published
-values, no round trip needed, so this keeps working even if the beachcomber
-daemon is down. A bar-shaped override that needs to know its own solved
+values, no round trip needed, so those keep working even if the beachcomber
+daemon is down; `git.*` (as used above — git isn't published under
+`scanline.*` at all, see [Session keying](#session-keying)) and any other
+provider's refs are ordinary daemon fetches, so an override that reads them
+needs the daemon up. A bar-shaped override that needs to know its own solved
 width binds `widget.width` (e.g. `{%- set w = widget.width -%}`); scanline
 detects that reference and defers evaluating the field until after layout
 solves, so it paints to exactly the right cell count. An override that
@@ -237,20 +240,41 @@ reference.
 
 ## Session keying
 
-scanline publishes its values under two beachcomber coordinates every
-render: a session-keyed slot (so concurrent sessions sharing one directory
-don't clobber each other) and a pathless "latest" mirror (what a plugin
-provider or any other session-agnostic consumer reads). To read one
-session's exact slice from another tool or terminal:
+Every render publishes scanline's own facts into beachcomber under two
+comb coordinates, split by semantics rather than mirrored as a "latest"
+copy:
+
+- **Session-relevant data** (context, model, session identity, workspace,
+  vim mode, messages, cache, pr/remote-session info, the raw stdin string)
+  goes to a session-keyed slot, `put --path "<project-dir>#<session-id>"`,
+  so concurrent sessions sharing one directory don't clobber each other.
+- **Genuinely global data** — the 5h/7d rate windows, API status, and the
+  resolved `[colors]` theme — goes to a separate, pathless put. It's not a
+  mirror of the session data kept alive for a session-blind reader; it's a
+  smaller payload of only the fields that are actually global, account- or
+  config-level facts.
+
+**git isn't part of either put.** scanline never publishes `scanline.git.*`
+— comb's own built-in `git` provider owns path-keyed git facts directly
+(its gitdir resolver already handles linked worktrees), so read `git.*`
+straight from comb instead of looking for it under `scanline.*`.
+
+### Reading scanline's data from comb
 
 ```sh
-comb get scanline.stdin --path "<project-dir>#<session-id>"   # exact session
-comb get scanline.stdin                                        # latest writer, any session
+comb get scanline.context.used_pct --path "<project-dir>#<session-id>"   # session data — exact session, required
+comb get scanline.rate.five_hour                                         # global data — pathless, no session needed
+comb get git.branch --path "<project-dir>"                               # git — comb's own provider, not scanline's put at all
 ```
+
+A pathless `get` for a session-only field (e.g. `scanline.context.used_pct`
+with no `--path`) misses — that data was never put pathless. Conversely, a
+path-scoped `get` for a global field (e.g. `scanline.rate.five_hour --path
+"..."`) also misses — the global put only ever writes the pathless slot.
 
 ## Value reference
 
-Every fact a render gathers before painting (`collect::collect`'s `ScanlineValues`), by `scanline.<path>`. The six built-in widgets consume most of these directly; a handful have no default widget and exist as raw facts for a hand-written widget or `<text>` template (see [Writing a widget](#writing-a-widget)) to reference instead:
+Every fact a render gathers before painting (`collect::collect`'s `ScanlineValues`), by `scanline.<path>`. The built-in widgets consume most of these directly; a handful have no default widget and exist as raw facts for a hand-written widget or `<text>` template (see [Writing a widget](#writing-a-widget)) to reference instead:
 
 | Path | Meaning |
 |---|---|
@@ -267,7 +291,7 @@ Every fact a render gathers before painting (`collect::collect`'s `ScanlineValue
 | `scanline.session.color_source` | Where `color` came from: `"color"` (a known `/color` name, `follow` mode) or `"hash"` (the session-id hash). |
 | `scanline.rate.five_hour` / `.seven_day` | 5-hour/7-day rate-limit windows (`used_pct`, `resets_at`). |
 | `scanline.rate.overage` / `.overage_amount` | Whether the 5-hour window is spent, and the balance/spend amount shown instead. |
-| `scanline.git.*` | Branch, ahead/behind, dirty/modified/added/deleted/untracked counts, diff line counts, worktree name. |
+| *(no `scanline.git.*`)* | Git data isn't published under `scanline.*` at all (comb-model-correction plan Task 1/3) — comb's own built-in `git` provider owns it (`git.branch`, `git.ahead`, `git.lines_added`, ...); a `gitstats` provider scanline generates supplies the one thing comb still lacks, `gitstats.worktree`. See [Overriding a widget's rendering](#overriding-a-widgets-rendering) for how the built-in `git_changes`/`git_branch` widgets reference them. |
 | `scanline.workspace.*` | Project root, display path, subdir, lines changed, active tool, running-agent count. |
 | `scanline.api_status.components` / `.incidents` | Anthropic statuspage component states and hourly incidents. |
 | `scanline.vim_mode` | Vim mode indicator, when known. |

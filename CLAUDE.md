@@ -132,23 +132,38 @@ registry, which clones the slice of `ScanlineValues` it needs. The revision
 five aggregate widgets into eleven independently placeable, styleable,
 overridable primitives — one Rust struct per row, no more 2-row fused
 paints:
-- `scanline.session_bar` — full-height session-colour accent bar (`align-self: stretch`; not a 1-row primitive like the other ten)
+- `scanline.session_bar` — full-height session-colour accent bar (`align-self: stretch`; not a 1-row primitive like the rest)
 - `scanline.context_bar` — context window usage bar
 - `scanline.model` — model name/quota bar (fast/thinking glyphs, effort tag, agent/session name)
 - `scanline.rate_5h` / `scanline.rate_7d` — 5-hour / 7-day rate-limit bars, or the overage countdown bar (5H slot only)
-- `scanline.git_changes` — diff stats + dirty dot
+- `scanline.cwd` — project path + subdir
 - `scanline.git_branch` — branch name + ahead/behind + worktree indicator
 - `scanline.claude_changes` — `+N -N`, active tool spinner, running-agent count
-- `scanline.cwd` — project path + subdir
+- `scanline.git_changes` — diff stats + dirty dot, or (clean working tree) a dim `⎇ +N -N` branch-vs-default-branch delta — see "gitstats prototype provider" below
 - `scanline.api_sparkline` — hourly incident sparkline
 - `scanline.api_status` — claude.ai/API/CLI component status
-- `scanline.vim_mode` — vim mode indicator, `OVERAGE` when rate-limited (outside the eleven primitives — single-purpose already, no decomposition needed)
+- `scanline.vim_mode` — vim mode indicator, `OVERAGE` when rate-limited (outside the twelve row primitives below — single-purpose already, no decomposition needed)
 - `scanline.messages` — up to two notification lines (same as `vim_mode`)
+- `scanline.cache` — prompt-cache hit rate + churn from the transcript's most recent usage block (comb-model-correction plan Task 4); not placed in the default layout, add `<widget src="scanline.cache"/>` to place it
 
-The default `layout.html` recomposes the ten row primitives (plus
-`session_bar`) back into the original two-row look; the legacy golden
-captures are unchanged and still assert cell-for-cell equality against
-that recomposition at all eight widths.
+The revision decomposed the original five aggregate widgets into eleven of
+the primitives above (everything except `vim_mode`/`messages`, which
+predate the decomposition as already-single-purpose widgets); the
+comb-model-correction batch's Task 4 added a twelfth, `scanline.cache` —
+same primitive shape (native + generated default), not part of the
+original decomposition.
+
+The default `layout.html` recomposes ten of the row primitives (plus
+`session_bar`; `cache` isn't placed by default — see above) into the
+original two-row look, re-paired by the comb-model-correction batch's Task
+5: `cwd` and `claude_changes` swapped columns, so `cwd`/`git_branch` now
+share the long, flex-grow identity column and `claude_changes`/`git_changes`
+share the short, content-sized stats column — long pairs with long, short
+with short, in place of the revision's original `git_changes`/`git_branch`
+(stats paired with identity) and `claude_changes`/`cwd` (identity paired
+with stats) columns. The legacy golden captures were regenerated to match
+this re-pairing and now assert cell-for-cell equality against it (not the
+original pairing) at all eight widths.
 
 `widgets/bar.rs` holds the shared bar-painting primitive (also what
 `render_cli.rs`'s `render bar` shells out to — see below); `timeutil.rs`
@@ -157,38 +172,62 @@ pure time helper shared between a widget (`api_status`) and `collect.rs` —
 kept out of `widgets/` so `collect.rs` never needs to import from the
 widget layer.
 
-### Plugin widgets (`comb.rs`, `comb_config.rs`, `template.rs`, `bind.rs`, `plugins.rs`, `materialise.rs`)
+### Comb integration (`comb.rs`, `comb_config.rs`, `template.rs`, `bind.rs`, `materialise.rs`)
 
-Plan 2 wires every `<widget>`, `<text>`, and `<widgets-auto/>` through
+Plan 2 wires every `<widget>` and `<text>` through
 [beachcomber](https://beachcomber.sh) (`comb`), a daemon that caches shell
 environment state, instead of hardcoded columns. The 2026-09-01 revision
 (`docs/superpowers/specs/2026-09-01-widget-platform-revision-comb-first.md`)
-made this comb-first: a comb virtual field of a widget's exact name now
-wins over the native, not the other way around.
+made this comb-first: a comb virtual field of a widget's exact name wins
+over the native, not the other way around.
+
+The comb-model-correction batch (2026-09-02/03,
+`docs/superpowers/plans/2026-09-02-comb-model-correction.md`) left that
+resolution order untouched but **decommissioned the plugin
+discovery/provider subsystem** (Task 2): `plugins.rs` is deleted, along
+with the generated `[providers.<plugin>]` stanzas it fed and the
+`<widgets-auto/>` markup tag — a layout that still contains
+`<widgets-auto/>` now gets a positioned, actionable parse error
+(`markup.rs`) instead of silently doing nothing. A plugin now
+self-onboards via its own beachcomber `conf.d` drop-in (typically one
+virtual field `exec()`-ing a small script) and is placed by name in
+`layout.html`, exactly like any other `src` — there is no scanline-side
+discovery or registration left to hook into. README's "Writing a widget"
+section documents the pattern, built around the
+`chronoclaude.last_activity` worked example
+(`~/.config/claude-scanline/examples/chronoclaude-last-activity` +
+`~/.config/beachcomber/conf.d/20-chronoclaude.toml`) — the reference
+example the decommissioned discovery shim became.
 
 **§3.1 resolution order** — `CombBinder::resolve` tries, in order, for
 every `<widget src="NAME">`:
 1. **Virtual field** — a comb virtual field named `NAME` (two-segment srcs
-   only; a deeper src like a Complex plugin's `p.widgets.clock` has no
+   only; a deeper, nested provider field like `p.sub.field` has no
    expressible virtual name and skips straight to step 2). Evaluated
    widget-grade (`TemplateEngine::render_widget`, not `render` —
    fragment-parsed so SGR colour survives, unlike a `<text>` template's
    ESC-stripping `sanitize_text`), through the same `libbeachcomber::eval`
    front half `<text>` templates use. An expression referencing
    `widget.width` (a scanline-supplied eval-context binding that shadows
-   any provider literally named `widget` — `widget` is therefore a
-   reserved provider name alongside `scanline`/`env`/`cache`, enforced by
-   `plugins::RESERVED`) can't evaluate until the flexbox solve has run, so
-   it binds a native-measuring placeholder now (`widgets::deferred::DeferredWidget`)
-   and defers to a post-solve, pre-paint pass (`render.rs`, capped at once,
-   same philosophy as the tier-2 `@container` pass). A user-authored
-   override that fails to evaluate is a positioned load error (loud, spec
-   §7) — **except** a scanline-*generated, unmodified* default (§3.3a's
-   carve-out: same provenance — winning definition came from
-   `10-scanline.toml` itself — and byte-equal to what `materialise` would
-   generate), which falls through to step 3 silently on an environmental
-   failure (a moved binary, not a down daemon — generated defaults exec
-   locally and don't need one).
+   any provider literally named `widget` — `is_widget_key`, `template.rs`,
+   filters every `widget.*` key out of the daemon fetch closure so it's
+   never forwarded as a real fetch) can't evaluate until the flexbox solve
+   has run, so it binds a native-measuring placeholder now
+   (`widgets::deferred::DeferredWidget`) and defers to a post-solve,
+   pre-paint pass (`render.rs`, capped at once, same philosophy as the
+   tier-2 `@container` pass). A user-authored override that fails to
+   evaluate is a positioned load error (loud, spec §7) — **except** a
+   scanline-*generated, unmodified* default (§3.3a's carve-out: same
+   provenance — winning definition came from `10-scanline.toml` itself —
+   and byte-equal to what `materialise` would generate), which falls
+   through to step 3 silently on an environmental failure. What counts as
+   "environmental" widened with comb-model-correction plan Task 3: a moved
+   binary always did; a down daemon now does too, but *only* for the two
+   generated defaults that fetch real comb refs (`git_changes`/
+   `git_branch` — see "gitstats prototype provider" below) — the other
+   nine reference only `scanline.*`, resolved in-process, so a down daemon
+   was never their failure mode. See the failure table below for the exact
+   mechanism.
 2. **comb data** — the pre-revision shape ladder over a daemon `get`,
    **except the `scanline` namespace**: `bind.rs`'s `CombBinder::resolve`
    never runs step 2 for a `scanline.*` src, because that would read
@@ -231,34 +270,79 @@ every `<widget src="NAME">`:
   other ref fetches via `Source`. `from_config` additionally records, per
   `(provider, field)`, whether the winning definition's file was exactly
   the generated `10-scanline.toml` — the provenance half of §3.1's
-  loud-failure carve-out.
+  loud-failure carve-out. **Comb-model-correction plan Task 3**: the
+  widget-grade fetch closure (`eval_widget`) now distinguishes a genuine
+  `Fetch::Miss` (still silently falsy, exactly as before — the ref simply
+  isn't there) from `Fetch::Unavailable` (no daemon, or a transport
+  failure) — the latter fails the eval outright with an `Err`, so §3.1's
+  carve-out can catch it and fall the widget through to the native. Before
+  this fix a down daemon made every `git.*`/`gitstats.*` ref evaluate
+  falsy and the generated git widgets silently rendered blank instead of
+  falling back.
 - **`bind.rs`** — `bind()` resolves every `<widget src>` per §3.1's order
-  above, renders every `<text>` template, and expands every
-  `<widgets-auto/>`, all before the cascade runs (the cascade needs to
-  know which widgets collapsed). `NativeBinder` reproduces plan 1 exactly
-  (natives only, no daemon, nothing ever defers) — still used by plan 1's
-  own tests. `CombBinder` is the full §3.1 path; `Origin::Plugin` (a
-  provider in `state.sources`) vs. `Origin::Comb` (anything else,
-  including a user's hand-written provider) is still recorded for the
-  debug line, now alongside `WidgetKind::Renderable`'s two sources
-  (virtual-field hit vs. plugin/user comb-data hit).
-- **`plugins.rs`** — `discover()` probes `~/.claude/plugins/installed_plugins.json`
-  entries plus `$XDG_CONFIG_HOME/claude-scanline/widgets/<name>/` drop-ins
-  for two widget-executable contracts (`scanline`/Complex before
-  `statusline`/Simple, first hit wins; must be a regular, executable file
-  starting `#!`).
+  above and renders every `<text>` template, all before the cascade runs
+  (the cascade needs to know which widgets collapsed). There is no more
+  `<widgets-auto/>` to expand — comb-model-correction plan Task 2 deleted
+  the tag along with the discovery subsystem that fed it; a layout still
+  containing it now gets a positioned parse error instead (`markup.rs`).
+  `NativeBinder` reproduces plan 1 exactly (natives only, no daemon,
+  nothing ever defers) — still used by plan 1's own tests. `CombBinder` is
+  the full §3.1 path; `Origin` now has just two variants, `Comb` (fetched
+  from comb — a virtual field, or any user's/comb's own hand-written
+  provider) and `Fallback` (a native, from memory, never comb) — recorded
+  for the debug line alongside `WidgetKind::Renderable`'s hit source.
+  `Origin::Plugin` existed only to distinguish a discovered-plugin comb hit
+  from any other and was deleted with `plugins.rs`.
 - **`materialise.rs`** — `generate()`/`resync_if_needed()` write
-  `<beachcomber config dir>/conf.d/10-scanline.toml`, one
-  `[providers.<name>]` legacy-flat-shape stanza per discovered
-  `WidgetSource`, plus (since the revision) a `[providers.scanline.virtual]`
-  block of default expressions for the ten row primitives — see
-  "Generated defaults" below. Skips any provider name the user's own
-  `config.toml` already defines; for virtual fields the skip is wider —
-  any name defined in `config.toml` OR any conf.d file other than the
-  generated `10-scanline.toml` itself (`user_virtual_fields_excluding`).
-  Resync runs at most once per
-  render, in `main.rs`, **before** comb is contacted — see "Ordering"
-  below.
+  `<beachcomber config dir>/conf.d/10-scanline.toml`: a `[providers.gitstats]`
+  script-provider stanza (see "gitstats prototype provider" below, skipped
+  entirely when the user's own config already defines that provider name),
+  then a `[providers.scanline.virtual]` block of default expressions for
+  the row primitives (eleven of the twelve — every one except
+  `session_bar` — see "Generated defaults" below), skipping any `(provider,
+  field)` pair already defined in `config.toml` or any other conf.d file
+  (`user_virtual_fields_excluding`). Resync runs at most once per render,
+  in `main.rs`, **before** comb is contacted — see "Ordering" below.
+  Comb-model-correction plan Task 2 deleted everything this module used to
+  do for plugin discovery: the `plugins::discover()`-fed `[providers.<name>]`
+  stanzas, the installed-plugins/dropins fingerprints, and the observed-ttl
+  tracking that fed `<widgets-auto/>`'s candidate list. What remains is
+  exactly the virtual-field default generation, its write/fingerprint/resync
+  machinery, and (Task 3) the gitstats stanza.
+
+**gitstats prototype provider** (`materialise.rs`, comb-model-correction
+plan Task 3): comb's own built-in `git` provider already serves
+branch/ahead/behind/dirty/lines_added/lines_removed/staged/unstaged —
+every workdir-diffstat and branch-metadata field the git widgets need.
+`gitstats` was prototyped as a generated script provider for what comb
+genuinely lacked, per the plan's decisions of record ("prove it as config
+first, then propose it to comb as a built-in field" — rather than asking
+comb to grow the field itself sight unseen). It originally carried two
+things: the branch-vs-default-branch delta (`delta_added`/`delta_removed`)
+and the worktree name. **The delta half was superseded within a day**:
+comb grew a built-in `lineage` source (beachcomber develop `79a0bf6`/
+`2ab5120`) serving `lines_added_default`/`lines_removed_default` directly
+(plus a `_parent` pair, the same delta against the branch's immediate
+parent instead of the default branch) — `expr_git_changes` now reads those
+`git.*` fields directly, and `gitstats` was cut back to its one remaining
+field, `worktree` (comb's gitdir resolver still never surfaces it). The
+prototype-then-propose approach validated itself in under a day for the
+half comb accepted.
+
+**Version gate**: `lines_added_default`/`lines_removed_default` only exist
+on a daemon build carrying the `lineage` source (beachcomber develop,
+unreleased as of this batch). Against an older daemon (e.g. released
+0.9.1) those two refs simply miss — `expr_git_changes`'s `| default(0)`
+guards render the delta fallback blank rather than erroring, the same as
+any other comb miss (see the failure table below). This resolves itself at
+the existing 0.10.0 release gate (see the handover); no separate action
+needed.
+
+Natives are unaffected by any of this: `git::branch_delta` (a local `git
+diff --numstat` against the merge-base) remains the comb-absent floor,
+computed the same way regardless of what comb's `lineage` source does or
+doesn't have. The gitstats shell script mirrors only `worktree`'s parse by
+hand now — the delta logic it used to duplicate is gone.
 
 **Per-kind failure table** (spec §7's `source=`/`error=` fields; `source=`
 in the debug line now also distinguishes `comb-hit` from `fallback`, since
@@ -270,7 +354,7 @@ nothing viable in step 2):
 | Native | Never misses — always available as the step-3 floor. When debug is enabled (runtime: `--verbose`, config `debug`, or `CLAUDE_STATUSLINE_DEBUG` — not a build profile) comb is still probed even when a native is about to be used (`comb_probe=`, `ResolvedWidget::probe`), purely for the debug line; the probe is never awaited for correctness and can't change what gets painted. |
 | Template (comb-data ladder, step 2) | Renders empty for the missing ref; a render never aborts over a fetch miss. A genuinely broken template *expression* (parse/eval error) is different — that surfaces as a positioned `MarkupError` and aborts, since a broken `layout.html` must be visible. |
 | Virtual field (step 1) — user-authored | A definition that exists but fails to evaluate is a positioned load error (loud), exactly like a broken `<text>` template — never silently falls through to the native, which would mask a broken override. |
-| Virtual field (step 1) — scanline-generated, unmodified | Falls through silently to steps 2/3 on an environmental failure (§3.3a's carve-out — provenance-from-`10-scanline.toml` AND byte-equal to what `materialise` would generate). A daemon that is merely down is *not* such a failure — generated defaults evaluate in-process against the local put payload via `exec()`, no daemon round trip needed. |
+| Virtual field (step 1) — scanline-generated, unmodified | Falls through silently to steps 2/3 on an environmental failure (§3.3a's carve-out — provenance-from-`10-scanline.toml` AND byte-equal to what `materialise` would generate). For nine of the eleven generated defaults (everything but `git_changes`/`git_branch`), which reference only `scanline.*` resolved in-process, a daemon that is merely down is *not* such a failure — no daemon round trip is ever made. For `git_changes`/`git_branch` it now IS one (comb-model-correction plan Task 3): those two fetch real `git.*`/`gitstats.*` daemon refs, and `template.rs`'s widget-grade fetch closure fails the eval with `Fetch::Unavailable` (distinct from a genuine `Fetch::Miss`, which stays silently falsy) precisely so a down daemon trips this carve-out and falls back to the native's own in-memory git data, rather than rendering blank. |
 | Widget (any non-native `src`, no virtual field, step 2 miss) | `node.collapsed = true` — the widget disappears from the layout (spec §3 "Collapses"). No partial content, no panic. This is a `<widget>` miss specifically, not a "renderable" miss: `CombBinder::resolve` collapses on `Resolution::Miss` before `resolve_value` ever runs, so a missing value's *kind* (template vs. renderable) is never even determined. |
 
 **Generated file path and precedence**: `<beachcomber config dir>/conf.d/10-scanline.toml`
@@ -283,72 +367,75 @@ The two can't collide on the *same* provider name, though: `generate()`
 skips any name already in `comb_config::user_provider_names()` (top-level
 `config.toml` only) entirely, so the generated file never even declares it.
 
-**Risk (spec §12 item 2)**: `~/.claude/plugins/installed_plugins.json` is a
-Claude Code internal file with no schema guarantee (`version: 2` today) — a
-future shape change silently ends plugin-widget discovery (`plugins.rs`
-degrades to zero plugin sources with a debug line, never panics; natives and
-`scanline.*` templates are unaffected). The fallback when that happens: a
-user places a `[providers.<name>]` block directly in beachcomber's own
-`config.toml` by hand, and references its fields from `layout.html`
-themselves — the same path a user's own hand-written provider always takes,
-since `<widgets-auto/>` only ever auto-places from `state.sources`
-(scanline's own discovery), never from the daemon's provider list.
-
 **Ordering in `main.rs`** (between `collect` and `render`): resync
-(`materialise::resync_if_needed`) runs first, then `CombSource::connect` +
-`put("scanline", …)`, then the `<widgets-auto/>` candidate list is built
-from `state.sources` (a `Complex` source's `.widgets`/`.ttl` are fetched
-here to expand its per-key entries and to seed the next render's ttl
-comparison), then `render` with a `CombBinder`, then
-`materialise::record_observed_ttls`. Resync-before-connect matters because
-writing `10-scanline.toml` makes beachcomber restart itself (its
-`config_watch` self-supervision, 5s poll backstop) — doing the write first
-means the render that changes the plugin set pays the reconnect backoff
-once, and its `put` has the best chance of landing on the new daemon rather
-than one about to restart out from under it.
+(`materialise::resync_if_needed`) still runs first, then `CombSource::connect`,
+then the two puts (`session_payload`/`global_payload` — see "Publish
+split" below), then `render` with a `CombBinder`. Resync-before-connect
+still matters for the same reason it always did: writing
+`10-scanline.toml` makes beachcomber restart itself (its `config_watch`
+self-supervision, 5s poll backstop) — doing the write first means the
+render that changes the generated content pays the reconnect backoff once,
+and its `put` has the best chance of landing on the new daemon rather than
+one about to restart out from under it. What's gone with comb-model-correction
+plan Task 2: there is no `<widgets-auto/>` candidate list to build (no
+`state.sources` to build it from — `plugins.rs`'s discovery is deleted) and
+no `materialise::record_observed_ttls` step; both were plugin-subsystem
+machinery with nothing left to feed them.
 
 **Generated defaults (spec §3.3a, `materialise::generate_virtual_block` +
-`generated_virtual_stanza`)**: alongside the plugin provider stanzas,
+`generated_virtual_stanza`)**: alongside the gitstats stanza,
 `materialise::generate` writes a `[providers.scanline.virtual]` block —
 one default expression per row primitive except `session_bar` (excluded:
 height-dependent, only `widget.width` is ever bound, native-only by
-design), skipping any name the user's own `config.toml` already defines.
-Every expression composes `claude-scanline render bar|spark|span` via
-beachcomber's `exec()` jinja function against bare `scanline.*`/
-`scanline.theme.*` refs — the canonical ref form generated expressions
-use, resolved in-process from the local put payload, never a daemon round
-trip. **The contract is uniform width-deferral**: all ten reference
-`widget.width` and therefore all take the §3.1 deferred path — including
-the four (`git_changes`, `git_branch`, `claude_changes`, `cwd`) whose own
-rendering doesn't depend on the width and only bind it as an unused
-`SET_DEFER` marker. This isn't tidiness, it's the correctness property: a
-*non*-deferred default would bind a plain `RenderableWidget`, whose
-`measure` is the sum of its own painted cells — but several natives
-measure something else on purpose (`GitChangesWidget::measure` returns
-`top.max(bottom)` so the git column's two rows solve to the same width).
-Deferring instead binds `DeferredWidget`, which delegates `measure`
-straight to the native of the same `src`, so layout is native-identical
-by construction for every generated default regardless of what measure
-rule the native has now or grows later — paint is the only thing the
-expression owns. The one ref-naming exception: an expression whose first
-two segments spell its *own* enclosing field (`scanline.model.…` inside
-the `scanline.model` expression, `scanline.api_status.…` inside
-`scanline.api_status`) would otherwise recurse into itself and die with
-"virtual field cycle detected" — those two self-references use a
-`cache.` prefix (`cache.scanline.model.short`) instead, a `Ref::CacheField`
-documented as bypassing virtual-field routing; scanline's own engine still
-answers it in-process (`template.rs`'s `is_scanline_key`) so nothing
-actually changes except which resolution rule applies. Each of the ten
-renders cell-for-cell identically to the native it stands in for
-(`tests/generated_equivalence_test.rs`; live-verified against a real
-isolated daemon in the revision's E2E, not just the in-process test
-harness). **Cost**: not small — measured on an M-series Mac, release
-build, warm cache (Task 11 E2E, 5-run medians): 54ms/render with natives
-vs. 123ms with these defaults active (13-16 `exec()` spawns for the default two-row layout —
-a rate row alone spawns three). Most of the delta is not spawn cost itself
-but `libbeachcomber::exec::run`'s 1ms→10ms doubling poll backoff for
-child collection; a lower poll floor is a `libbeachcomber` question, not
-this generator's.
+design) — eleven as of the comb-model-correction batch's Task 4, which
+added `cache` to the original ten — skipping any name the user's own
+`config.toml` already defines. Every expression composes `claude-scanline
+render bar|spark|span` via beachcomber's `exec()` jinja function; nine of
+the eleven do so against bare `scanline.*`/`scanline.theme.*` refs only —
+resolved in-process from the local put payload, never a daemon round
+trip — while `git_changes`/`git_branch` also reference real daemon refs
+(`git.*`/`gitstats.*`, comb-model-correction plan Task 3 — see "gitstats
+prototype provider" above). **The contract is uniform width-deferral**:
+all eleven reference `widget.width` and therefore all take the §3.1
+deferred path — including the five (`git_changes`, `git_branch`,
+`claude_changes`, `cwd`, `cache`) whose own rendering doesn't depend on the
+width and only bind it as an unused `SET_DEFER` marker. This isn't
+tidiness, it's the correctness property: a *non*-deferred default would
+bind a plain `RenderableWidget`, whose `measure` is the sum of its own
+painted cells — but several natives measure something else on purpose
+(`GitChangesWidget::measure` returns `max(own, sibling)` so the col4 stats
+pair's two rows solve to the same width — see "Native widgets" above for
+the Task 5 re-pairing). Deferring instead binds `DeferredWidget`, which
+delegates `measure` straight to the native of the same `src`, so layout is
+native-identical by construction for every generated default regardless of
+what measure rule the native has now or grows later — paint is the only
+thing the expression owns. The one ref-naming exception: an expression
+whose first two segments spell its *own* enclosing field
+(`scanline.model.…` inside the `scanline.model` expression,
+`scanline.api_status.…` inside `scanline.api_status`, and — since Task
+4 — `scanline.cache.…` inside the new `scanline.cache` expression) would
+otherwise recurse into itself and die with "virtual field cycle detected"
+— those three self-references use a `cache.` prefix
+(`cache.scanline.model.short`, `cache.scanline.cache.hit_pct`) instead, a
+`Ref::CacheField` documented as bypassing virtual-field routing (the
+prefix's name is an unrelated coincidence with the `scanline.cache`
+primitive it now also shields); scanline's own engine still answers it
+in-process (`template.rs`'s `is_scanline_key`) so nothing actually changes
+except which resolution rule applies. Each of the eleven renders
+cell-for-cell identically to the native it stands in for
+(`tests/generated_equivalence_test.rs`, extended in Task 3 with a
+`git`/`gitstats` `MapSource` fixture now that two of them fetch through
+the daemon-ref path; live-verified against a real isolated daemon in the
+revision's E2E, not just the in-process test harness). **Cost**: not
+small, and not re-measured by this batch (the render-path exec cost
+remains an open operator item — see the handover) — measured on an
+M-series Mac, release build, warm cache (Task 11 E2E, 5-run medians):
+54ms/render with natives vs. 123ms with these defaults active (13-16
+`exec()` spawns for the default two-row layout, which doesn't place
+`cache` — a rate row alone spawns three). Most of the delta is not spawn
+cost itself but `libbeachcomber::exec::run`'s 1ms→10ms doubling poll
+backoff for child collection; a lower poll floor is a `libbeachcomber`
+question, not this generator's.
 
 **Render CLI (`render_cli.rs`, `claude-scanline render bar|spark|span`)**:
 three generic, scanline-agnostic SGR fragment renderers, dispatched
@@ -370,23 +457,55 @@ are the vocabulary the generated defaults compose (§3.3a) but are
 explicitly generic — extraction to a standalone binary/crate later is
 unforeclosed, so the CLI contract carries nothing scanline-specific.
 
-**Dual put + `scanline.theme` (`collect::publish_scanline`/`put_payload`,
-spec §3.3/§3.4)**: every render publishes the same `scanline.*` payload
-under **two** comb coordinates — `put --path "<locus root or cwd>#<session-id>"`
-(the session-keyed slot, separating concurrent sessions that share a cwd)
-and a second, pathless put (the "latest" mirror). **The pathless put is
-not new** — it's the pre-revision behaviour, preserved unchanged, because
-the generated plugin provider commands (`comb eval '{{ scanline.stdin }}'`)
-run daemon-side with no session context and read comb's pathless global
-slot; without the mirror they'd see a stale/empty slot forever once puts
-became session-keyed. A path-keyed put writes only its own slot (verified
-live: two same-cwd sessions each keep their own slot, and the pathless
-mirror always reflects whichever session put most recently — the
-documented "plugin providers see the global slot" limit). `put_payload`
-also adds a `"theme"` key: the `[colors]` palette plus the resolved
-session colour pair, all `#rrggbb` strings, snake_case field names
-(`config::Theme`) — so a generated expression can pass `scanline.theme.red`
-instead of hardcoding a colour. **Config-default-only, stated limit**: a
+**Publish split (`collect::publish_scanline`/`session_payload`/
+`global_payload`/`put_payload`, comb-model-correction plan Task 1,
+superseding spec §3.4's "identical payload twice" design)**: `main.rs`
+builds one full local value first (`collect::put_payload` — the in-process
+eval superset every `scanline.*` template ref resolves from directly, not
+a put payload itself), then splits it into two DIFFERENT payloads for the
+two comb puts, by semantics rather than by session-vs-global mirroring:
+
+- **Session put** (`session_payload`) — everything except the global keys
+  below — context, model, session identity (colour/name/agent), workspace
+  (locus path, transcript-derived changes/tool/agent counts), vim mode,
+  messages, cache (Task 4), pr/remote-session info, and the raw stdin
+  string — goes to the session-keyed slot,
+  `put --path "<locus root or cwd>#<session-id>"`, separating concurrent
+  sessions that share a cwd. Filtered by exclusion (not an enumerated
+  allow-list), so a future session-scoped field lands here automatically
+  without a code change.
+- **Global put** (`global_payload`) — exactly `rate` (5h/7d windows, plus
+  the nested credit-balance overage estimate), `api_status`, and `theme` —
+  goes to the pathless slot. This is genuinely global, account/config-level
+  data, not a "latest" mirror of the session payload kept alive for a
+  session-blind reader.
+
+**`git` leaves the publish entirely** — neither put carries it. comb's own
+git provider is meant to own path-keyed git facts (decisions of record);
+Task 1 dropped it from both puts, and Task 3 finished the job by
+re-pointing the git-widget generated defaults at comb's own `git.*`/
+`gitstats.*` refs instead of `scanline.git.*`, so `put_payload`'s in-process
+eval context needed it even less — it's gone from there too now, matching
+the publish exactly.
+
+**The pathless put is no longer a "latest" mirror**: that was pre-revision
+behaviour, kept alive because the (now-decommissioned) generated plugin
+provider commands ran daemon-side with no session context and read comb's
+pathless global slot — without a mirror they'd have seen a stale/empty
+slot forever once puts became session-keyed. With the plugin subsystem
+gone (Task 2) there is no session-blind reader left to serve; the pathless
+put is simply the right home for data that is genuinely global. A
+path-keyed put and a pathless put on the same provider name land in
+different slots with different field sets now: the global slot holds only
+`global_payload`'s three keys, the session slot only `session_payload`'s —
+a reader of one must not expect the other's fields.
+
+`put_payload` still adds a `"theme"` key: the `[colors]` palette plus the
+resolved session colour pair, all `#rrggbb` strings, snake_case field
+names (`config::Theme`) — so a generated expression can pass
+`scanline.theme.red` instead of hardcoding a colour; it travels in the
+global put now, not the session one. **Config-default-only, stated
+limit**: a
 native widget's palette is resolved *per-node*, after the CSS cascade;
 `scanline.theme` is published before layout/style are even loaded, so a
 node-scoped CSS palette override never flows into it — a virtual-field

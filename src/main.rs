@@ -30,7 +30,7 @@ renderers with no scanline-specific inputs (no stdin/config/cache) — run
 ";
 
 /// Resyncs materialise's generated `10-scanline.toml` (virtual-field
-/// defaults; a future `gitstats` stanza, Task 3) *before* comb is contacted:
+/// defaults, plus a `gitstats` stanza, Task 3) *before* comb is contacted:
 /// writing the file makes beachcomber restart itself (its `config_watch`
 /// self-supervision), which would drop a session opened before it and
 /// discard a `put` made on that session — doing the file write first means

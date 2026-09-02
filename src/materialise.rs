@@ -173,16 +173,31 @@ fn generate_virtual_block(exe: &Path, user_defined_virtual: &BTreeSet<(String, S
 // (`refs`), unstaged lines_added/lines_removed/lines_staged_added/
 // lines_staged_removed (`diff`), and staged/unstaged/untracked/conflicted/
 // dirty (`status`) — every workdir-diffstat and branch-metadata field the
-// git widgets need. `gitstats` exists only for what comb genuinely lacks:
-// the branch-vs-default-branch delta (no equivalent source at all) and the
-// worktree name (comb's gitdir resolver never surfaces it as a field).
-// `files_changed` isn't declared here either — `expr_git_changes` derives it
-// as `git.staged + git.unstaged`, which is exactly what the native's own
-// `git::try_comb` already computes it as (see that function's doc).
+// git widgets need. `gitstats` originally prototyped the branch-vs-default
+// delta too (no comb equivalent at the time); that half was superseded
+// within a day when comb grew a `lineage` source
+// (`lines_added_default`/`lines_removed_default`, plus a `_parent` pair —
+// beachcomber develop `79a0bf6`/`2ab5120`) — `expr_git_changes` now reads
+// those `git.*` fields directly, and `gitstats` exists only for what comb
+// STILL lacks: the worktree name (comb's gitdir resolver never surfaces it
+// as a field). `files_changed` isn't declared here either — `expr_git_changes`
+// derives it as `git.staged + git.unstaged`, which is exactly what the
+// native's own `git::try_comb` already computes it as (see that function's
+// doc).
 //
 // Prototyped as config first (a generated script provider) rather than
 // asking comb to grow these fields itself, per the plan's decisions of
-// record — proven here, then proposed to comb as built-in `git` fields.
+// record — the delta half was proven here and proposed upstream, and comb
+// accepted it as a built-in `git` field almost immediately; `worktree`
+// stays prototyped the same way pending the same ask.
+//
+// Version gate: `lines_added_default`/`lines_removed_default` only exist on
+// a daemon build carrying the `lineage` source (beachcomber develop,
+// unreleased as of this writing). Against an older daemon (e.g. released
+// 0.9.1) those two refs simply miss — `expr_git_changes`'s `| default(0)`
+// guards render the delta fallback blank rather than erroring, same as any
+// other comb miss. This resolves itself at the existing 0.10.0 release
+// gate (see the handover); no separate action needed here.
 
 /// The `[providers.gitstats]` name — checked against `user_defined_providers`
 /// in [`generate`] the same way a virtual field checks `user_defined_virtual`.
@@ -190,9 +205,9 @@ const GITSTATS_PROVIDER_NAME: &str = "gitstats";
 
 /// The gitstats script provider's `sh -c` command text (the daemon already
 /// runs a script provider's `command` via `sh -c`, so this is the literal
-/// script body, not a `sh -c '...'` wrapper). Produces `KEY=value` lines
-/// (`output = "kv"`, so every value round-trips as a *string* — `expr_git_changes`
-/// and `expr_git_branch` coerce with `| int` where they do arithmetic).
+/// script body, not a `sh -c '...'` wrapper). Produces one `KEY=value` line
+/// (`output = "kv"`, so the value round-trips as a *string*, though
+/// `worktree` is only ever consumed as one).
 ///
 /// Mirrors `git::worktree_name_from_gitdir`'s parse — kept in lockstep by
 /// hand, since there is no implementation shared between a Rust binary and
