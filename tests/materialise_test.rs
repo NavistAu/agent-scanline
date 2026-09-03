@@ -403,10 +403,9 @@ fn a_failed_write_persists_nothing_and_the_next_render_retries() {
         );
 
         // Because nothing success-implying was persisted, the next render
-        // retries rather than skipping the resync and reading the stale file
-        // (whose expressions would fail the generated-default carve-out's
-        // byte-equality check and take the statusline down over a file the
-        // user never touched).
+        // retries rather than skipping the resync and permanently leaving
+        // the stale file on disk, out of step with what this binary would
+        // generate.
         let mut perms = fs::metadata(&conf_d).unwrap().permissions();
         perms.set_mode(writable);
         fs::set_permissions(&conf_d, perms).unwrap();

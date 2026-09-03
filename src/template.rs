@@ -22,15 +22,12 @@
 
 use crate::ansi;
 use crate::comb::{Fetch, Source};
-use crate::comb_config::SourcedVirtualField;
-use crate::materialise;
 use crate::widgets::renderable::RenderableWidget;
 use libbeachcomber::eval::{self, Form};
 use libbeachcomber::render::render_data;
 use libbeachcomber::virtual_fields::{EvalContext, Ref, VirtualFields};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::convert::Infallible;
-use std::path::PathBuf;
 
 // ─── TemplateEngine ─────────────────────────────────────────────────────────
 
@@ -40,11 +37,6 @@ use std::path::PathBuf;
 pub struct TemplateEngine {
     vf: VirtualFields,
     env_vars: HashMap<String, String>,
-    /// The `(provider, field)` pairs whose *effective* definition came from
-    /// the generated file. Half of the loud-failure carve-out (spec §3.1):
-    /// the other half is byte equality against
-    /// [`materialise::generated_virtual_stanza`].
-    generated: HashSet<(String, String)>,
 }
 
 impl TemplateEngine {
@@ -56,10 +48,6 @@ impl TemplateEngine {
     /// per-render in [`Self::render`] — so `{{ env.X | truncate(n) }}`
     /// counts visible characters for an env value exactly like it does for
     /// a provider field.
-    ///
-    /// No definition built this way carries provenance, so none of them is
-    /// treated as a generated default — every eval failure is loud. Use
-    /// [`Self::from_config`] for the real config-dir read.
     pub fn new(
         user_virtual: Vec<((String, String), String)>,
         env_vars: HashMap<String, String>,
@@ -71,39 +59,6 @@ impl TemplateEngine {
         Self {
             vf: VirtualFields::with_config_overrides(user_virtual),
             env_vars,
-            generated: HashSet::new(),
-        }
-    }
-
-    /// [`Self::new`] from `comb_config`'s provenance-carrying reader: every
-    /// definition whose winning file is exactly `generated_path` is recorded
-    /// as generated, which is the provenance half of spec §3.1's loud-failure
-    /// carve-out.
-    ///
-    /// `generated_path` is the *whole* path
-    /// ([`materialise::generated_path`], or `generated_path_in` for a test's
-    /// config dir), not a basename: a basename test would only be correct by
-    /// coincidence of the reader currently composing from one directory, and
-    /// would start accepting a user's own `10-scanline.toml` the moment that
-    /// stopped being true. `None` (no resolvable config dir) means nothing
-    /// is generated, so every failure is loud.
-    pub fn from_config(
-        user_virtual: Vec<SourcedVirtualField>,
-        env_vars: HashMap<String, String>,
-        generated_path: Option<PathBuf>,
-    ) -> Self {
-        let generated: HashSet<(String, String)> = user_virtual
-            .iter()
-            .filter(|(_key, (_expr, file))| Some(file) == generated_path.as_ref())
-            .map(|(key, _)| key.clone())
-            .collect();
-        let fields = user_virtual
-            .into_iter()
-            .map(|(key, (expr, _file))| (key, expr))
-            .collect();
-        Self {
-            generated,
-            ..Self::new(fields, env_vars)
         }
     }
 
@@ -158,7 +113,7 @@ impl TemplateEngine {
 
         let mut text = match value {
             serde_json::Value::String(s) => s,
-            other => render_data(Some(&other)),
+            other => render_data(Some(&other), "text"),
         };
         // One-row constraint: a multi-field object (`render_data`'s
         // `key=value` lines) or a multi-line `<text>` body would otherwise
@@ -216,12 +171,25 @@ impl TemplateEngine {
     ///   [`render_data`] first, newlines joined to spaces as in the text
     ///   path (spec §3.1 "Typed results"). No type is an error.
     ///
-    /// `None` means "no widget here, fall through": either `(provider,
-    /// field)` names no virtual field at all, or it named a *generated,
-    /// unmodified* default that failed to evaluate — spec §3.1's carve-out,
-    /// which requires both generated provenance and byte equality with
-    /// [`materialise::generated_virtual_stanza`]. `Some(Err(msg))` is a
-    /// user-authored definition that failed: loud, positioned by the caller.
+    /// `None` means "no widget here, fall through to the native (or a
+    /// collapse when there is none)" — the uniform warn-and-fallback policy
+    /// (operator decision 2026-09-03, replacing the old loud-failure +
+    /// generated-default carve-out design): either `(provider, field)` names
+    /// no virtual field at all (the ordinary "not overridden" case — silent,
+    /// nothing went wrong), or it named one that failed to evaluate (compile
+    /// error, eval error, exec failure, a daemon-unavailable ref) or
+    /// evaluated to an empty result, in which case one warning is logged
+    /// (`debug_log!` — visible on stderr with `--verbose`/`debug =
+    /// true`/`CLAUDE_STATUSLINE_DEBUG`) naming the src and the cause. This
+    /// applies uniformly to every virtual field — user-authored or
+    /// scanline-generated, resolved at bind time or deferred to post-solve —
+    /// there is no more positioned [`crate::markup::MarkupError`] from a
+    /// widget's virtual field (a `<text>` template's failures are unchanged).
+    ///
+    /// [`Self::eval_widget_result`] is the raw, non-swallowing sibling this
+    /// method is built on — for a caller (the equivalence-test harness) that
+    /// needs to tell "no field" / "empty" / "eval error" apart instead of
+    /// folding all three to `None`.
     pub fn render_widget(
         &self,
         provider: &str,
@@ -229,23 +197,53 @@ impl TemplateEngine {
         local: &serde_json::Value,
         source: &mut dyn Source,
         extra: &HashMap<String, serde_json::Value>,
-    ) -> Option<Result<RenderableWidget, String>> {
-        let expr = self.vf.expression(provider, field)?.to_string();
-        match self.eval_widget(&expr, local, source, extra) {
-            Ok(cells) => Some(Ok(RenderableWidget { cells })),
-            Err(e) if self.is_generated_default(provider, field, &expr) => {
+    ) -> Option<RenderableWidget> {
+        match self.eval_widget_result(provider, field, local, source, extra)? {
+            Ok(widget) if !widget.cells.is_empty() => Some(widget),
+            Ok(_) => {
                 crate::debug_log!(
-                    "bind: generated default {provider}.{field} failed to evaluate ({e}) — \
+                    "bind: widget {provider}.{field} evaluated to an empty result — \
                      falling through to the native"
                 );
                 None
             }
-            Err(e) => Some(Err(e)),
+            Err(e) => {
+                crate::debug_log!(
+                    "bind: widget {provider}.{field} failed to evaluate ({e}) — \
+                     falling through to the native"
+                );
+                None
+            }
         }
     }
 
-    /// The eval half of [`Self::render_widget`], split out so the carve-out
-    /// decision sits in one place above.
+    /// The evaluate-only half of [`Self::render_widget`], with the raw
+    /// [`Result`] surfaced instead of collapsed into the uniform
+    /// warn-and-fallback `None`. `None` — `(provider, field)` names no
+    /// virtual field at all. `Some(Ok(widget))` — it evaluated (`widget.cells`
+    /// may be empty). `Some(Err(msg))` — it evaluated but failed.
+    ///
+    /// [`Self::render_widget`] is the only production caller; this exists
+    /// separately so a test harness that must fail loudly on a broken
+    /// expression (`tests/generated_equivalence_test.rs` — the whole point of
+    /// which is catching a regression in a generated template) isn't blind to
+    /// exactly the failure it exists to catch, which folding every outcome to
+    /// `None` would make it.
+    pub fn eval_widget_result(
+        &self,
+        provider: &str,
+        field: &str,
+        local: &serde_json::Value,
+        source: &mut dyn Source,
+        extra: &HashMap<String, serde_json::Value>,
+    ) -> Option<Result<RenderableWidget, String>> {
+        let expr = self.vf.expression(provider, field)?;
+        Some(
+            self.eval_widget(expr, local, source, extra)
+                .map(|cells| RenderableWidget { cells }),
+        )
+    }
+
     fn eval_widget(
         &self,
         expr: &str,
@@ -260,9 +258,10 @@ impl TemplateEngine {
         // `Fetch::Miss` (silently falsy, exactly as before) from
         // `Fetch::Unavailable` (no daemon, or a transport failure): an
         // outage must fail the eval rather than silently rendering blank, so
-        // spec §3.1's generated-default carve-out can catch it and fall back
-        // to the native (comb-model-correction plan Task 3) — a daemon-down
-        // git widget must show the native's in-memory answer, not nothing.
+        // the uniform warn-and-fallback policy above can catch it and fall
+        // back to the native (comb-model-correction plan Task 3) — a
+        // daemon-down git widget must show the native's in-memory answer,
+        // not nothing.
         let mut daemon_data = eval::fetch_daemon_data::<String>(&refs, |key| {
             if is_widget_key(key) {
                 // Supplied by `extra` below, never fetched.
@@ -286,22 +285,10 @@ impl TemplateEngine {
 
         let text = match value {
             serde_json::Value::String(s) => s,
-            other => render_data(Some(&other)),
+            other => render_data(Some(&other), "text"),
         };
         // Same one-row constraint as the text path — see `render`.
         Ok(ansi::parse_fragment(&text.replace('\n', " ")))
-    }
-
-    /// Spec §3.1's carve-out predicate: provenance AND bytes. The effective
-    /// definition must have come from the generated file itself *and*
-    /// byte-equal the stanza this binary would generate for the same pair. A
-    /// copy the user layered from their own file fails the first test even
-    /// when byte-identical; an edited copy still sitting in the generated
-    /// file fails the second.
-    fn is_generated_default(&self, provider: &str, field: &str, expr: &str) -> bool {
-        self.generated
-            .contains(&(provider.to_string(), field.to_string()))
-            && materialise::generated_virtual_stanza(provider, field) == Some(expr)
     }
 }
 

@@ -342,7 +342,8 @@ fn probe_field(fetch: &Fetch) -> &'static str {
 /// the render with a positioned `MarkupError` before `render` gets here.
 ///
 /// `deferred_fallbacks` (node indices) overrides both: a deferred node whose
-/// post-solve evaluation hit the generated-default carve-out was painted by
+/// post-solve evaluation failed or evaluated empty (the uniform
+/// warn-and-fallback policy, operator decision 2026-09-03) was painted by
 /// its native, not by the widget its bind-time `WidgetMeta` describes, so
 /// reporting that meta's `comb-hit` would be a lie.
 fn log_debug_lines(

@@ -179,15 +179,12 @@ fn main() {
 
     let mut source = CachedSource::new(&mut comb_source);
 
-    // Step 3.
-    // `_sourced` rather than the plain reader: the widget path needs each
-    // definition's provenance to tell a generated default (silent fallback
-    // on an environmental failure) from a user override (loud) — spec §3.1's
-    // carve-out.
-    let templates = TemplateEngine::from_config(
-        comb_config::user_virtual_fields_sourced(),
+    // Step 3. Every virtual-field failure now warns and falls through
+    // uniformly (operator decision 2026-09-03), so no provenance tracking
+    // is needed here any more — the plain reader is enough.
+    let templates = TemplateEngine::new(
+        comb_config::user_virtual_fields(),
         std::env::vars().collect(),
-        materialise::generated_path(),
     );
 
     let sources = config::load_layout_sources();

@@ -20,11 +20,15 @@
 //! the "gitstats prototype provider" section below.
 //!
 //! **Generated virtual fields**: [`generated_virtual_stanza`] is the public
-//! per-primitive lookup — the generated-default carve-out (`template.rs`)
-//! byte-compares a field's effective expression against it to tell a
-//! generated default apart from a user override. [`split_virtual_key`] is
-//! the one src→`(provider, field)` split shared by generation here, the
-//! carve-out's lookup, and its comparison. Every expression is **pure
+//! per-primitive lookup — the source of truth [`generate_virtual_block`]
+//! emits from. It has no consumer that compares against it any more: the
+//! generated-default carve-out that used to (byte equality plus provenance,
+//! to tell a generated default apart from a user override) was deleted
+//! (operator decision 2026-09-03 — every virtual field, generated or
+//! user-authored, now warns and falls back uniformly on failure; see
+//! `template.rs`'s module doc). [`split_virtual_key`] is the one
+//! src→`(provider, field)` split shared by generation here and
+//! `bind.rs`'s resolution lookup. Every expression is **pure
 //! jinja** — string composition over `scanline.*`/`scanline.theme.*` refs
 //! the engine resolves in-process from the local put payload (never a
 //! daemon round trip for those refs), coloured by libbeachcomber's
@@ -293,10 +297,9 @@ fn generate_gitstats_stanza() -> String {
 
 // ─── generated virtual fields (Task 8) ──────────────────────────────────────
 
-/// Basename of the generated conf.d file — shared between [`generated_path`],
-/// the `comb_config` `_excluding` reader the skip decision uses, and Task 9's
-/// carve-out provenance check (`TemplateEngine::from_config`), so none of
-/// them can drift apart on what "the generated file" means.
+/// Basename of the generated conf.d file — shared between [`generated_path`]
+/// and the `comb_config` `_excluding` reader the skip decision uses, so
+/// neither can drift apart on what "the generated file" means.
 pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 
 /// Bumped whenever any primitive's expression text below changes, or the
@@ -352,10 +355,9 @@ const GENERATED_ROW_PRIMITIVES: &[&str] = &[
 /// First `.` splits `src` into `(provider, field)` — beachcomber virtual
 /// fields are strictly two-segment pairs, so a src with more than two
 /// segments (e.g. a nested provider field `p.sub.field`) or no dot at all
-/// returns `None`. Shared by [`generated_virtual_stanza`] here, `bind.rs`'s
-/// resolution lookup (`CombBinder::resolve`), and `template.rs`'s carve-out
-/// comparison, so all three agree on what counts as a virtual-overridable
-/// src.
+/// returns `None`. Shared by [`generated_virtual_stanza`] here and
+/// `bind.rs`'s resolution lookup (`CombBinder::resolve`), so both agree on
+/// what counts as a virtual-overridable src.
 pub fn split_virtual_key(src: &str) -> Option<(&str, &str)> {
     let (provider, field) = src.split_once('.')?;
     if field.contains('.') {
@@ -556,9 +558,9 @@ pub fn split_virtual_key(src: &str) -> Option<(&str, &str)> {
 //    Out: `_pe` (epoch seconds) and `_pok` ("was it parsable at all").
 //    `_pok` mirrors the native's own early `None` (a missing/short/non-string
 //    value); a value that passes it but still isn't numeric makes `| int`
-//    raise, which fails the field — and spec §3.1's carve-out then falls the
-//    widget back to the native, which is the right answer for unparsable
-//    input anyway.
+//    raise, which fails the field — and the warn-and-fallback policy then
+//    falls the widget back to the native, which is the right answer for
+//    unparsable input anyway.
 //
 //  * `status-color` (2 copies, both in api_status) —
 //    `component_status_color` (`widgets::api_status`). In: `_sc` (the status
@@ -822,12 +824,12 @@ const TEMPLATE_CACHE_CHURN: &str = include_str!("templates/cache_churn.jinja");
 /// The exact expression text for one generated primitive — `None` for any
 /// `(provider, field)` pair this generator doesn't own, including
 /// `("scanline", "session_bar")` (spec §3.3a: height-dependent, native
-/// only). Public because Task 9's carve-out byte-compares an in-config
-/// expression against this function's output (same `(provider, field)`
-/// pair, via [`split_virtual_key`]) to tell a generated default apart from
-/// a user override — which is why it returns the `include_str!`'d file
-/// content directly: emission and comparison read the same bytes, so they
-/// cannot drift.
+/// only). This is the canonical source [`generate_virtual_block`] emits
+/// from — it returns the `include_str!`'d file content directly, so what
+/// lands in `10-scanline.toml` is byte-for-byte the file in this repo.
+/// Public for tests that pin individual primitives' expression text
+/// (`tests/materialise_test.rs`) or build a fixture from one directly
+/// (`tests/bind_test.rs`).
 pub fn generated_virtual_stanza(provider: &str, field: &str) -> Option<&'static str> {
     if provider != "scanline" {
         return None;
@@ -921,12 +923,15 @@ pub struct ResyncState {
     /// [`fnv1a`] of the content last *successfully* written to the generated
     /// file. The regeneration trigger built on it is a content comparison,
     /// not an existence check: it fires when the file is gone, hand-edited,
-    /// reverted, or left stale by a write that failed. That matters because
-    /// the generated-default carve-out (`template.rs`) byte-compares the
-    /// file's expressions against what this binary would generate — a stale
-    /// file fails that comparison and its failures go loud, wiping the
-    /// statusline over a file the user never touched. `None` (an older state
-    /// file, or one written before a successful write) forces a resync.
+    /// reverted, or left stale by a write that failed — so a hand edit or a
+    /// failed write gets repaired on the next render rather than sitting
+    /// there indefinitely (a virtual field that no longer matches what
+    /// `generate` would write is still a perfectly normal user override
+    /// today — the uniform warn-and-fallback policy no longer distinguishes
+    /// it from any other — but a stale generated file is still worth
+    /// correcting on its own terms: it should read as what this binary
+    /// actually ships). `None` (an older state file, or one written before a
+    /// successful write) forces a resync.
     pub generated_fingerprint: Option<u64>,
 }
 
@@ -1030,9 +1035,8 @@ pub fn resync_if_needed(state: &mut ResyncState, state_path: &Path) -> ResyncOut
     let state_missing = !state_path.exists();
     // A content comparison, not an existence check — see
     // `ResyncState::generated_fingerprint`. Reading the file costs one small
-    // read per render; leaving a stale file in place costs a wiped
-    // statusline, since the generated-default carve-out (`template.rs`)
-    // byte-compares against it.
+    // read per render; leaving a stale file in place costs the generated
+    // file drifting from what this binary actually ships.
     let on_disk = fs::read(&generated).ok().map(|bytes| fnv1a(&bytes));
     let generated_stale = on_disk.is_none() || on_disk != state.generated_fingerprint;
     let exe_changed = state.exe_path.as_deref() != Some(current_exe.as_path());
@@ -1065,13 +1069,10 @@ pub fn resync_if_needed(state: &mut ResyncState, state_path: &Path) -> ResyncOut
             // Persist NOTHING on a failed write. Every field below is
             // success-implying: recording the new exe path (or generator
             // version, or fingerprint) would make the next render skip the
-            // resync and read the *stale* file still on disk — whose
-            // expressions no longer byte-equal what this binary generates,
-            // so the generated-default carve-out correctly refuses to treat
-            // them as generated defaults and the statusline goes loud,
-            // permanently, over a file the user never touched. Leaving
-            // state untouched means the same triggers fire again next
-            // render and the write is retried.
+            // resync and permanently leave the *stale* file on disk, out of
+            // step with what this binary would generate. Leaving state
+            // untouched means the same triggers fire again next render and
+            // the write is retried.
             debug_log!(
                 "materialise: failed to write {} ({e}) — leaving state untouched so the next \
                  render retries",

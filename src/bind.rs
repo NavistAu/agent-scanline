@@ -109,30 +109,25 @@ pub struct WidgetMeta {
 /// Everything [`bind`] needs from outside the markup tree.
 pub trait Binder {
     /// Resolves one `<widget src="...">`. `line`/`col` are the node's
-    /// position, threaded in so an implementation that can fail — a
-    /// user-authored virtual field that doesn't evaluate (spec §3.1's
-    /// loud-failure rule) — returns an error already pointing at the
-    /// offending `layout.html` node, the same shape a broken `<text>`
-    /// template surfaces as.
+    /// position, threaded through for an implementation that positions an
+    /// error at the offending `layout.html` node — the same shape a broken
+    /// `<text>` template surfaces as. A virtual-field evaluation failure is
+    /// no longer such an error (operator decision 2026-09-03, replacing the
+    /// old loud-failure + generated-default carve-out): every virtual field
+    /// — user-authored or generated — that fails to evaluate or evaluates
+    /// empty warns and falls through to the native (or a collapse), uniformly.
     fn resolve(&mut self, src: &str, line: u32, col: u32) -> Result<Resolution, MarkupError>;
     /// Evaluates a node that [`Self::resolve`] answered
     /// [`Resolution::Deferred`] for, with `width` (its solved *content*
     /// width) bound as `widget.width`. Called once per deferred node by
     /// `render::render`, after the final solve and before paint.
     ///
-    /// **Asymmetry with the bind-time carve-out, deliberately.** When
-    /// [`Self::resolve`]'s step 1 carve-out fires it falls through to steps
-    /// 2 *and* 3 — the comb-data ladder gets a look before the native. Here
-    /// it goes straight to the native
-    /// ([`DeferredOutcome::Fallback`]), skipping the ladder. Two reasons:
-    /// the ladder's answer is a content-sized `template`/`renderable` built
-    /// from a value fetched at *bind* time, which is exactly the shape that
-    /// cannot honour a width this node has already been solved for; and the
-    /// only srcs that reach here are ones a generated default claimed, whose
-    /// namespace the ladder no longer serves anyway (see
-    /// [`CombBinder::resolve`]'s scanline exclusion). Falling back to the
-    /// native is the whole point of the carve-out — "the generated default
-    /// is equivalent to the native by construction".
+    /// Symmetric with [`Self::resolve`]'s own warn-and-fallback path: on a
+    /// failure or an empty result, this goes straight to the native
+    /// ([`DeferredOutcome::Fallback`]), never the comb-data ladder — that
+    /// ladder's answer is a content-sized `template`/`renderable` built from
+    /// a value fetched at *bind* time, which is exactly the shape that
+    /// cannot honour a width this node has already been solved for.
     ///
     /// Defaulted to a fallback with nothing behind it: only a binder that
     /// actually returns [`Resolution::Deferred`] ever has this called.
@@ -170,9 +165,11 @@ pub type DeferredRecord = (usize, String, String);
 /// `source=deferred-fallback` instead of reporting the bind-time
 /// `comb-hit`/placeholder measure that no longer describes what was painted.
 pub enum DeferredOutcome {
-    /// The virtual field evaluated at the solved width.
+    /// The virtual field evaluated at the solved width, to a non-empty
+    /// result.
     Evaluated(Box<dyn Widget>),
-    /// The generated-default carve-out fired (spec §3.1): the widget here is
+    /// The virtual field failed to evaluate or evaluated to an empty result
+    /// (warn-and-fallback, operator decision 2026-09-03): the widget here is
     /// the native for the same `src`, or `None` when there is none — in
     /// which case the placeholder stays and paints nothing.
     Fallback(Option<Box<dyn Widget>>),
@@ -387,9 +384,13 @@ impl Binder for NativeBinder<'_> {
 /// Resolves every `<widget>` through comb, in the revision's spec §3.1
 /// order: (1) a comb **virtual field** of that exact name — user `conf.d`
 /// definitions layered over builtins — evaluated widget-grade, so an
-/// override renders a *coloured* widget and can replace any built-in;
-/// (2) the shipped comb-data shape ladder over a daemon `get`; (3) the Rust
-/// **native**, which is the floor, not the ceiling; (4) collapse.
+/// override renders a *coloured* widget and can replace any built-in; a
+/// virtual field that fails to evaluate or evaluates empty warns and falls
+/// straight to (3), skipping (2) entirely (operator decision 2026-09-03 —
+/// see `resolve`'s step 1 below); (2) the shipped comb-data shape ladder
+/// over a daemon `get`, reached only when `src` names no virtual field at
+/// all; (3) the Rust **native**, which is the floor, not the ceiling;
+/// (4) collapse.
 ///
 /// Natives moved from first check to third with the revision (divergence
 /// D2): a native `src` with no virtual field and no comb data still renders
@@ -404,7 +405,7 @@ pub struct CombBinder<'a> {
 }
 
 impl Binder for CombBinder<'_> {
-    fn resolve(&mut self, src: &str, line: u32, col: u32) -> Result<Resolution, MarkupError> {
+    fn resolve(&mut self, src: &str, _line: u32, _col: u32) -> Result<Resolution, MarkupError> {
         // ── Step 1: virtual field (spec §3.1). Only a two-segment src has
         // an expressible virtual name — a nested provider field like
         // `p.sub.field` skips straight to step 2.
@@ -421,21 +422,24 @@ impl Binder for CombBinder<'_> {
                     });
                 }
                 Some(false) => {
-                    match self.templates.render_widget(
+                    if let Some(widget) = self.templates.render_widget(
                         provider,
                         field,
                         &self.local,
                         self.source,
                         &HashMap::new(),
                     ) {
-                        Some(Ok(widget)) => {
-                            return Ok(found_virtual(Box::new(widget)));
-                        }
-                        Some(Err(e)) => return Err(virtual_error(src, &e, line, col)),
-                        // The generated-default carve-out fired: fall
-                        // through to steps 2/3 as if nothing were defined.
-                        None => {}
+                        return Ok(found_virtual(Box::new(widget)));
                     }
+                    // Failed to evaluate, or evaluated empty —
+                    // `render_widget` already logged the warning (uniform
+                    // warn-and-fallback policy, operator decision
+                    // 2026-09-03). Straight to the native, never step 2's
+                    // comb-data ladder: for a `scanline.*` src that ladder is
+                    // excluded below anyway, and for any other src this path
+                    // was never reachable pre-revision either (a failure was
+                    // always loud then).
+                    return Ok(native_or_miss(src, self.values));
                 }
                 None => {}
             }
@@ -505,8 +509,8 @@ impl Binder for CombBinder<'_> {
         provider: &str,
         field: &str,
         width: usize,
-        line: u32,
-        col: u32,
+        _line: u32,
+        _col: u32,
     ) -> Result<DeferredOutcome, MarkupError> {
         let mut extra = HashMap::new();
         extra.insert("widget.width".to_string(), serde_json::json!(width));
@@ -514,14 +518,13 @@ impl Binder for CombBinder<'_> {
             .templates
             .render_widget(provider, field, &self.local, self.source, &extra)
         {
-            Some(Ok(widget)) => Ok(DeferredOutcome::Evaluated(Box::new(widget))),
-            Some(Err(e)) => Err(virtual_error(&format!("{provider}.{field}"), &e, line, col)),
-            // Carve-out at the deferred stage: the generated default failed
-            // for environmental reasons, so this node falls back to its
+            Some(widget) => Ok(DeferredOutcome::Evaluated(Box::new(widget))),
+            // Failed to evaluate, or evaluated empty — `render_widget`
+            // already logged the warning. This node falls back to its
             // native — sound here because the node was never collapsed, its
-            // rect exists, and a native paints by rect. See the trait method's
-            // doc for why this skips the comb-data ladder that the bind-time
-            // carve-out falls through to.
+            // rect exists, and a native paints by rect. See the trait
+            // method's doc for why this skips the comb-data ladder that
+            // step 1's own warn-and-fallback path skips too.
             None => Ok(DeferredOutcome::Fallback(widgets::native(
                 &format!("{provider}.{field}"),
                 self.values,
@@ -551,13 +554,24 @@ fn found_virtual(widget: Box<dyn Widget>) -> Resolution {
     })
 }
 
-/// Positions a widget-grade eval failure at the `<widget>` node that named
-/// it — spec §3.1's loud-failure rule, same shape as a broken `<text>`.
-fn virtual_error(src: &str, message: &str, line: u32, col: u32) -> MarkupError {
-    MarkupError {
-        line,
-        col,
-        message: format!("widget {src}: {message}"),
+/// The native fallback for `src`, or a semantic miss when there is none —
+/// used by step 1's warn-and-fallback path above (`CombBinder::resolve`),
+/// which per the uniform policy goes straight here without a look at step
+/// 2's comb-data ladder.
+fn native_or_miss(src: &str, values: &ScanlineValues) -> Resolution {
+    match widgets::native(src, values) {
+        Some(widget) => Resolution::Found(ResolvedWidget {
+            kind: WidgetKind::Native,
+            origin: Origin::Fallback,
+            fetch: Fetch::Unavailable,
+            probe: None,
+            min_width: None,
+            widget,
+        }),
+        None => Resolution::Miss {
+            origin: Origin::Comb,
+            fetch: Fetch::Miss,
+        },
     }
 }
 

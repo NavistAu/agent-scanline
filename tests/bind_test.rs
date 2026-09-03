@@ -266,13 +266,14 @@ fn resolve_value_decision_table() {
 // ─── Task 9: virtual-field-first resolution ──────────────────────────────
 
 /// A `TemplateEngine` reading `dir` as beachcomber's config directory —
-/// `config.toml` + `conf.d/*.toml`, with provenance, exactly as `main.rs`
-/// builds it from the real config dir.
-/// Values with a branch set, for the two carve-out tests below. They need the
-/// generated `scanline.git_branch` default to actually reach its `exec()` so
-/// that a bogus exe path makes it FAIL — and since Task 10 that default
-/// reproduces `git::bottom_runs`'s early return, so with no branch and no
-/// worktree it renders nothing at all and never spawns anything.
+/// `config.toml` + `conf.d/*.toml` — exactly as `main.rs` builds it from the
+/// real config dir.
+/// Values with a branch set, for the fallback tests below. They need the
+/// generated `scanline.git_branch` default to actually reach the colour
+/// filter that a poisoned theme (`poisoned_theme`, below) makes fail — and
+/// since Task 10 that default reproduces `git::bottom_runs`'s early return,
+/// so with no branch and no worktree it renders nothing at all and never
+/// reaches that filter.
 fn values_with_branch() -> ScanlineValues {
     ScanlineValues {
         git: claude_scanline::values::GitValues {
@@ -303,10 +304,10 @@ fn source_with_branch() -> MapSource {
 
 /// A `Source` whose every `get` reports [`Fetch::Unavailable`] — no daemon
 /// session at all, mirroring `CombSource::get` with no session (`self.session
-/// == None`). Used to prove the daemon-down carve-out fix (comb-model-
-/// correction plan Task 3): a widget-grade fetch must fail the eval on a
-/// genuine outage, not render blank, so the generated-default carve-out can
-/// catch it and fall back to the native.
+/// == None`). Used to prove the daemon-down fix (comb-model-correction plan
+/// Task 3): a widget-grade fetch must fail the eval on a genuine outage, not
+/// render blank, so the warn-and-fallback policy can catch it and fall back
+/// to the native.
 #[derive(Default)]
 struct UnavailableSource;
 
@@ -331,10 +332,9 @@ impl Source for UnavailableSource {
 }
 
 fn engine_for(dir: &std::path::Path) -> TemplateEngine {
-    TemplateEngine::from_config(
-        claude_scanline::comb_config::user_virtual_fields_in_sourced(dir),
+    TemplateEngine::new(
+        claude_scanline::comb_config::user_virtual_fields_in(dir),
         HashMap::new(),
-        Some(materialise::generated_path_in(dir)),
     )
 }
 
@@ -414,7 +414,11 @@ git_branch = "{{ '\\x1b[38;2;255;0;0mRED' }}"
 }
 
 #[test]
-fn broken_user_override_aborts_with_a_positioned_error() {
+fn broken_user_override_falls_back_to_the_native_with_a_warning() {
+    // Uniform warn-and-fallback policy (operator decision 2026-09-03,
+    // replacing the old loud-failure rule): a user-authored virtual field
+    // that fails to compile no longer aborts the render — it warns
+    // (`debug_log!`, not asserted here) and falls straight to the native.
     let dir = tempfile::TempDir::new().unwrap();
     std::fs::write(
         dir.path().join("config.toml"),
@@ -424,31 +428,28 @@ fn broken_user_override_aborts_with_a_positioned_error() {
 
     let layout = "<statusline>\n  <widget id=\"b\" src=\"scanline.git_branch\"/>\n</statusline>";
     let mut root = parse_layout(layout).unwrap();
-    let expected_line = root.children[0].line;
-    let expected_col = root.children[0].col;
 
     let values = ScanlineValues::default();
     let mut source = MapSource::default();
     let templates = engine_for(dir.path());
     let mut binder = comb_binder(&values, &mut source, &templates);
 
-    let err = match bind(&mut root, &mut binder) {
-        Ok(_) => panic!("a broken override must be loud"),
-        Err(e) => e,
-    };
-    assert_eq!(err.line, expected_line);
-    assert_eq!(err.col, expected_col);
-    assert!(
-        err.message.contains("scanline.git_branch"),
-        "the error should name the src, got {:?}",
-        err.message
-    );
+    let bound = bind(&mut root, &mut binder).expect("a broken override must not be loud any more");
+    assert_eq!(bound.widgets.len(), 1);
+    assert_eq!(bound.widgets[0].kind, WidgetKind::Native);
+    assert_eq!(bound.widgets[0].origin, Origin::Fallback);
+    assert!(bound.misses.is_empty());
+    assert!(!root.children[0].collapsed);
+
+    // And the whole statusline still renders.
+    let out = render_with(&values, &mut source, &templates, json!({}), layout, 40);
+    assert_eq!(out.rows.len(), 1);
 }
 
 /// A put payload whose theme carries an unparseable colour, so any generated
 /// default that colours a non-empty segment (`| fg(th.…)`) fails to evaluate.
 ///
-/// This is the lever the two carve-out tests below use to force a *generated*
+/// This is the lever the fallback tests below use to force a *generated*
 /// expression to fail. It replaced pointing `exec()` at a nonexistent binary,
 /// which stopped failing anything once the generated defaults went pure-jinja
 /// and spawn nothing at all. `fg`/`bg` raise on an unparseable colour by
@@ -460,12 +461,13 @@ fn poisoned_theme(mut payload: serde_json::Value) -> serde_json::Value {
 }
 
 #[test]
-fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
+fn generated_default_that_fails_to_evaluate_falls_back_to_the_native() {
     // The real generated file, evaluated against a payload whose theme
     // carries an unparseable colour: `git_branch`'s `| fg(th.purple)` raises,
-    // so the expression fails. Provenance (the generated filename) plus byte
-    // equality against `generated_virtual_stanza` is the carve-out — the
-    // statusline must fall back to the native silently.
+    // so the expression fails. Uniform warn-and-fallback policy (operator
+    // decision 2026-09-03): the statusline falls back to the native, with a
+    // warning logged (not asserted here — `debug_log!` is a no-op unless
+    // debug is enabled; the live check covers stderr visibility).
     let dir = tempfile::TempDir::new().unwrap();
     let conf_d = dir.path().join("conf.d");
     std::fs::create_dir_all(&conf_d).unwrap();
@@ -485,11 +487,12 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
 
     // EVERY generated default references `widget.width` (the generated-default
     // contract — see `materialise`'s module doc), so `resolve` answers
-    // `Deferred` for all of them and the carve-out is exercised at
+    // `Deferred` for all of them and the fallback is exercised at
     // `resolve_deferred`, not at bind time. `resolve`'s own bind-time
-    // carve-out branch is still live for a user-authored virtual field that
-    // does not reference the width; `broken_user_override_aborts_with_a_
-    // positioned_error` covers that path.
+    // fallback branch is still live for a user-authored virtual field that
+    // does not reference the width;
+    // `broken_user_override_falls_back_to_the_native_with_a_warning` covers
+    // that path.
     let mut binder = CombBinder {
         values: &values,
         local: local.clone(),
@@ -513,10 +516,10 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
     {
         DeferredOutcome::Fallback(Some(_)) => {}
         DeferredOutcome::Fallback(None) => {
-            panic!("the carve-out fired but handed back no native to fall back to")
+            panic!("the fallback fired but handed back no native to fall back to")
         }
         DeferredOutcome::Evaluated(_) => {
-            panic!("an unparseable theme colour cannot have evaluated — the carve-out did not fire")
+            panic!("an unparseable theme colour cannot have evaluated — the fallback did not fire")
         }
     }
 
@@ -525,48 +528,23 @@ fn generated_default_that_fails_to_evaluate_falls_through_to_the_native() {
         &values,
         &mut source,
         &templates,
-        local.clone(),
+        local,
         r#"<statusline><widget id="b" src="scanline.git_branch"/></statusline>"#,
         40,
     );
     assert_eq!(out.rows.len(), 1);
-
-    // The other half of the carve-out, and the proof the definition above is
-    // really being found and evaluated rather than silently absent: the same
-    // file with one whitespace-only hand edit in every expression, so it no
-    // longer byte-equals what this binary would generate, and the identical
-    // failure becomes loud.
-    let edited = tempfile::TempDir::new().unwrap();
-    std::fs::create_dir_all(edited.path().join("conf.d")).unwrap();
-    std::fs::write(
-        edited.path().join("conf.d").join("10-scanline.toml"),
-        content.replace(
-            "{%- set th = scanline.theme -%}",
-            "{%- set th  = scanline.theme -%}",
-        ),
-    )
-    .unwrap();
-    let mismatched = engine_for(edited.path());
-    let mut binder = CombBinder {
-        values: &values,
-        local,
-        source: &mut source,
-        templates: &mismatched,
-    };
-    assert!(
-        binder
-            .resolve_deferred("scanline", "git_branch", 40, 1, 1)
-            .is_err(),
-        "an expression that doesn't byte-equal the generated stanza is an edit, and loud"
-    );
 }
 
 #[test]
-fn user_authored_copy_of_a_generated_default_is_loud() {
+fn user_authored_copy_of_a_generated_default_also_falls_back() {
     // Byte-identical to the generated stanza, but layered from the user's
-    // own config.toml: provenance makes it user-authored, so it fails loud.
-    // Asserted at `resolve_deferred` because every generated default now
-    // references `widget.width` — see the sibling test above.
+    // own config.toml — under the old loud-failure + carve-out design,
+    // provenance made this loud even though the bytes matched. Uniform
+    // warn-and-fallback (operator decision 2026-09-03) no longer
+    // distinguishes provenance at all: this now falls back exactly like the
+    // pristine generated file does (the sibling test above). Asserted at
+    // `resolve_deferred` because every generated default references
+    // `widget.width`.
     let dir = tempfile::TempDir::new().unwrap();
     let expr = materialise::generated_virtual_stanza("scanline", "git_branch").unwrap();
     let mut table = toml::value::Table::new();
@@ -589,8 +567,7 @@ fn user_authored_copy_of_a_generated_default_is_loud() {
     let values = values_with_branch();
     let local = poisoned_theme(collect::put_payload(&values, "", &AppConfig::default()));
     // Same reasoning as the sibling test above: the copied expression must
-    // actually reach the colour filter that fails for this to prove anything
-    // about provenance rather than about an unresolved ref.
+    // actually reach the colour filter that fails for this to prove anything.
     let mut source = source_with_branch();
     let templates = engine_for(dir.path());
     let mut binder = CombBinder {
@@ -599,12 +576,18 @@ fn user_authored_copy_of_a_generated_default_is_loud() {
         source: &mut source,
         templates: &templates,
     };
-    assert!(
-        binder
-            .resolve_deferred("scanline", "git_branch", 40, 3, 5)
-            .is_err(),
-        "a user-file copy of the generated default is an override like any other"
-    );
+    match binder
+        .resolve_deferred("scanline", "git_branch", 40, 3, 5)
+        .unwrap()
+    {
+        DeferredOutcome::Fallback(Some(_)) => {}
+        DeferredOutcome::Fallback(None) => {
+            panic!("the fallback fired but handed back no native to fall back to")
+        }
+        DeferredOutcome::Evaluated(_) => {
+            panic!("an unparseable theme colour cannot have evaluated — the fallback did not fire")
+        }
+    }
 }
 
 #[test]
@@ -612,7 +595,7 @@ fn daemon_unavailable_falls_through_to_the_native_not_blank() {
     // Task 3's daemon-down correctness fix: `git_branch`'s generated default
     // now reads `git.branch` from the daemon. With NO daemon at all
     // (`Fetch::Unavailable`, not a mere miss), the widget-grade fetch must
-    // fail the eval so the generated-default carve-out falls back to the
+    // fail the eval so the warn-and-fallback policy falls back to the
     // native — rendering the branch it already has in memory — rather than
     // silently rendering nothing (an outage must not be indistinguishable
     // from "no branch").
@@ -652,11 +635,11 @@ fn daemon_unavailable_falls_through_to_the_native_not_blank() {
             assert!(size.w > 0, "expected the native to measure real content");
         }
         DeferredOutcome::Fallback(None) => {
-            panic!("the carve-out fired but handed back no native to fall back to")
+            panic!("the fallback fired but handed back no native to fall back to")
         }
         DeferredOutcome::Evaluated(_) => panic!(
             "a daemon outage must not evaluate as if the ref were merely a miss — it must fail \
-             the eval and trigger the carve-out"
+             the eval and trigger the fallback"
         ),
     }
 }
@@ -749,10 +732,10 @@ fn scanline_namespace_is_never_read_back_from_the_comb_ladder() {
 }
 
 #[test]
-fn deferred_generated_default_falls_back_to_the_native_in_its_reserved_rect() {
-    // The width-deferred half of the carve-out: bind reserves the rect with
-    // a placeholder, the post-solve evaluation fails (bogus exe), and the
-    // native must be inserted into that rect and paint there.
+fn deferred_generated_default_paints_in_its_reserved_rect() {
+    // Bind reserves the rect with a placeholder (which paints nothing), and
+    // the post-solve pass must replace it with real content that paints into
+    // that same already-reserved rect.
     let dir = tempfile::TempDir::new().unwrap();
     let conf_d = dir.path().join("conf.d");
     std::fs::create_dir_all(&conf_d).unwrap();
@@ -768,7 +751,7 @@ fn deferred_generated_default_falls_back_to_the_native_in_its_reserved_rect() {
     let templates = engine_for(dir.path());
 
     // `scanline.context_bar` is width-deferred, so this exercises
-    // `resolve_deferred`'s carve-out, not `resolve`'s.
+    // `resolve_deferred`, not `resolve`'s own bind-time path.
     {
         let mut binder = comb_binder(&values, &mut source, &templates);
         let mut root =

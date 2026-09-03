@@ -220,21 +220,27 @@ every `<widget src="NAME">`:
    has run, so it binds a native-measuring placeholder now
    (`widgets::deferred::DeferredWidget`) and defers to a post-solve,
    pre-paint pass (`render.rs`, capped at once, same philosophy as the
-   tier-2 `@container` pass). A user-authored override that fails to
-   evaluate is a positioned load error (loud, spec §7) — **except** a
-   scanline-*generated, unmodified* default (§3.3a's carve-out: same
-   provenance — winning definition came from `10-scanline.toml` itself —
-   and byte-equal to what `materialise` would generate), which falls
-   through to step 3 silently on an environmental failure. What counts as
-   "environmental" widened with comb-model-correction plan Task 3: a moved
-   binary always did; a down daemon now does too, but *only* for the two
-   generated defaults that fetch real comb refs (`git_changes`/
-   `git_branch` — see "gitstats prototype provider" below) — the other
-   nine reference only `scanline.*`, resolved in-process, so a down daemon
-   was never their failure mode. See the failure table below for the exact
-   mechanism.
+   tier-2 `@container` pass). **Uniform warn-and-fallback (operator decision
+   2026-09-03, replacing the original loud-failure rule + generated-default
+   carve-out)**: a virtual field — user-authored or scanline-generated,
+   resolved at bind time or deferred — that fails to evaluate (compile
+   error, eval error, exec failure, a daemon-unavailable ref) or evaluates
+   to an empty result logs one warning (`debug_log!` — visible on stderr
+   with `--verbose`/`debug = true`/`CLAUDE_STATUSLINE_DEBUG`, naming the src
+   and the cause) and falls straight through to step 3 (the native), never
+   step 2's comb-data ladder — or to step 4 (collapse) when there is no
+   native for that src either. There is no more positioned
+   `MarkupError`/`LoadError` from a widget's virtual field; a `<text>`
+   template's failures are unchanged (still a positioned load error). What
+   used to matter only for the generated-default carve-out's "environmental
+   failure" test — a moved binary, or (comb-model-correction plan Task 3) a
+   down daemon for the two generated defaults that fetch real comb refs
+   (`git_changes`/`git_branch` — see "gitstats prototype provider" below) —
+   is now moot: EVERY failure reason falls through the same way, for every
+   virtual field.
 2. **comb data** — the pre-revision shape ladder over a daemon `get`,
-   **except the `scanline` namespace**: `bind.rs`'s `CombBinder::resolve`
+   reached only when step 1 found no virtual field at all for `NAME`
+   — **except the `scanline` namespace**: `bind.rs`'s `CombBinder::resolve`
    never runs step 2 for a `scanline.*` src, because that would read
    scanline's own just-published payload back and let a same-named scalar
    field (`scanline.vim_mode` collided in practice) silently replace a
@@ -272,18 +278,25 @@ every `<widget src="NAME">`:
   the same one-expression syntax `comb eval` uses; scanline links no
   minijinja and does no templating of its own. `scanline.*` refs resolve
   from the put payload directly (never round-trip through comb); every
-  other ref fetches via `Source`. `from_config` additionally records, per
-  `(provider, field)`, whether the winning definition's file was exactly
-  the generated `10-scanline.toml` — the provenance half of §3.1's
-  loud-failure carve-out. **Comb-model-correction plan Task 3**: the
-  widget-grade fetch closure (`eval_widget`) now distinguishes a genuine
+  other ref fetches via `Source`. `render_widget` implements the uniform
+  warn-and-fallback policy above (folding a failed or empty eval into
+  `None`, logging the warning); `eval_widget_result` is its raw,
+  non-swallowing sibling — `Some(Ok(widget))` / `Some(Err(msg))` / `None`
+  stay distinct — for a caller that must fail loudly instead
+  (`tests/generated_equivalence_test.rs`). No per-definition provenance is
+  tracked any more: the old `from_config`/`SourcedVirtualField` plumbing
+  that told a generated default apart from a user override existed only for
+  the now-deleted carve-out, and was deleted with it —
+  `TemplateEngine::new` is the only constructor left.
+  **Comb-model-correction plan Task 3**: the
+  widget-grade fetch closure (`eval_widget`) distinguishes a genuine
   `Fetch::Miss` (still silently falsy, exactly as before — the ref simply
   isn't there) from `Fetch::Unavailable` (no daemon, or a transport
-  failure) — the latter fails the eval outright with an `Err`, so §3.1's
-  carve-out can catch it and fall the widget through to the native. Before
-  this fix a down daemon made every `git.*`/`gitstats.*` ref evaluate
-  falsy and the generated git widgets silently rendered blank instead of
-  falling back.
+  failure) — the latter fails the eval outright with an `Err`, so the
+  warn-and-fallback policy above catches it and falls the widget through to
+  the native. Before this fix a down daemon made every `git.*`/`gitstats.*`
+  ref evaluate falsy and the generated git widgets silently rendered blank
+  instead of falling back.
 - **`bind.rs`** — `bind()` resolves every `<widget src>` per §3.1's order
   above and renders every `<text>` template, all before the cascade runs
   (the cascade needs to know which widgets collapsed). There is no more
@@ -370,8 +383,7 @@ nothing viable in step 2):
 |---|---|
 | Native | Never misses — always available as the step-3 floor. When debug is enabled (runtime: `--verbose`, config `debug`, or `CLAUDE_STATUSLINE_DEBUG` — not a build profile) comb is still probed even when a native is about to be used (`comb_probe=`, `ResolvedWidget::probe`), purely for the debug line; the probe is never awaited for correctness and can't change what gets painted. |
 | Template (comb-data ladder, step 2) | Renders empty for the missing ref; a render never aborts over a fetch miss. A genuinely broken template *expression* (parse/eval error) is different — that surfaces as a positioned `MarkupError` and aborts, since a broken `layout.html` must be visible. |
-| Virtual field (step 1) — user-authored | A definition that exists but fails to evaluate is a positioned load error (loud), exactly like a broken `<text>` template — never silently falls through to the native, which would mask a broken override. |
-| Virtual field (step 1) — scanline-generated, unmodified | Falls through silently to steps 2/3 on an environmental failure (§3.3a's carve-out — provenance-from-`10-scanline.toml` AND byte-equal to what `materialise` would generate). For ten of the twelve generated defaults (everything but `git_changes`/`git_branch`), which reference only `scanline.*` resolved in-process, a daemon that is merely down is *not* such a failure — no daemon round trip is ever made. For `git_changes`/`git_branch` it now IS one (comb-model-correction plan Task 3): those two fetch real `git.*`/`gitstats.*` daemon refs, and `template.rs`'s widget-grade fetch closure fails the eval with `Fetch::Unavailable` (distinct from a genuine `Fetch::Miss`, which stays silently falsy) precisely so a down daemon trips this carve-out and falls back to the native's own in-memory git data, rather than rendering blank. |
+| Virtual field (step 1) — any, user-authored or scanline-generated | **Uniform warn-and-fallback** (operator decision 2026-09-03, replacing the original loud-failure rule + generated-default carve-out): a definition that exists but fails to evaluate, or evaluates to an empty result, logs one warning and falls straight through to the native (step 3), or a collapse (step 4) when there is none — never step 2. No more positioned `MarkupError`/`LoadError` from this path, for any virtual field. `git_changes`/`git_branch` (comb-model-correction plan Task 3) are the two generated defaults that fetch real `git.*`/`gitstats.*` daemon refs; `template.rs`'s widget-grade fetch closure fails their eval with `Fetch::Unavailable` (distinct from a genuine `Fetch::Miss`, which stays silently falsy) so a down daemon falls back to the native's own in-memory git data rather than rendering blank. |
 | Widget (any non-native `src`, no virtual field, step 2 miss) | `node.collapsed = true` — the widget disappears from the layout (spec §3 "Collapses"). No partial content, no panic. This is a `<widget>` miss specifically, not a "renderable" miss: `CombBinder::resolve` collapses on `Resolution::Miss` before `resolve_value` ever runs, so a missing value's *kind* (template vs. renderable) is never even determined. |
 
 **Generated file path and precedence**: `<beachcomber config dir>/conf.d/10-scanline.toml`
@@ -403,8 +415,7 @@ machinery with nothing left to feed them.
 `src/templates/<field>.jinja` (plus `src/templates/gitstats.sh` for the
 script provider), pulled into `materialise.rs` with `include_str!` and
 emitted VERBATIM into `10-scanline.toml` — so what a user reads inside the
-`"""` strings is byte-for-byte the file in this repo, and the carve-out's
-byte comparison and the emitter read the same source. There is **no
+`"""` strings is byte-for-byte the file in this repo. There is **no
 splicing**: a template is a static file, not a format string (the old
 `@EXE@` marker went with the last `exec()` call, and with it the `exe`
 parameter on `generate`/`generated_virtual_stanza`/`TemplateEngine`).

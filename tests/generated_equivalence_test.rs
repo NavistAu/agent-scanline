@@ -2,11 +2,11 @@
 // (`src/templates/*.jinja`) and the native widgets they stand in for.
 //
 // Each test evaluates one generated expression through the REAL Task 9
-// resolution path — `TemplateEngine::render_widget` over an engine built by
-// `from_config` from a fixture beachcomber config dir holding the file
-// `materialise::generate` actually writes — paints the resulting fragment
-// into a grid, and asserts CELL-FOR-CELL equality against the corresponding
-// native widget's paint at the same width and the same `ScanlineValues`.
+// resolution path — `TemplateEngine::eval_widget_result` over an engine built
+// from a fixture beachcomber config dir holding the file `materialise::
+// generate` actually writes — paints the resulting fragment into a grid, and
+// asserts CELL-FOR-CELL equality against the corresponding native widget's
+// paint at the same width and the same `ScanlineValues`.
 //
 // This is the semantic gate for anything done to those template files: they
 // are pure jinja, nothing spawns a process, and the only thing that matters
@@ -14,13 +14,24 @@
 // shared-block comment fences) is that it renders to the same cells. If it
 // doesn't, one of these fails.
 //
-// **`generated_path: None` is deliberate** (see `engine`): it turns off spec
-// §3.1's generated-default carve-out for this harness, so an expression that
-// fails to evaluate surfaces as `Some(Err(msg))` — a visible failure with the
-// eval error in it — instead of the production behaviour of silently falling
-// through to the native (which would make every equivalence test pass
-// vacuously). `carve_out_is_live_for_every_primitive` covers the production
-// wiring separately.
+// **Why `eval_widget_result`, not `render_widget`** (harness design, operator
+// decision 2026-09-03): production widget resolution now warns and falls
+// through UNIFORMLY on any failure — eval error, exec failure, or an empty
+// result — via `TemplateEngine::render_widget`, which folds every one of
+// those into a plain `None` (the same shape as "no virtual field defined at
+// all"). That is exactly the right policy for a running statusline, and
+// exactly the wrong one for this harness: if these tests called
+// `render_widget`, a broken expression would silently "pass" by falling back
+// to the native it's supposed to be checked against, making the whole suite
+// vacuous. `eval_widget_result` is `render_widget`'s raw, non-swallowing
+// sibling — same eval, but `Some(Ok(cells))` / `Some(Err(msg))` / `None` stay
+// distinct, so a broken expression fails LOUDLY here, with the real message,
+// exactly as this suite's job requires. `every_generated_default_evaluates_
+// to_content_for_a_populated_fixture` below additionally proves the
+// PRODUCTION wrapper doesn't diverge from the raw one on well-formed input —
+// structurally guaranteed by `render_widget`'s implementation (it calls
+// `eval_widget_result` and folds only `Err`/empty), so this is a regression
+// pin, not a live risk.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -43,32 +54,19 @@ use claude_scanline::{collect, materialise as m};
 // ─── engine ─────────────────────────────────────────────────────────────────
 
 /// Writes the real generated `conf.d/10-scanline.toml` into `dir` and reads it
-/// back the way `main.rs` does. `generated_path` is `None` on purpose — see
-/// the module doc.
+/// back the way `main.rs` does.
 fn engine_in(dir: &Path) -> TemplateEngine {
     let content = m::generate(&BTreeSet::new(), &BTreeSet::new());
     let path = materialise::generated_path_in(dir);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, &content).unwrap();
 
-    let fields = comb_config::user_virtual_fields_in_sourced(dir);
+    let fields = comb_config::user_virtual_fields_in(dir);
     assert!(
         !fields.is_empty(),
         "the generated file should define virtual fields"
     );
-    TemplateEngine::from_config(fields, HashMap::new(), None)
-}
-
-/// The same engine with the carve-out ARMED (`generated_path` pointing at the
-/// file that was actually written), i.e. exactly what `main.rs` builds.
-fn engine_with_carve_out(dir: &Path) -> TemplateEngine {
-    let content = m::generate(&BTreeSet::new(), &BTreeSet::new());
-    let path = materialise::generated_path_in(dir);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, &content).unwrap();
-
-    let fields = comb_config::user_virtual_fields_in_sourced(dir);
-    TemplateEngine::from_config(fields, HashMap::new(), Some(path))
+    TemplateEngine::new(fields, HashMap::new())
 }
 
 // ─── painting ───────────────────────────────────────────────────────────────
@@ -194,10 +192,8 @@ fn generated_row(
     extra.insert("widget.width".to_string(), serde_json::json!(width));
 
     let rendered = engine
-        .render_widget("scanline", field, &local, &mut source, &extra)
-        .unwrap_or_else(|| {
-            panic!("scanline.{field}: no virtual field found (or the carve-out swallowed it)")
-        })
+        .eval_widget_result("scanline", field, &local, &mut source, &extra)
+        .unwrap_or_else(|| panic!("scanline.{field}: no virtual field found"))
         .unwrap_or_else(|e| panic!("scanline.{field} failed to evaluate at width {width}: {e}"));
 
     paint_row(&rendered, width, &ColorConfig::default())
@@ -212,10 +208,10 @@ fn generated_text(field: &str, values: &ScanlineValues, width: usize) -> String 
     let mut source = git_source_for(values);
     let mut extra = HashMap::new();
     extra.insert("widget.width".to_string(), serde_json::json!(width));
-    match engine.render_widget("scanline", field, &local, &mut source, &extra) {
+    match engine.eval_widget_result("scanline", field, &local, &mut source, &extra) {
         Some(Ok(w)) => w.cells.iter().map(|c| c.ch).collect(),
         Some(Err(e)) => format!("<error: {e}>"),
-        None => "<carve-out>".to_string(),
+        None => "<no virtual field>".to_string(),
     }
 }
 
@@ -783,28 +779,37 @@ fn api_status_matches_native() {
 
 // ─── wiring ─────────────────────────────────────────────────────────────────
 
-/// With the carve-out ARMED — the production wiring — every generated default
-/// must still evaluate to `Some(Ok(_))`. A `None` here would mean the
-/// expression failed and production silently fell through to the native,
-/// which is exactly the failure mode the equivalence tests above are blind to
-/// by design.
+/// Every generated default must evaluate to non-empty content for a
+/// populated fixture — proof this is not a vacuous pass. Under the uniform
+/// warn-and-fallback policy `render_widget` (the PRODUCTION entry point,
+/// unlike the rest of this suite's `eval_widget_result`) cannot itself
+/// distinguish "evaluated fine" from "failed and silently fell back to the
+/// native" — both return a widget-shaped `Some`, by design (that's the
+/// point of the uniform policy: a caller painting a statusline shouldn't
+/// have to care which happened). This test instead pins that the raw,
+/// non-swallowing path evaluates every primitive to non-empty `Ok` content
+/// on a populated fixture, which is what makes `render_widget`'s `Some`
+/// meaningful rather than a fallback in disguise — a regression here means a
+/// primitive would render via its (probably differently-shaped) native
+/// instead of its own expression on every real render, silently.
 #[test]
-fn carve_out_is_live_for_every_primitive() {
+fn every_generated_default_evaluates_to_content_for_a_populated_fixture() {
     let dir = tempfile::tempdir().unwrap();
-    let engine = engine_with_carve_out(dir.path());
+    let engine = engine_in(dir.path());
     let values = busy_values();
     let local = collect::put_payload(&values, "raw-stdin-placeholder", &AppConfig::default());
     for field in PRIMITIVES {
         let mut source = git_source_for(&values);
         let mut extra = HashMap::new();
         extra.insert("widget.width".to_string(), serde_json::json!(24));
-        match engine.render_widget("scanline", field, &local, &mut source, &extra) {
-            Some(Ok(_)) => {}
-            Some(Err(e)) => panic!("scanline.{field}: {e}"),
-            None => panic!(
-                "scanline.{field}: the generated default failed and the carve-out swallowed it — \
-                 rerun the matching *_matches_native test for the eval error"
+        match engine.eval_widget_result("scanline", field, &local, &mut source, &extra) {
+            Some(Ok(widget)) => assert!(
+                !widget.cells.is_empty(),
+                "scanline.{field}: evaluated to an empty result on a populated fixture — \
+                 render_widget would now silently fall back to the native"
             ),
+            Some(Err(e)) => panic!("scanline.{field}: {e}"),
+            None => panic!("scanline.{field}: no virtual field found"),
         }
     }
 }

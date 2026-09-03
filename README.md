@@ -221,8 +221,10 @@ needs the daemon up. A bar-shaped override that needs to know its own solved
 width binds `widget.width` (e.g. `{%- set w = widget.width -%}`); scanline
 detects that reference and defers evaluating the field until after layout
 solves, so it paints to exactly the right cell count. An override that
-fails to evaluate is a loud, positioned error — same as a broken
-`layout.html` — never a silent fallback to the built-in.
+fails to evaluate (or that evaluates to nothing) logs a warning — visible on
+stderr with `--verbose`, or `debug = true` — and falls back to the built-in
+widget instead, so a broken or momentarily-unreachable override never takes
+the whole statusline down.
 
 ## Render commands
 

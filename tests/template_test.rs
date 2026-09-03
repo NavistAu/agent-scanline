@@ -531,8 +531,7 @@ fn render_widget_keeps_sgr_where_render_strips_it() {
             &mut source,
             &HashMap::new(),
         )
-        .expect("the virtual field exists")
-        .expect("it evaluates");
+        .expect("the virtual field exists and evaluates");
     assert_eq!(cells_text(&widget.cells), "RED");
     assert_eq!(
         widget.cells[0].style.fg,
@@ -555,7 +554,6 @@ fn render_widget_coerces_a_typed_result_through_render_data() {
     let mut source = MapSource::with("x", json!({"a": 1, "b": 2}));
     let widget = eng
         .render_widget("p", "obj", &json!({}), &mut source, &HashMap::new())
-        .unwrap()
         .unwrap();
     assert_eq!(cells_text(&widget.cells), "a=1 b=2");
 }
@@ -567,7 +565,6 @@ fn render_widget_resolves_scanline_refs_from_local_without_a_fetch() {
     let local = json!({"git": {"branch": "main"}});
     let widget = eng
         .render_widget("scanline", "branch", &local, &mut spy, &HashMap::new())
-        .unwrap()
         .unwrap();
     assert_eq!(cells_text(&widget.cells), "main");
     assert!(spy.calls.is_empty(), "scanline.* must never round-trip");
@@ -581,7 +578,6 @@ fn render_widget_never_fetches_widget_keys_from_the_daemon() {
     extra.insert("widget.width".to_string(), json!(12));
     let widget = eng
         .render_widget("p", "w", &json!({}), &mut spy, &extra)
-        .unwrap()
         .unwrap();
     assert_eq!(cells_text(&widget.cells), "<12>");
     assert!(
@@ -612,14 +608,62 @@ fn widget_defers_reports_the_width_reference() {
 }
 
 #[test]
-fn render_widget_eval_error_is_loud_for_a_user_definition() {
+fn render_widget_eval_error_falls_through_to_none() {
+    // Uniform warn-and-fallback policy (operator decision 2026-09-03,
+    // replacing the old loud-failure rule): a broken expression is no
+    // longer surfaced as `Some(Err(_))` from the production entry point —
+    // it warns (`debug_log!`, not asserted here) and returns `None`, exactly
+    // like "no virtual field at all". `eval_widget_result_surfaces_the_real_
+    // error` below is where the real error message is still inspectable.
     let eng = widget_engine("p", "broken", "{{ x + }}");
     let mut source = MapSource::default();
-    let err = match eng.render_widget("p", "broken", &json!({}), &mut source, &HashMap::new()) {
+    assert!(
+        eng.render_widget("p", "broken", &json!({}), &mut source, &HashMap::new())
+            .is_none()
+    );
+}
+
+#[test]
+fn render_widget_empty_result_falls_through_to_none() {
+    // Also new with the uniform policy: an expression that evaluates
+    // successfully but produces no cells at all is treated the same as a
+    // failure — fall through, don't paint an empty renderable.
+    let eng = widget_engine("p", "blank", "{{ '' }}");
+    let mut source = MapSource::default();
+    assert!(
+        eng.render_widget("p", "blank", &json!({}), &mut source, &HashMap::new())
+            .is_none()
+    );
+}
+
+#[test]
+fn eval_widget_result_surfaces_the_real_error() {
+    // The raw, non-swallowing sibling `render_widget` is built on — this is
+    // what a caller that must fail loudly on a broken expression (the
+    // generated-equivalence test harness) uses instead.
+    let eng = widget_engine("p", "broken", "{{ x + }}");
+    let mut source = MapSource::default();
+    let err = match eng.eval_widget_result("p", "broken", &json!({}), &mut source, &HashMap::new())
+    {
         Some(Err(e)) => e,
-        _ => panic!("a broken expression must not be swallowed"),
+        Some(Ok(_)) => panic!("a broken expression must not evaluate successfully"),
+        None => panic!("expected the virtual field to exist"),
     };
     assert!(err.contains("compile error"), "got {err:?}");
+}
+
+#[test]
+fn eval_widget_result_surfaces_an_empty_ok_distinctly_from_render_widget() {
+    // Confirms `render_widget`'s empty-result fold happens above
+    // `eval_widget_result`, not inside it: the raw method still reports a
+    // successful (if empty) evaluation as `Ok`.
+    let eng = widget_engine("p", "blank", "{{ '' }}");
+    let mut source = MapSource::default();
+    match eng.eval_widget_result("p", "blank", &json!({}), &mut source, &HashMap::new()) {
+        Some(Ok(widget)) => assert!(widget.cells.is_empty()),
+        Some(Err(e)) => panic!("expected a successful, empty evaluation, got an error: {e}"),
+        None => panic!("expected the virtual field to exist"),
+    }
 }
 
 #[test]

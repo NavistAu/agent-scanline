@@ -385,7 +385,7 @@ fn tier2_guard_rejects_container_type_set_inside_container_block() {
 struct DeferBinder {
     widths: Vec<usize>,
     fail: bool,
-    carve_out: bool,
+    no_native_fallback: bool,
 }
 
 impl Binder for DeferBinder {
@@ -413,7 +413,7 @@ impl Binder for DeferBinder {
                 message: "deferred boom".to_string(),
             });
         }
-        if self.carve_out {
+        if self.no_native_fallback {
             return Ok(DeferredOutcome::Fallback(None));
         }
         Ok(DeferredOutcome::Evaluated(Box::new(TestWidget {
@@ -435,7 +435,7 @@ fn deferred_widget_is_evaluated_at_its_solved_content_width() {
     let mut binder = DeferBinder {
         widths: Vec::new(),
         fail: false,
-        carve_out: false,
+        no_native_fallback: false,
     };
     let out = render(&mut RenderInput {
         layout_src: DEFER_LAYOUT,
@@ -466,7 +466,7 @@ fn deferred_pass_runs_after_the_tier2_solve() {
     let mut binder = DeferBinder {
         widths: Vec::new(),
         fail: false,
-        carve_out: false,
+        no_native_fallback: false,
     };
     let out = render(&mut RenderInput {
         layout_src: layout,
@@ -485,7 +485,7 @@ fn deferred_evaluation_failure_is_a_positioned_load_error() {
     let mut binder = DeferBinder {
         widths: Vec::new(),
         fail: true,
-        carve_out: false,
+        no_native_fallback: false,
     };
     let err = render(&mut RenderInput {
         layout_src: DEFER_LAYOUT,
@@ -500,11 +500,11 @@ fn deferred_evaluation_failure_is_a_positioned_load_error() {
 }
 
 #[test]
-fn deferred_carve_out_leaves_the_node_unpainted_but_renders() {
+fn deferred_fallback_with_no_native_leaves_the_node_unpainted_but_renders() {
     let mut binder = DeferBinder {
         widths: Vec::new(),
         fail: false,
-        carve_out: true,
+        no_native_fallback: true,
     };
     let out = render(&mut RenderInput {
         layout_src: DEFER_LAYOUT,
@@ -523,7 +523,7 @@ fn a_hidden_deferred_node_is_never_evaluated() {
     let mut binder = DeferBinder {
         widths: Vec::new(),
         fail: true,
-        carve_out: false,
+        no_native_fallback: false,
     };
     let out = render(&mut RenderInput {
         layout_src: DEFER_LAYOUT,

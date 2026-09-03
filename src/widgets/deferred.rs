@@ -27,8 +27,8 @@
 //! It never paints: `render::render` replaces this entry in the `WidgetMap`
 //! with the evaluated [`crate::widgets::renderable::RenderableWidget`]
 //! between the final solve and paint. The one case where it survives to
-//! paint is the deferred-stage carve-out with no native to fall back on,
-//! where painting nothing is the right answer anyway.
+//! paint is a deferred-stage warn-and-fallback with no native to fall back
+//! on, where painting nothing is the right answer anyway.
 
 use crate::grid::Canvas;
 use crate::widgets::{Avail, PaintCtx, Size2, Widget};
