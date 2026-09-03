@@ -624,16 +624,18 @@ fn render_widget_eval_error_falls_through_to_none() {
 }
 
 #[test]
-fn render_widget_empty_result_falls_through_to_none() {
-    // Also new with the uniform policy: an expression that evaluates
-    // successfully but produces no cells at all is treated the same as a
-    // failure — fall through, don't paint an empty renderable.
+fn render_widget_empty_success_is_the_override_rendering_blank() {
+    // Operator decision 2026-09-03: a successful evaluation IS the override
+    // doing its job, even to empty — it renders blank, no fallback. Only an
+    // evaluation *error* falls through to the native. (An override that
+    // deliberately suppresses content must not be second-guessed into
+    // painting the native's content instead.)
     let eng = widget_engine("p", "blank", "{{ '' }}");
     let mut source = MapSource::default();
-    assert!(
-        eng.render_widget("p", "blank", &json!({}), &mut source, &HashMap::new())
-            .is_none()
-    );
+    let w = eng
+        .render_widget("p", "blank", &json!({}), &mut source, &HashMap::new())
+        .expect("an empty-but-successful override renders as a blank widget, not None");
+    assert!(w.cells.is_empty());
 }
 
 #[test]

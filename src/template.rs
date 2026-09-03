@@ -177,10 +177,12 @@ impl TemplateEngine {
     /// generated-default carve-out design): either `(provider, field)` names
     /// no virtual field at all (the ordinary "not overridden" case — silent,
     /// nothing went wrong), or it named one that failed to evaluate (compile
-    /// error, eval error, exec failure, a daemon-unavailable ref) or
-    /// evaluated to an empty result, in which case one warning is logged
-    /// (`debug_log!` — visible on stderr with `--verbose`/`debug =
-    /// true`/`CLAUDE_STATUSLINE_DEBUG`) naming the src and the cause. This
+    /// error, eval error, exec failure, a daemon-unavailable ref), in which
+    /// case one warning is logged (`debug_log!` — visible on stderr with
+    /// `--verbose`/`debug = true`/`CLAUDE_STATUSLINE_DEBUG`) naming the src
+    /// and the cause. A field that evaluates SUCCESSFULLY to an empty result
+    /// is not a failure — it renders blank, no warning, no fallback (the
+    /// override deliberately suppressed content). This
     /// applies uniformly to every virtual field — user-authored or
     /// scanline-generated, resolved at bind time or deferred to post-solve —
     /// there is no more positioned [`crate::markup::MarkupError`] from a
@@ -199,14 +201,12 @@ impl TemplateEngine {
         extra: &HashMap<String, serde_json::Value>,
     ) -> Option<RenderableWidget> {
         match self.eval_widget_result(provider, field, local, source, extra)? {
-            Ok(widget) if !widget.cells.is_empty() => Some(widget),
-            Ok(_) => {
-                crate::debug_log!(
-                    "bind: widget {provider}.{field} evaluated to an empty result — \
-                     falling through to the native"
-                );
-                None
-            }
+            // A successful evaluation IS the override doing its job — even to
+            // empty. An override that renders blank (a clean tree, no cache
+            // usage yet) means "show nothing here"; falling through to the
+            // native would paint the very content the override suppressed.
+            // Only an evaluation *error* warns and falls back.
+            Ok(widget) => Some(widget),
             Err(e) => {
                 crate::debug_log!(
                     "bind: widget {provider}.{field} failed to evaluate ({e}) — \
