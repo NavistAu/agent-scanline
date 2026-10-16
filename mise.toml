@@ -1,2 +1,6 @@
 [tools]
 rust = "1.95"
+
+# Copies the release binary into ~/.local/bin; cargo clean / cargo-sweep can't break it
+[tasks.install]
+run = "cargo install --path . --root ~/.local --locked"
