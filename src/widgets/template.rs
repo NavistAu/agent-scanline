@@ -1,6 +1,6 @@
-//! The `template` widget kind (spec §5): a comb virtual field rendered
-//! through `libbeachcomber::eval` into plain text, styled entirely by CSS —
-//! the opposite of `renderable`, which carries its own colour.
+//! The `template` widget kind (spec §5): a provider's text, drawn plain and
+//! styled entirely by CSS — the opposite of `renderable`, which carries its
+//! own colour.
 //! [`TemplateWidget::new`] is the *only* way to build one and sanitises
 //! `text` there, at construction — the single sanitisation point — so
 //! [`Widget::measure`]'s [`visible_width`] and [`Widget::paint`]'s

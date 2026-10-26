@@ -47,14 +47,11 @@ pub struct BarSpec<'a> {
 ///
 /// `filled`/`marker` are cell (column) counts — so the column cursor (`col`)
 /// both decides fill/marker status *and* is what every character is placed
-/// at; the character index (`idx`) only walks `spec.text`. Every caller's
-/// `text` was narrow-only until the context widget's quota bar started
-/// sharing its name field with the fast/thinking glyphs (⚡/💭, both
-/// width-2), so `col` advances by each character's display width, not a
-/// flat 1 per character — comparing `filled`/`marker` against `idx` instead
-/// would silently drift the fill boundary and marker position once any
-/// earlier character was wide. `canvas.put` itself already writes a
-/// width-2 char's continuation cell.
+/// at; the character index (`idx`) only walks `spec.text`. The quota bar's
+/// name field can carry the width-2 fast/thinking glyphs (⚡/💭), so `col`
+/// advances by each character's display width. A marker on either column of
+/// a wide character keeps the row its width, as comb's `bar()` does: the
+/// marker takes its column, a space the other.
 pub fn paint_bar(canvas: &mut Canvas, y: usize, spec: &BarSpec, palette: &ColorConfig) {
     let chars: Vec<char> = spec.text.chars().collect();
     let width = canvas.width();
@@ -64,55 +61,68 @@ pub fn paint_bar(canvas: &mut Canvas, y: usize, spec: &BarSpec, palette: &ColorC
     // shrink a legitimately larger `filled`/fill-from-right computation.
     let filled = spec.filled.min(width);
 
-    let mut col = 0usize;
-    let mut idx = 0usize;
-    while col < width {
+    // One column's style: its fill/unfilled rule, with the marker's fg.
+    let style_of = |col: usize, display_ch: char, is_marker: bool| {
         let is_filled = if spec.fill_from_right {
             col >= width - filled
         } else {
             col < filled
         };
-        let is_marker = spec.marker == Some(col);
-
-        let (display_ch, style) = match chars.get(idx) {
-            Some(&ch) => {
-                let display_ch = if is_marker { spec.marker_char } else { ch };
-                let marker_fg = is_marker.then_some(spec.marker_fg).flatten();
-                let style = if is_filled {
-                    CellStyle {
-                        bg: Some(spec.fill),
-                        fg: Some(marker_fg.unwrap_or(palette.bar_dark_fg)),
-                        bold: true,
-                        ..Default::default()
-                    }
-                } else if is_marker || display_ch != ' ' {
-                    CellStyle {
-                        bg: Some(palette.bar_empty),
-                        fg: Some(marker_fg.unwrap_or(palette.bar_label_fg)),
-                        bold: true,
-                        ..Default::default()
-                    }
-                } else {
-                    CellStyle {
-                        bg: Some(palette.bar_empty),
-                        ..Default::default()
-                    }
-                };
-                (display_ch, style)
+        let marker_fg = is_marker.then_some(spec.marker_fg).flatten();
+        if is_filled {
+            CellStyle {
+                bg: Some(spec.fill),
+                fg: Some(marker_fg.unwrap_or(palette.bar_dark_fg)),
+                bold: true,
+                ..Default::default()
             }
-            None => (
+        } else if is_marker || display_ch != ' ' {
+            CellStyle {
+                bg: Some(palette.bar_empty),
+                fg: Some(marker_fg.unwrap_or(palette.bar_label_fg)),
+                bold: true,
+                ..Default::default()
+            }
+        } else {
+            CellStyle {
+                bg: Some(palette.bar_empty),
+                ..Default::default()
+            }
+        }
+    };
+
+    let mut col = 0usize;
+    let mut idx = 0usize;
+    while col < width {
+        let Some(&ch) = chars.get(idx) else {
+            canvas.put(
+                col,
+                y,
                 ' ',
                 CellStyle {
                     bg: Some(palette.bar_empty),
                     ..Default::default()
                 },
-            ),
+            );
+            col += 1;
+            continue;
         };
-
-        canvas.put(col, y, display_ch, style);
-        col += UnicodeWidthChar::width(display_ch)
-            .filter(|w| *w > 0)
-            .unwrap_or(1);
+        let wide = UnicodeWidthChar::width(ch) == Some(2);
+        if wide && (spec.marker == Some(col) || spec.marker == Some(col + 1)) {
+            for c in [col, col + 1].into_iter().filter(|c| *c < width) {
+                let is_marker = spec.marker == Some(c);
+                let glyph = if is_marker { spec.marker_char } else { ' ' };
+                canvas.put(c, y, glyph, style_of(c, glyph, is_marker));
+            }
+            col += 2;
+        } else {
+            let is_marker = spec.marker == Some(col);
+            let display_ch = if is_marker { spec.marker_char } else { ch };
+            canvas.put(col, y, display_ch, style_of(col, display_ch, is_marker));
+            col += UnicodeWidthChar::width(display_ch)
+                .filter(|w| *w > 0)
+                .unwrap_or(1);
+        }
         idx += 1;
     }
 }

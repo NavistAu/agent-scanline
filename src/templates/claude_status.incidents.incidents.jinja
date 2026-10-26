@@ -1,0 +1,5 @@
+{%- set ns = namespace(out=[]) -%}
+{%- for inc in data.incidents -%}
+    {%- set ns.out = ns.out + [{"impact": inc.impact, "start": inc.created_at | fromiso, "end": inc.resolved_at | fromiso}] -%}
+{%- endfor -%}
+{{- ns.out -}}

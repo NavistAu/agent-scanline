@@ -3,6 +3,7 @@ use claude_scanline::collect::{
     autocompact_adjusted_usage, collect, find_model_meter, format_model_name, shorten_path,
     substitute_home,
 };
+use claude_scanline::comb::{MapDaemon, Memo, NoDaemon};
 use claude_scanline::config::AppConfig;
 use claude_scanline::stdin::StdinData;
 use serde_json::json;
@@ -21,7 +22,7 @@ fn seed_cache(cache_home: &Path, name: &str, data: serde_json::Value) {
     write_cache_atomic(&path, &entry).unwrap();
 }
 
-/// Pre-populates all six network-cache files `collect()` reads (so no
+/// Pre-populates the four network-cache files `collect()` reads (so no
 /// background refresh subprocess is spawned) with `oauth_usage` as the
 /// per-model quota meter fixture, then runs `f` with
 /// XDG_CACHE_HOME/XDG_CONFIG_HOME/BEACHCOMBER_SOCKET/TMPDIR scoped to a
@@ -31,8 +32,6 @@ fn with_collect_env<R>(oauth_usage: serde_json::Value, f: impl FnOnce() -> R) ->
     let dir = TempDir::new().unwrap();
     let cache_home = dir.path().join("cache");
 
-    seed_cache(&cache_home, "status.json", json!({"components": []}));
-    seed_cache(&cache_home, "incidents.json", json!([]));
     seed_cache(&cache_home, "exchange.json", json!({"rate": 1.55}));
     seed_cache(&cache_home, "auth.json", serde_json::Value::Null);
     seed_cache(&cache_home, "claude-usage.json", serde_json::Value::Null);
@@ -72,7 +71,9 @@ fn minimal_stdin(session_id: &str) -> StdinData {
 fn collect_with_minimal_stdin_gives_defaults() {
     let data = minimal_stdin("collect-test-minimal");
     let config = AppConfig::default();
-    let values = with_collect_env(json!({"limits": []}), || collect(&data, &config));
+    let values = with_collect_env(json!({"limits": []}), || {
+        collect(&data, &config, &mut NoDaemon)
+    });
 
     assert!(!values.rate.overage);
     assert!(values.rate.five_hour.is_none());
@@ -80,6 +81,41 @@ fn collect_with_minimal_stdin_gives_defaults() {
     assert_eq!(values.context.used_pct, 0.0);
     assert_eq!(values.context.remaining_pct, 100.0);
     assert_eq!(values.context.size, 200_000);
+}
+
+/// comb's `git` namespace and the daemon's `claude_status` reach the natives
+/// through the render's comb reads — one read each, at the locus root, the
+/// reads the templates make too.
+#[test]
+fn collect_reads_git_and_the_status_page_through_comb() {
+    let data = minimal_stdin("collect-test-comb");
+    let config = AppConfig::default();
+    let mut daemon = MapDaemon::with(
+        "git",
+        json!({"branch": "feat/x", "ahead": 2, "dirty": true, "staged": 1, "unstaged": 2}),
+    );
+    daemon.data.insert(
+        "claude_status".into(),
+        json!({
+            "status": {"k8w3r06qmzrp": "major_outage"},
+            "incidents": [{"impact": "minor", "start": 100}],
+        }),
+    );
+    let mut comb = Memo::new(daemon);
+    let values = with_collect_env(json!({"limits": []}), || collect(&data, &config, &mut comb));
+
+    assert_eq!(values.git.branch.as_deref(), Some("feat/x"));
+    assert_eq!((values.git.ahead, values.git.files_changed), (2, 3));
+    assert!(values.git.dirty);
+    assert_eq!(values.api_status.status["k8w3r06qmzrp"], "major_outage");
+    assert_eq!(values.api_status.incidents[0].impact, "minor");
+    assert_eq!(values.api_status.incidents[0].start, Some(100));
+    assert_eq!(values.api_status.incidents[0].end, None);
+    assert_eq!(
+        comb.inner().gets,
+        ["git", "claude_status.status", "claude_status.incidents"]
+    );
+    assert!(!values.workspace.root.is_empty(), "the locus root is known");
 }
 
 #[test]
@@ -100,7 +136,9 @@ fn collect_serialises_to_nested_json() {
     }"#;
     let data: StdinData = serde_json::from_str(json_str).unwrap();
     let config = AppConfig::default();
-    let values = with_collect_env(json!({"limits": []}), || collect(&data, &config));
+    let values = with_collect_env(json!({"limits": []}), || {
+        collect(&data, &config, &mut NoDaemon)
+    });
 
     let v = serde_json::to_value(&values).unwrap();
     assert_eq!(v["context"]["used_pct"], 40.0);
@@ -127,7 +165,9 @@ fn collect_maps_new_stdin_fields() {
     }"#;
     let data: StdinData = serde_json::from_str(json_str).unwrap();
     let config = AppConfig::default();
-    let values = with_collect_env(json!({"limits": []}), || collect(&data, &config));
+    let values = with_collect_env(json!({"limits": []}), || {
+        collect(&data, &config, &mut NoDaemon)
+    });
 
     assert!(values.model.fast);
     assert!(values.model.thinking);
@@ -163,7 +203,7 @@ fn collect_quota_from_oauth_usage_cache() {
              "scope": {"model": {"id": null, "display_name": "Fable"}, "surface": null}}
         ]
     });
-    let values = with_collect_env(oauth_usage, || collect(&data, &config));
+    let values = with_collect_env(oauth_usage, || collect(&data, &config, &mut NoDaemon));
 
     assert!(values.model.quota.is_some());
     assert_eq!(values.model.quota.unwrap().pct, 11.0);
@@ -413,14 +453,14 @@ fn collect_persists_color_across_renders() {
             .join("claude-scanline")
             .join(format!("session-color-{session_id}.json"));
 
-        let _ = collect(&data, &config);
+        let _ = collect(&data, &config, &mut NoDaemon);
         let entry: CacheEntry =
             serde_json::from_str(&std::fs::read_to_string(&color_path).unwrap()).unwrap();
         assert_eq!(entry.data, json!("purple"));
 
         // Second render: transcript unchanged, delta is empty. The colour
         // must still be reported from the persisted cache entry.
-        let _ = collect(&data, &config);
+        let _ = collect(&data, &config, &mut NoDaemon);
         let entry2: CacheEntry =
             serde_json::from_str(&std::fs::read_to_string(&color_path).unwrap()).unwrap();
         assert_eq!(entry2.data, json!("purple"));
@@ -470,7 +510,7 @@ fn collect_seeds_color_without_touching_activity() {
 
         let data = stdin_with_transcript(session_id, &transcript_path);
         let config = AppConfig::default();
-        let _ = collect(&data, &config);
+        let _ = collect(&data, &config, &mut NoDaemon);
 
         let color_path = cache_dir.join(format!("session-color-{session_id}.json"));
         let entry: CacheEntry =
@@ -514,7 +554,7 @@ fn collect_persists_cache_usage_across_renders() {
         let data = stdin_with_transcript(session_id, &transcript_path);
         let config = AppConfig::default();
 
-        let values = collect(&data, &config);
+        let values = collect(&data, &config, &mut NoDaemon);
         assert_eq!(values.cache.churn, Some(1184));
         assert!(values.cache.hit_pct.unwrap() > 99.0);
 
@@ -527,7 +567,7 @@ fn collect_persists_cache_usage_across_renders() {
         // Second render: the transcript delta is empty (nothing new since
         // the last offset). The stats must still come from the persisted
         // cache entry, not silently go blank.
-        let values2 = collect(&data, &config);
+        let values2 = collect(&data, &config, &mut NoDaemon);
         assert_eq!(values2.cache.churn, Some(1184));
     });
 }
@@ -546,7 +586,7 @@ fn collect_cache_blank_when_no_usage_seen() {
 
         let data = stdin_with_transcript(session_id, &transcript_path);
         let config = AppConfig::default();
-        let values = collect(&data, &config);
+        let values = collect(&data, &config, &mut NoDaemon);
 
         assert!(values.cache.hit_pct.is_none());
         assert!(values.cache.churn.is_none());

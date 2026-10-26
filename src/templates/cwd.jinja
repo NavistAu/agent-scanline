@@ -1,12 +1,9 @@
-{%- set w = widget.width -%}
+{%- set w = env.SCANLINE_WIDTH | int -%}
 {%- set ws = scanline.workspace -%}
 {%- set th = scanline.theme -%}
 {%- set sd = ws.subdir -%}
 {%- set parts = (sd | split("/") | reject("eq", "") | list) if sd else [] -%}
 {%- set n = parts | length -%}
 {%- set short = (parts | join("/")) if (n <= 2) else ("…/" ~ parts[n - 2] ~ "/" ~ parts[n - 1]) -%}
-{%- set full = ws.path_full ~ (("/" ~ sd) if sd else "") -%}
-{%- set fits = (full | length) <= w -%}
-{%- set proj = ws.path_full if fits else ws.path -%}
-{%- set sub = sd if fits else short -%}
-{{- (proj | fg(th.dir)) ~ ((("/" ~ sub) if sd else "") | fg(th.cyan if ws.in_worktree else th.dir) | dim) -}}
+{%- set fits = ((ws.path_full ~ (("/" ~ sd) if sd else "")) | width) <= w -%}
+{{- ((ws.path_full if fits else ws.path) | fg(th.dir)) ~ ((("/" ~ (sd if fits else short)) if sd else "") | fg(th.cyan if ws.in_worktree else th.dir) | dim) -}}

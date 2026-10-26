@@ -114,7 +114,7 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
             now: values.now,
         })),
         "scanline.api_status" => Some(Box::new(api_status::ApiStatusWidget {
-            components: values.api_status.components.clone(),
+            status: values.api_status.clone(),
         })),
         "scanline.vim_mode" => Some(Box::new(vim_mode::VimModeWidget {
             mode: values.vim_mode.clone(),

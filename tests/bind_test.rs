@@ -1,25 +1,29 @@
 // Task 6: bind.rs — resolve every source before the cascade.
 
-use std::collections::HashMap;
+mod support;
 
-use serde_json::json;
+use std::collections::HashMap;
+use std::time::{Duration, UNIX_EPOCH};
+
+use serde_json::{Value, json};
 
 use claude_scanline::bind::{
     Binder, CombBinder, DeferredOutcome, NativeBinder, Origin, Resolution, WidgetKind, bind,
 };
 use claude_scanline::collect;
 use claude_scanline::color::Rgb;
-use claude_scanline::comb::{Fetch, MapSource, Source};
-use claude_scanline::config::AppConfig;
+use claude_scanline::comb::{self, Lookup, MapDaemon, Memo, NoDaemon};
+use claude_scanline::config::ColorConfig;
 use claude_scanline::markup::{MarkupError, parse_layout};
-use claude_scanline::materialise;
-use claude_scanline::render::{RenderInput, render};
+use claude_scanline::render::{RenderInput, RenderOutput, render};
 use claude_scanline::style::cascade::{StyledTree, compute};
 use claude_scanline::style::parse::parse_stylesheet;
 use claude_scanline::style::value::Display;
-use claude_scanline::template::TemplateEngine;
+use claude_scanline::template::Templates;
 use claude_scanline::values::ScanlineValues;
 use claude_scanline::widgets::{Avail, Size2};
+use libbeachcomber::CombError;
+use libbeachcomber::resolve::{Fetch, FetchError, Got};
 
 /// A `Binder` for the `<text>`-template tests: `resolve` always misses
 /// (those tests only care about tree shape, not resolution), and
@@ -32,7 +36,7 @@ impl Binder for StubBinder {
     fn resolve(&mut self, _src: &str, _line: u32, _col: u32) -> Result<Resolution, MarkupError> {
         Ok(Resolution::Miss {
             origin: Origin::Comb,
-            fetch: Fetch::Unavailable,
+            lookup: Lookup::Unavailable,
         })
     }
 
@@ -94,77 +98,113 @@ fn native_src_resolves_without_source() {
     assert!(!root.children[0].collapsed);
 }
 
-// ─── CombBinder shape resolution ─────────────────────────────────────────
+// ─── CombBinder: a provider's data ───────────────────────────────────────
 
-fn empty_templates() -> TemplateEngine {
-    TemplateEngine::new(Vec::new(), HashMap::new())
+/// The directory every read addresses in these tests: a real one, since a
+/// template's `exec()` runs there.
+const PATH: &str = "/tmp";
+
+/// `f` with a `CombBinder` over `daemon`, `values` and the put `payload`.
+fn with_payload<R>(
+    daemon: impl Fetch,
+    values: &ScanlineValues,
+    payload: &Value,
+    f: impl FnOnce(&mut CombBinder<'_, '_>) -> R,
+) -> R {
+    let mut comb = Memo::new(daemon);
+    let mut templates = Templates::new(
+        &mut comb,
+        payload,
+        PATH,
+        HashMap::new(),
+        UNIX_EPOCH + Duration::from_secs(values.now),
+        comb::EXEC,
+    );
+    let mut binder = CombBinder {
+        values,
+        templates: &mut templates,
+    };
+    f(&mut binder)
+}
+
+/// [`with_payload`] with `values`' own put.
+fn with_binder<R>(
+    daemon: impl Fetch,
+    values: &ScanlineValues,
+    f: impl FnOnce(&mut CombBinder<'_, '_>) -> R,
+) -> R {
+    with_payload(daemon, values, &collect::put_payload(values, ""), f)
+}
+
+/// `layout` rendered at `width` through a `CombBinder` over `daemon`.
+fn render_with(
+    daemon: impl Fetch,
+    values: &ScanlineValues,
+    layout: &str,
+    style: &str,
+    width: usize,
+) -> RenderOutput {
+    with_binder(daemon, values, |binder| {
+        render(&mut RenderInput {
+            layout_src: layout,
+            style_src: style,
+            defaults: &[],
+            width,
+            binder,
+        })
+        .expect("render")
+    })
+}
+
+/// A daemon holding one template for `provider`.
+fn templated(provider: &str, tree: Value) -> MapDaemon {
+    let mut daemon = MapDaemon::default();
+    daemon.templates.insert(provider.into(), tree);
+    daemon
 }
 
 #[test]
 fn string_value_is_template() {
-    // A bare string from ANY provider is a `template` (sanitized, uncoloured
-    // text) — the plugin-vs-non-plugin distinction this used to test was
-    // removed with plugin discovery (comb-model-correction plan Task 2): a
-    // provider that wants coloured widget-grade output uses a virtual field
-    // (step 1) instead.
+    // A bare string from any provider is a `template` (sanitized, uncoloured
+    // text); a provider that wants a coloured widget gives it a template.
     let values = ScanlineValues::default();
-    let mut source = MapSource::with("virtualp", json!({"label": "hello world"}));
-    let templates = empty_templates();
-    let mut binder = CombBinder {
-        values: &values,
-        local: json!({}),
-        source: &mut source,
-        templates: &templates,
-    };
-
-    match binder.resolve("virtualp.label", 1, 1).unwrap() {
-        Resolution::Found(w) => {
-            assert_eq!(w.kind, WidgetKind::Template);
-            assert_eq!(w.origin, Origin::Comb);
+    let daemon = MapDaemon::with("virtualp", json!({"label": "hello world"}));
+    with_binder(daemon, &values, |binder| {
+        match binder.resolve("virtualp.label", 1, 1).unwrap() {
+            Resolution::Found(w) => {
+                assert_eq!(w.kind, WidgetKind::Template);
+                assert_eq!(w.origin, Origin::Comb);
+            }
+            _ => panic!("expected a hit"),
         }
-        _ => panic!("expected a hit"),
-    }
+    });
 }
 
 #[test]
 fn object_kind_template_and_min_width_default() {
     let values = ScanlineValues::default();
-    let mut source = MapSource::with(
+    let daemon = MapDaemon::with(
         "p",
         json!({"widgets": {"clock": {"kind": "template", "text": "14:22", "min_width": 5}}}),
     );
-    let templates = empty_templates();
-    let mut binder = CombBinder {
-        values: &values,
-        local: json!({}),
-        source: &mut source,
-        templates: &templates,
-    };
-
-    match binder.resolve("p.widgets.clock", 1, 1).unwrap() {
-        Resolution::Found(w) => {
-            assert_eq!(w.kind, WidgetKind::Template);
-            assert_eq!(w.min_width, Some(5));
+    with_binder(daemon, &values, |binder| {
+        match binder.resolve("p.widgets.clock", 1, 1).unwrap() {
+            Resolution::Found(w) => {
+                assert_eq!(w.kind, WidgetKind::Template);
+                assert_eq!(w.min_width, Some(5));
+            }
+            _ => panic!("expected a hit"),
         }
-        _ => panic!("expected a hit"),
-    }
+    });
 }
 
 #[test]
 fn object_without_kind_is_miss_and_collapses() {
     let values = ScanlineValues::default();
-    let mut source = MapSource::with("p", json!({"widgets": {"clock": {"text": "14:22"}}}));
-    let templates = empty_templates();
+    let daemon = MapDaemon::with("p", json!({"widgets": {"clock": {"text": "14:22"}}}));
     let layout = r#"<statusline><widget src="p.widgets.clock"/></statusline>"#;
     let mut root = parse_layout(layout).unwrap();
-    let mut binder = CombBinder {
-        values: &values,
-        local: json!({}),
-        source: &mut source,
-        templates: &templates,
-    };
-
-    let bound = bind(&mut root, &mut binder).unwrap();
+    let bound = with_binder(daemon, &values, |binder| bind(&mut root, binder).unwrap());
     assert!(bound.widgets.is_empty());
     assert_eq!(bound.misses.len(), 1);
     assert!(root.children[0].collapsed);
@@ -237,43 +277,30 @@ fn resolve_value_decision_table() {
 
     for case in cases {
         let values = ScanlineValues::default();
-        let mut source = MapSource::with(case.provider, json!({"field": case.value}));
-        let templates = empty_templates();
-        let mut binder = CombBinder {
-            values: &values,
-            local: json!({}),
-            source: &mut source,
-            templates: &templates,
-        };
-
+        let daemon = MapDaemon::with(case.provider, json!({"field": case.value}));
         let src = format!("{}.field", case.provider);
-        match binder.resolve(&src, 1, 1).unwrap() {
-            Resolution::Found(w) => {
-                assert_eq!(
-                    Some(w.kind),
-                    case.expect,
-                    "case {:?}: unexpected kind",
-                    case.name
-                );
+        with_binder(daemon, &values, |binder| {
+            match binder.resolve(&src, 1, 1).unwrap() {
+                Resolution::Found(w) => {
+                    assert_eq!(
+                        Some(w.kind),
+                        case.expect,
+                        "case {:?}: unexpected kind",
+                        case.name
+                    );
+                }
+                _ => {
+                    assert_eq!(None, case.expect, "case {:?}: expected a hit", case.name);
+                }
             }
-            _ => {
-                assert_eq!(None, case.expect, "case {:?}: expected a hit", case.name);
-            }
-        }
+        });
     }
 }
 
-// ─── Task 9: virtual-field-first resolution ──────────────────────────────
+// ─── CombBinder: a template ──────────────────────────────────────────────
 
-/// A `TemplateEngine` reading `dir` as beachcomber's config directory —
-/// `config.toml` + `conf.d/*.toml` — exactly as `main.rs` builds it from the
-/// real config dir.
-/// Values with a branch set, for the fallback tests below. They need the
-/// generated `scanline.git_branch` default to actually reach the colour
-/// filter that a poisoned theme (`poisoned_theme`, below) makes fail — and
-/// since Task 10 that default reproduces `git::bottom_runs`'s early return,
-/// so with no branch and no worktree it renders nothing at all and never
-/// reaches that filter.
+/// Values with a branch set, so a git widget's native and template both
+/// have something to draw.
 fn values_with_branch() -> ScanlineValues {
     ScanlineValues {
         git: claude_scanline::values::GitValues {
@@ -284,395 +311,203 @@ fn values_with_branch() -> ScanlineValues {
     }
 }
 
-/// A `MapSource` serving `git.branch` (matching [`values_with_branch`]'s
-/// `GitValues`) plus the rest of the generated `git_branch`/`git_changes`
-/// defaults' comb refs at their zero/absent defaults — needed since Task 3
-/// re-pointed those generated defaults at comb's own `git.*`/`gitstats.*`
-/// refs rather than the in-process `scanline.git.*` payload: a test that
-/// wants the real generated expression to reach its `exec()` (rather than
-/// render blank on an unresolved ref) must mirror the branch into the
-/// source too.
-fn source_with_branch() -> MapSource {
-    let mut source = MapSource::default();
-    source.insert(
-        "git",
-        json!({"branch": "main", "ahead": 0, "behind": 0, "dirty": false, "lines_added": 0, "lines_removed": 0, "staged": 0, "unstaged": 0, "lines_added_default": 0, "lines_removed_default": 0}),
+/// The generated drop-in's templates, with comb's `git` holding `main`.
+fn drop_in_with_branch() -> MapDaemon {
+    let mut daemon = support::drop_in_daemon();
+    daemon.data.insert(
+        "git".into(),
+        json!({"branch": "main", "ahead": 0, "behind": 0, "dirty": false}),
     );
-    source.insert("gitstats", json!({"worktree": ""}));
-    source
+    daemon
 }
 
-/// A `Source` whose every `get` reports [`Fetch::Unavailable`] — no daemon
-/// session at all, mirroring `CombSource::get` with no session (`self.session
-/// == None`). Used to prove the daemon-down fix (comb-model-correction plan
-/// Task 3): a widget-grade fetch must fail the eval on a genuine outage, not
-/// render blank, so the warn-and-fallback policy can catch it and fall back
-/// to the native.
-#[derive(Default)]
-struct UnavailableSource;
+/// A daemon whose session answers the template facets and then fails: what
+/// a render sees when the daemon goes away after reading the drop-in.
+struct FacetsThenDown(MapDaemon);
 
-impl Source for UnavailableSource {
-    fn put(
+impl Fetch for FacetsThenDown {
+    fn get(
         &mut self,
-        _key: &str,
-        _data: serde_json::Value,
-        _ttl: Option<&str>,
-        _path: Option<&str>,
-    ) -> bool {
-        false
+        key: &str,
+        path: Option<&str>,
+        force: bool,
+        wait: libbeachcomber::Wait,
+    ) -> Result<Option<Got>, FetchError> {
+        if key.contains(':') {
+            self.0.get(key, path, force, wait)
+        } else {
+            Err(FetchError::Transport(CombError::Timeout))
+        }
     }
-
-    fn get(&mut self, _key: &str) -> (Option<serde_json::Value>, Fetch) {
-        (None, Fetch::Unavailable)
-    }
-
-    fn available(&self) -> bool {
-        false
-    }
-}
-
-fn engine_for(dir: &std::path::Path) -> TemplateEngine {
-    TemplateEngine::new(
-        claude_scanline::comb_config::user_virtual_fields_in(dir),
-        HashMap::new(),
-    )
-}
-
-fn comb_binder<'a>(
-    values: &'a ScanlineValues,
-    source: &'a mut dyn Source,
-    templates: &'a TemplateEngine,
-) -> CombBinder<'a> {
-    CombBinder {
-        values,
-        local: json!({}),
-        source,
-        templates,
+    fn memo(&mut self, _: &libbeachcomber::resolve::MemoWrite) -> Result<(), FetchError> {
+        Ok(())
     }
 }
 
-/// Renders `layout` at `width` through a `CombBinder` over `source`.
-fn render_with(
-    values: &ScanlineValues,
-    source: &mut dyn Source,
-    templates: &TemplateEngine,
-    local: serde_json::Value,
-    layout: &str,
-    width: usize,
-) -> claude_scanline::render::RenderOutput {
-    let mut binder = CombBinder {
-        values,
-        local,
-        source,
-        templates,
-    };
-    let mut input = RenderInput {
-        layout_src: layout,
-        style_src: "",
-        defaults: &[],
-        width,
-        binder: &mut binder,
-    };
-    render(&mut input).expect("render")
+fn expect_fallback(outcome: DeferredOutcome) -> Box<dyn claude_scanline::widgets::Widget> {
+    match outcome {
+        DeferredOutcome::Fallback(Some(native)) => native,
+        DeferredOutcome::Fallback(None) => {
+            panic!("the fallback fired but handed back no native to fall back to")
+        }
+        DeferredOutcome::Evaluated(_) => panic!("the template drew; the fallback did not fire"),
+    }
 }
 
 #[test]
-fn virtual_field_overrides_a_native_as_a_coloured_renderable() {
-    let dir = tempfile::TempDir::new().unwrap();
-    // `\\x1b` in this raw string reaches TOML as `\\x1b`, which unescapes to
-    // the jinja escape `\x1b` — no literal control byte in the config file.
-    std::fs::write(
-        dir.path().join("config.toml"),
-        r#"[providers.scanline.virtual]
-git_branch = "{{ '\\x1b[38;2;255;0;0mRED' }}"
-"#,
-    )
-    .unwrap();
-
+fn a_template_overrides_the_native_as_a_coloured_renderable() {
+    // A later drop-in's `[client.providers.scanline] template.git_branch`.
+    let daemon = templated(
+        "scanline",
+        json!({"git_branch": r"{{ '\x1b[38;2;255;0;0mRED' }}"}),
+    );
     let values = ScanlineValues::default();
-    let mut source = MapSource::default();
-    let templates = engine_for(dir.path());
-
-    let mut binder = comb_binder(&values, &mut source, &templates);
-    match binder.resolve("scanline.git_branch", 1, 1).unwrap() {
-        Resolution::Found(w) => assert_eq!(w.kind, WidgetKind::Renderable),
-        _ => panic!("a virtual field must win over the native"),
-    }
-
     let out = render_with(
+        daemon,
         &values,
-        &mut source,
-        &templates,
-        json!({}),
         r#"<statusline><widget id="b" src="scanline.git_branch"/></statusline>"#,
+        "",
         40,
     );
     let red = (0..out.grid.width())
         .filter_map(|x| out.grid.get(x, 0))
         .any(|c| c.ch == 'R' && c.style.fg == Some(Rgb(255, 0, 0)));
-    assert!(red, "the fragment's SGR colour must land in the cells");
+    assert!(red, "the template's SGR colour must land in the cells");
 }
 
 #[test]
-fn broken_user_override_falls_back_to_the_native_with_a_warning() {
-    // Uniform warn-and-fallback policy (operator decision 2026-09-03,
-    // replacing the old loud-failure rule): a user-authored virtual field
-    // that fails to compile no longer aborts the render — it warns
-    // (`debug_log!`, not asserted here) and falls straight to the native.
-    let dir = tempfile::TempDir::new().unwrap();
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[providers.scanline.virtual]\ngit_branch = \"{{ x + }}\"\n",
-    )
-    .unwrap();
-
-    let layout = "<statusline>\n  <widget id=\"b\" src=\"scanline.git_branch\"/>\n</statusline>";
-    let mut root = parse_layout(layout).unwrap();
-
+fn every_widget_with_a_template_defers() {
     let values = ScanlineValues::default();
-    let mut source = MapSource::default();
-    let templates = engine_for(dir.path());
-    let mut binder = comb_binder(&values, &mut source, &templates);
-
-    let bound = bind(&mut root, &mut binder).expect("a broken override must not be loud any more");
-    assert_eq!(bound.widgets.len(), 1);
-    assert_eq!(bound.widgets[0].kind, WidgetKind::Native);
-    assert_eq!(bound.widgets[0].origin, Origin::Fallback);
-    assert!(bound.misses.is_empty());
-    assert!(!root.children[0].collapsed);
-
-    // And the whole statusline still renders.
-    let out = render_with(&values, &mut source, &templates, json!({}), layout, 40);
-    assert_eq!(out.rows.len(), 1);
-}
-
-/// A put payload whose theme carries an unparseable colour, so any generated
-/// default that colours a non-empty segment (`| fg(th.…)`) fails to evaluate.
-///
-/// This is the lever the fallback tests below use to force a *generated*
-/// expression to fail. It replaced pointing `exec()` at a nonexistent binary,
-/// which stopped failing anything once the generated defaults went pure-jinja
-/// and spawn nothing at all. `fg`/`bg` raise on an unparseable colour by
-/// design (libbeachcomber `filters.rs`) — a typo'd colour must be visible —
-/// which makes it the one reliable failure a payload alone can provoke.
-fn poisoned_theme(mut payload: serde_json::Value) -> serde_json::Value {
-    payload["theme"]["purple"] = serde_json::json!("not-a-colour");
-    payload
+    with_binder(support::drop_in_daemon(), &values, |binder| {
+        for widget in claude_scanline::materialise::WIDGETS {
+            let src = format!("scanline.{widget}");
+            match binder.resolve(&src, 1, 1).unwrap() {
+                Resolution::Deferred { src: deferred, .. } => assert_eq!(deferred, src),
+                _ => panic!("{src} has a template and must defer"),
+            }
+        }
+        // No template: the native.
+        match binder.resolve("scanline.session_bar", 1, 1).unwrap() {
+            Resolution::Found(w) => assert_eq!(w.kind, WidgetKind::Native),
+            _ => panic!("session_bar is native only"),
+        }
+    });
 }
 
 #[test]
-fn generated_default_that_fails_to_evaluate_falls_back_to_the_native() {
-    // The real generated file, evaluated against a payload whose theme
-    // carries an unparseable colour: `git_branch`'s `| fg(th.purple)` raises,
-    // so the expression fails. Uniform warn-and-fallback policy (operator
-    // decision 2026-09-03): the statusline falls back to the native, with a
-    // warning logged (not asserted here — `debug_log!` is a no-op unless
-    // debug is enabled; the live check covers stderr visibility).
-    let dir = tempfile::TempDir::new().unwrap();
-    let conf_d = dir.path().join("conf.d");
-    std::fs::create_dir_all(&conf_d).unwrap();
-    let content = materialise::generate(
-        &std::collections::BTreeSet::new(),
-        &std::collections::BTreeSet::new(),
-    );
-    std::fs::write(conf_d.join("10-scanline.toml"), &content).unwrap();
-
+fn a_broken_template_falls_back_to_the_native() {
+    // A template that does not compile warns and falls back; it never aborts
+    // the render.
+    let daemon = templated("scanline", json!({"git_branch": "{{ x + }}"}));
     let values = values_with_branch();
-    let local = poisoned_theme(collect::put_payload(&values, "", &AppConfig::default()));
-    // `git_branch`'s generated default reads `git.branch` from the daemon
-    // (Task 3) — populate it so the expression actually reaches the colour
-    // filter that fails, instead of evaluating to an empty string.
-    let mut source = source_with_branch();
-    let templates = engine_for(dir.path());
-
-    // EVERY generated default references `widget.width` (the generated-default
-    // contract — see `materialise`'s module doc), so `resolve` answers
-    // `Deferred` for all of them and the fallback is exercised at
-    // `resolve_deferred`, not at bind time. `resolve`'s own bind-time
-    // fallback branch is still live for a user-authored virtual field that
-    // does not reference the width;
-    // `broken_user_override_falls_back_to_the_native_with_a_warning` covers
-    // that path.
-    let mut binder = CombBinder {
-        values: &values,
-        local: local.clone(),
-        source: &mut source,
-        templates: &templates,
-    };
-    match binder.resolve("scanline.git_branch", 1, 1).unwrap() {
-        Resolution::Deferred {
-            provider, field, ..
-        } => {
-            assert_eq!(
-                (provider.as_str(), field.as_str()),
-                ("scanline", "git_branch")
-            );
-        }
-        _ => panic!("every generated default must defer on widget.width"),
-    }
-    match binder
-        .resolve_deferred("scanline", "git_branch", 40, 1, 1)
-        .unwrap()
-    {
-        DeferredOutcome::Fallback(Some(_)) => {}
-        DeferredOutcome::Fallback(None) => {
-            panic!("the fallback fired but handed back no native to fall back to")
-        }
-        DeferredOutcome::Evaluated(_) => {
-            panic!("an unparseable theme colour cannot have evaluated — the fallback did not fire")
-        }
-    }
-
-    // And the whole statusline still renders, natives included.
+    with_binder(daemon, &values, |binder| {
+        let native = expect_fallback(
+            binder
+                .resolve_deferred("scanline.git_branch", 40, 1, 1)
+                .unwrap(),
+        );
+        let size = native.measure(Avail {
+            width: None,
+            height: None,
+        });
+        assert!(size.w > 0, "the native draws the branch it has in memory");
+    });
+    let daemon = templated("scanline", json!({"git_branch": "{{ x + }}"}));
     let out = render_with(
+        daemon,
         &values,
-        &mut source,
-        &templates,
-        local,
         r#"<statusline><widget id="b" src="scanline.git_branch"/></statusline>"#,
+        "",
         40,
     );
-    assert_eq!(out.rows.len(), 1);
+    assert!(out.rows[0].contains("main"), "got {:?}", out.rows);
 }
 
 #[test]
-fn user_authored_copy_of_a_generated_default_also_falls_back() {
-    // Byte-identical to the generated stanza, but layered from the user's
-    // own config.toml — under the old loud-failure + carve-out design,
-    // provenance made this loud even though the bytes matched. Uniform
-    // warn-and-fallback (operator decision 2026-09-03) no longer
-    // distinguishes provenance at all: this now falls back exactly like the
-    // pristine generated file does (the sibling test above). Asserted at
-    // `resolve_deferred` because every generated default references
-    // `widget.width`.
-    let dir = tempfile::TempDir::new().unwrap();
-    let expr = materialise::generated_virtual_stanza("scanline", "git_branch").unwrap();
-    let mut table = toml::value::Table::new();
-    let mut virt = toml::value::Table::new();
-    virt.insert(
-        "git_branch".to_string(),
-        toml::Value::String(expr.to_string()),
-    );
-    let mut scanline = toml::value::Table::new();
-    scanline.insert("virtual".to_string(), toml::Value::Table(virt));
-    let mut providers = toml::value::Table::new();
-    providers.insert("scanline".to_string(), toml::Value::Table(scanline));
-    table.insert("providers".to_string(), toml::Value::Table(providers));
-    std::fs::write(
-        dir.path().join("config.toml"),
-        toml::to_string(&toml::Value::Table(table)).unwrap(),
-    )
-    .unwrap();
-
+fn a_generated_template_that_fails_falls_back_to_the_native() {
+    // A later drop-in sets a colour the colour filters refuse: `git_branch`'s
+    // `| fg(th.purple)` raises, and the native draws instead.
+    let mut daemon = drop_in_with_branch();
+    daemon.templates["scanline"]["theme"]["purple"] = json!("not-a-colour");
     let values = values_with_branch();
-    let local = poisoned_theme(collect::put_payload(&values, "", &AppConfig::default()));
-    // Same reasoning as the sibling test above: the copied expression must
-    // actually reach the colour filter that fails for this to prove anything.
-    let mut source = source_with_branch();
-    let templates = engine_for(dir.path());
-    let mut binder = CombBinder {
-        values: &values,
-        local,
-        source: &mut source,
-        templates: &templates,
-    };
-    match binder
-        .resolve_deferred("scanline", "git_branch", 40, 3, 5)
-        .unwrap()
-    {
-        DeferredOutcome::Fallback(Some(_)) => {}
-        DeferredOutcome::Fallback(None) => {
-            panic!("the fallback fired but handed back no native to fall back to")
-        }
-        DeferredOutcome::Evaluated(_) => {
-            panic!("an unparseable theme colour cannot have evaluated — the fallback did not fire")
-        }
-    }
+    with_binder(daemon, &values, |binder| {
+        expect_fallback(
+            binder
+                .resolve_deferred("scanline.git_branch", 40, 1, 1)
+                .unwrap(),
+        );
+        // The other widgets are not caught up in it.
+        assert!(matches!(
+            binder.resolve_deferred("scanline.cwd", 40, 1, 1).unwrap(),
+            DeferredOutcome::Evaluated(_)
+        ));
+    });
 }
 
 #[test]
-fn daemon_unavailable_falls_through_to_the_native_not_blank() {
-    // Task 3's daemon-down correctness fix: `git_branch`'s generated default
-    // now reads `git.branch` from the daemon. With NO daemon at all
-    // (`Fetch::Unavailable`, not a mere miss), the widget-grade fetch must
-    // fail the eval so the warn-and-fallback policy falls back to the
-    // native — rendering the branch it already has in memory — rather than
-    // silently rendering nothing (an outage must not be indistinguishable
-    // from "no branch").
-    let dir = tempfile::TempDir::new().unwrap();
-    let conf_d = dir.path().join("conf.d");
-    std::fs::create_dir_all(&conf_d).unwrap();
-    let content = materialise::generate(
-        &std::collections::BTreeSet::new(),
-        &std::collections::BTreeSet::new(),
-    );
-    std::fs::write(conf_d.join("10-scanline.toml"), content).unwrap();
-
+fn a_daemon_gone_after_the_drop_in_falls_back_to_the_native_not_blank() {
+    // The templates were read, then the session failed: `git_branch` cannot
+    // read comb's `git`, and an outage must not draw as "no branch".
     let values = values_with_branch();
-    let local = collect::put_payload(&values, "", &AppConfig::default());
-    let mut source = UnavailableSource;
-    let templates = engine_for(dir.path());
-    let mut binder = CombBinder {
-        values: &values,
-        local,
-        source: &mut source,
-        templates: &templates,
-    };
-
-    match binder
-        .resolve_deferred("scanline", "git_branch", 40, 1, 1)
-        .unwrap()
-    {
-        // The native measures "main"'s branch text — a non-zero width is
-        // enough to prove it is the real `GitBranchWidget`, not an inert
-        // placeholder (an outage with nothing to fall back to would be
-        // `Fallback(None)`, checked below).
-        DeferredOutcome::Fallback(Some(widget)) => {
-            let size = widget.measure(Avail {
-                width: None,
-                height: None,
-            });
-            assert!(size.w > 0, "expected the native to measure real content");
-        }
-        DeferredOutcome::Fallback(None) => {
-            panic!("the fallback fired but handed back no native to fall back to")
-        }
-        DeferredOutcome::Evaluated(_) => panic!(
-            "a daemon outage must not evaluate as if the ref were merely a miss — it must fail \
-             the eval and trigger the fallback"
-        ),
-    }
+    with_binder(FacetsThenDown(drop_in_with_branch()), &values, |binder| {
+        expect_fallback(
+            binder
+                .resolve_deferred("scanline.git_branch", 40, 1, 1)
+                .unwrap(),
+        );
+    });
 }
 
 #[test]
-fn width_referencing_virtual_field_defers_and_receives_the_solved_width() {
-    let dir = tempfile::TempDir::new().unwrap();
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[providers.scanline.virtual]\ngit_branch = \"{{ '<' ~ widget.width ~ '>' }}\"\n",
-    )
-    .unwrap();
+fn no_daemon_at_all_draws_every_native() {
+    let values = values_with_branch();
+    with_binder(NoDaemon, &values, |binder| {
+        for widget in claude_scanline::materialise::WIDGETS {
+            match binder.resolve(&format!("scanline.{widget}"), 1, 1).unwrap() {
+                Resolution::Found(w) => assert_eq!(w.kind, WidgetKind::Native, "{widget}"),
+                _ => panic!("{widget}: with no templates read, the native draws"),
+            }
+        }
+    });
+}
 
+#[test]
+fn a_template_that_draws_nothing_shows_nothing() {
+    // An override that renders blank means "show nothing here": never the
+    // native it suppressed.
+    let daemon = templated("scanline", json!({"git_branch": "{{ '' }}"}));
+    let values = values_with_branch();
+    let out = render_with(
+        daemon,
+        &values,
+        r#"<statusline><widget id="b" src="scanline.git_branch" style="width: 12"/></statusline>"#,
+        "",
+        40,
+    );
+    assert!(!out.rows[0].contains("main"), "got {:?}", out.rows);
+}
+
+#[test]
+fn a_template_reads_its_solved_width_as_scanline_width() {
+    let daemon = templated(
+        "scanline",
+        json!({"git_branch": "{{ '<' ~ env.SCANLINE_WIDTH ~ '>' }}"}),
+    );
     let values = ScanlineValues::default();
-    let mut source = MapSource::default();
-    let templates = engine_for(dir.path());
-
-    // Bind alone reports the node as deferred, with no widget resolved yet.
     let layout =
         r#"<statusline><widget id="b" src="scanline.git_branch" style="width: 12"/></statusline>"#;
     let mut root = parse_layout(layout).unwrap();
-    {
-        let mut binder = comb_binder(&values, &mut source, &templates);
-        let bound = bind(&mut root, &mut binder).unwrap();
-        assert_eq!(bound.deferred.len(), 1);
-        assert_eq!(
-            bound.deferred[0],
-            (1, "scanline".to_string(), "git_branch".to_string())
-        );
-    }
+    let bound = with_binder(
+        templated(
+            "scanline",
+            json!({"git_branch": "{{ '<' ~ env.SCANLINE_WIDTH ~ '>' }}"}),
+        ),
+        &values,
+        |binder| bind(&mut root, binder).unwrap(),
+    );
+    assert_eq!(bound.deferred, [(1, "scanline.git_branch".to_string())]);
 
-    // The full pipeline evaluates it after the solve, at the solved width.
-    let out = render_with(&values, &mut source, &templates, json!({}), layout, 40);
+    let out = render_with(daemon, &values, layout, "", 40);
     assert!(
         out.rows[0].contains("<12>"),
         "expected the solved content width, got {:?}",
@@ -680,128 +515,162 @@ fn width_referencing_virtual_field_defers_and_receives_the_solved_width() {
     );
 }
 
+/// A template with no native that never reads its width draws now, its own
+/// content's size, as a provider's data would; one that names its width
+/// defers, and draws at the width the solve gave it.
 #[test]
-fn scanline_namespace_is_never_read_back_from_the_comb_ladder() {
-    // scanline puts its own values into comb, so a `get` for a `scanline.*`
-    // src reads that payload straight back. `vim_mode` is a top-level
-    // `Option<String>`, so the ladder's `Value::String` arm would resolve it
-    // as a plain `template` widget — silently replacing the native's bold,
-    // 2-row, OVERAGE-bearing paint with the bare mode word.
+fn a_template_with_no_native_is_content_sized_unless_it_reads_its_width() {
+    let daemon = templated(
+        "p",
+        json!({"clock": "{{ '13:23' }}", "bar": "{{ '<' ~ env.SCANLINE_WIDTH ~ '>' }}"}),
+    );
+    let values = ScanlineValues::default();
+    with_binder(daemon, &values, |binder| {
+        match binder.resolve("p.clock", 1, 1).unwrap() {
+            Resolution::Found(w) => {
+                assert_eq!(w.kind, WidgetKind::Renderable);
+                assert_eq!(
+                    w.widget.measure(Avail {
+                        width: Some(80),
+                        height: None
+                    }),
+                    Size2 { w: 5, h: 1 },
+                    "its own content's size"
+                );
+            }
+            _ => panic!("drawn at bind time"),
+        }
+        assert!(matches!(
+            binder.resolve("p.bar", 1, 1).unwrap(),
+            Resolution::Deferred { .. }
+        ));
+    });
+    let out = render_with(
+        templated(
+            "p",
+            json!({"clock": "{{ '13:23' }}", "bar": "{{ '<' ~ env.SCANLINE_WIDTH ~ '>' }}"}),
+        ),
+        &values,
+        r#"<statusline><row><widget id="c" src="p.clock"/><widget id="b" src="p.bar" style="width: 9"/></row></statusline>"#,
+        "",
+        40,
+    );
+    assert!(out.rows[0].starts_with("13:23<9>"), "got {:?}", out.rows);
+}
+
+#[test]
+fn any_providers_template_draws_and_reads_its_node_once() {
+    // chronoclaude's drop-in: `[client.providers.chronoclaude]
+    // template.last_activity`. Bind's look for a template and the draw read
+    // the node once between them.
+    let daemon = templated("chronoclaude", json!({"last_activity": "{{ '3m ago' }}"}));
+    let values = ScanlineValues::default();
+    let mut comb = Memo::new(daemon);
+    {
+        let payload = collect::put_payload(&values, "");
+        let mut templates = Templates::new(
+            &mut comb,
+            &payload,
+            PATH,
+            HashMap::new(),
+            UNIX_EPOCH,
+            comb::EXEC,
+        );
+        let mut binder = CombBinder {
+            values: &values,
+            templates: &mut templates,
+        };
+        let out = render(&mut RenderInput {
+            layout_src: r#"<statusline><widget id="c" src="chronoclaude.last_activity"/></statusline>"#,
+            style_src: "",
+            defaults: &[],
+            width: 40,
+            binder: &mut binder,
+        })
+        .unwrap();
+        assert!(out.rows[0].contains("3m ago"), "got {:?}", out.rows);
+    }
+    let reads: Vec<&String> = comb
+        .inner()
+        .gets
+        .iter()
+        .filter(|k| k.starts_with("chronoclaude"))
+        .collect();
+    assert_eq!(reads, ["chronoclaude.last_activity"]);
+}
+
+#[test]
+fn a_widget_template_may_exec() {
+    let daemon = templated("p", json!({"w": "{{ exec(['printf', 'ran']) }}"}));
+    let out = render_with(
+        daemon,
+        &ScanlineValues::default(),
+        r#"<statusline><widget id="w" src="p.w"/></statusline>"#,
+        "",
+        40,
+    );
+    assert!(out.rows[0].contains("ran"), "got {:?}", out.rows);
+}
+
+#[test]
+fn scanline_namespace_is_never_read_back_as_data() {
+    // scanline puts its own values into comb, so a `scanline.*` src's data is
+    // scanline's own payload. `vim_mode` is a top-level string there; read
+    // back as data it would replace the native's bold, 2-row,
+    // OVERAGE-bearing paint with the bare mode word.
     let values = ScanlineValues {
         vim_mode: Some("INSERT".to_string()),
         ..Default::default()
     };
-    let local = collect::put_payload(&values, "", &AppConfig::default());
-    let mut source = MapSource::with("scanline", local.clone());
-    let templates = empty_templates();
-    let mut binder = CombBinder {
-        values: &values,
-        local,
-        source: &mut source,
-        templates: &templates,
-    };
+    with_binder(MapDaemon::default(), &values, |binder| {
+        // The payload really does hold the key, so this would pass
+        // vacuously if the exclusion went and the read missed.
+        let node = binder.templates.node("scanline.vim_mode").unwrap().unwrap();
+        assert_eq!(node.data, Some(json!("INSERT")));
 
-    // Sanity: the payload really does answer that key, so this test would
-    // pass vacuously if the exclusion were removed and the ladder missed.
-    assert_eq!(
-        binder.source.get("scanline.vim_mode").0,
-        Some(json!("INSERT"))
-    );
-
-    match binder.resolve("scanline.vim_mode", 1, 1).unwrap() {
-        Resolution::Found(w) => {
-            assert_eq!(w.kind, WidgetKind::Native, "the native must win");
-            assert_eq!(
-                w.widget.measure(Avail {
-                    width: None,
-                    height: None
-                }),
-                Size2 { w: 6, h: 2 },
-                "and it must be the real VimModeWidget — 2 rows, not a 1-row template"
-            );
+        match binder.resolve("scanline.vim_mode", 1, 1).unwrap() {
+            Resolution::Found(w) => {
+                assert_eq!(w.kind, WidgetKind::Native, "the native must win");
+                assert_eq!(
+                    w.widget.measure(Avail {
+                        width: None,
+                        height: None
+                    }),
+                    Size2 { w: 6, h: 2 },
+                    "and it must be the real VimModeWidget — 2 rows, not a 1-row template"
+                );
+            }
+            _ => panic!("expected the native"),
         }
-        _ => panic!("expected the native"),
-    }
 
-    // A `scanline.*` src with payload data but no native collapses rather
-    // than becoming a template of its own JSON text.
-    match binder.resolve("scanline.now", 1, 1).unwrap() {
-        Resolution::Miss { .. } => {}
-        _ => panic!("scanline.* has no comb-data ladder at all"),
-    }
+        // A `scanline.*` src with payload data but no native collapses rather
+        // than becoming a template of its own text.
+        match binder.resolve("scanline.stdin", 1, 1).unwrap() {
+            Resolution::Miss { .. } => {}
+            _ => panic!("scanline.* is never drawn from its data"),
+        }
+    });
 }
 
 #[test]
-fn deferred_generated_default_paints_in_its_reserved_rect() {
+fn a_deferred_generated_template_paints_in_its_reserved_rect() {
     // Bind reserves the rect with a placeholder (which paints nothing), and
-    // the post-solve pass must replace it with real content that paints into
-    // that same already-reserved rect.
-    let dir = tempfile::TempDir::new().unwrap();
-    let conf_d = dir.path().join("conf.d");
-    std::fs::create_dir_all(&conf_d).unwrap();
-    let content = materialise::generate(
-        &std::collections::BTreeSet::new(),
-        &std::collections::BTreeSet::new(),
-    );
-    std::fs::write(conf_d.join("10-scanline.toml"), content).unwrap();
-
-    let values = ScanlineValues::default();
-    let local = collect::put_payload(&values, "", &AppConfig::default());
-    let mut source = MapSource::default();
-    let templates = engine_for(dir.path());
-
-    // `scanline.context_bar` is width-deferred, so this exercises
-    // `resolve_deferred`, not `resolve`'s own bind-time path.
-    {
-        let mut binder = comb_binder(&values, &mut source, &templates);
-        let mut root =
-            parse_layout(r#"<statusline><widget id="c" src="scanline.context_bar"/></statusline>"#)
-                .unwrap();
-        let bound = bind(&mut root, &mut binder).unwrap();
-        assert_eq!(bound.deferred.len(), 1, "context_bar refs widget.width");
-    }
-
+    // the post-solve pass replaces it with what the template draws there.
     let out = render_with(
-        &values,
-        &mut source,
-        &templates,
-        local,
+        support::drop_in_daemon(),
+        &ScanlineValues::default(),
         r#"<statusline><widget id="c" src="scanline.context_bar" style="width: 20"/></statusline>"#,
+        "",
         40,
     );
-    // `paint_context_bar` writes its "0% " label right-aligned to the bar's
-    // own right edge (operator decision 2026-09-02). The placeholder paints
-    // nothing at all, so seeing it proves the native landed in the
-    // already-reserved rect.
     let painted: String = (0..20)
         .filter_map(|x| out.grid.get(x, 0))
         .map(|c| c.ch)
         .collect();
     assert!(
         painted.ends_with("0% "),
-        "expected the native context bar's label in its reserved rect, got {painted:?}"
+        "expected the context bar's label in its reserved rect, got {painted:?}"
     );
-}
-
-#[test]
-fn multi_segment_src_skips_the_virtual_field_step() {
-    // Beachcomber virtual fields are strictly `(provider, field)` pairs, so
-    // a nested provider field's per-key src has no expressible virtual name.
-    let dir = tempfile::TempDir::new().unwrap();
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[providers.p.virtual]\nwidgets = \"{{ 'never' }}\"\n",
-    )
-    .unwrap();
-
-    let values = ScanlineValues::default();
-    let mut source = MapSource::with("p", json!({"widgets": {"clock": "12:00"}}));
-    let templates = engine_for(dir.path());
-    let mut binder = comb_binder(&values, &mut source, &templates);
-    match binder.resolve("p.widgets.clock", 1, 1).unwrap() {
-        Resolution::Found(w) => assert_eq!(w.kind, WidgetKind::Template),
-        _ => panic!("expected the comb-data ladder to answer"),
-    }
 }
 
 // ─── end to end ──────────────────────────────────────────────────────────
@@ -813,7 +682,7 @@ const SPEC_LAYOUT: &str = r#"
     <widget id="rate-limits" src="scanline.rate_5h"/>
     <box id="workspace">
       <text>{{ scanline.workspace.path }}</text>
-      <text class="branch">{{ scanline.git.branch }}</text>
+      <text class="branch">{{ git.branch }}</text>
     </box>
     <widget id="status" src="scanline.api_status"/>
     <widget id="clock" src="chronoclaude.widgets.clock" class="plugin"/>
@@ -838,70 +707,121 @@ fn find_by_id(tree: &StyledTree, id: &str) -> usize {
         .unwrap_or_else(|| panic!("no node with id {id:?}"))
 }
 
+fn clock_daemon() -> MapDaemon {
+    let mut daemon = MapDaemon::with(
+        "chronoclaude",
+        json!({"widgets": {"clock": {"kind": "template", "min_width": 5, "text": "14:22"}}}),
+    );
+    daemon
+        .data
+        .insert("git".into(), json!({"branch": "feat/x"}));
+    daemon
+}
+
 /// The styled tree for `SPEC_LAYOUT`/`SPEC_STYLE` at `width`, bound through
-/// a fresh `CombBinder` against `source` — used to inspect `display`
-/// directly, since a widget's own painted content (a real
-/// `scanline.api_status` with empty values) isn't reliably greppable from
-/// the final ANSI text the way the clock widget's literal text is.
-fn styled_tree_for(
-    values: &ScanlineValues,
-    source: &mut dyn Source,
-    templates: &TemplateEngine,
-    width: usize,
-) -> StyledTree {
+/// a fresh `CombBinder` — used to inspect `display` directly.
+fn styled_tree_for(values: &ScanlineValues, width: usize) -> StyledTree {
     let mut root = parse_layout(SPEC_LAYOUT).unwrap();
     let sheet = parse_stylesheet(SPEC_STYLE).unwrap();
-    let mut binder = CombBinder {
-        values,
-        local: json!({}),
-        source,
-        templates,
-    };
-    bind(&mut root, &mut binder).unwrap();
+    with_binder(clock_daemon(), values, |binder| {
+        bind(&mut root, binder).unwrap()
+    });
     let mut widths = HashMap::new();
     widths.insert(0, width);
     compute(&root, &sheet, &[], &widths).unwrap().tree
 }
 
 #[test]
-fn render_end_to_end_with_map_source() {
+fn render_end_to_end_with_a_map_daemon() {
     let values = ScanlineValues::default();
-    let mut source = MapSource::with(
-        "chronoclaude",
-        json!({"widgets": {"clock": {"kind": "template", "min_width": 5, "text": "14:22"}}}),
-    );
-    let templates = empty_templates();
 
     // Width 160: above both breakpoints, so #status and the clock widget are
     // both visible.
-    let tree160 = styled_tree_for(&values, &mut source, &templates, 160);
+    let tree160 = styled_tree_for(&values, 160);
     let status_idx = find_by_id(&tree160, "status");
     assert_ne!(tree160.nodes[status_idx].layout.display, Display::None);
 
     // Width 90: below #status's breakpoint (max-width: 100), above the
     // clock's (max-width: 80) — #status collapses, the clock stays.
-    let tree90 = styled_tree_for(&values, &mut source, &templates, 90);
+    let tree90 = styled_tree_for(&values, 90);
     let status_idx90 = find_by_id(&tree90, "status");
     assert_eq!(tree90.nodes[status_idx90].layout.display, Display::None);
 
-    // The clock's actual rendered text appears in the final rows.
-    let mut binder = CombBinder {
-        values: &values,
-        local: json!({}),
-        source: &mut source,
-        templates: &templates,
+    // The clock's text and the `<text>` templates' reads appear in the rows.
+    let out = render_with(clock_daemon(), &values, SPEC_LAYOUT, SPEC_STYLE, 160);
+    for want in ["14:22", "feat/x"] {
+        assert!(
+            out.rows.iter().any(|r| r.contains(want)),
+            "expected {want:?} in the rendered rows: {:?}",
+            out.rows
+        );
+    }
+}
+
+#[test]
+fn a_text_templates_ref_renders_empty_when_the_daemon_is_down() {
+    // A `<text>` template is filled in: a ref the daemon could not be asked
+    // about is missing, and the statusline still renders.
+    let layout = r#"<statusline><text>[{{ git.branch }}]</text></statusline>"#;
+    let out = render_with(NoDaemon, &ScanlineValues::default(), layout, "", 20);
+    assert!(out.rows[0].starts_with("[]"), "got {:?}", out.rows);
+}
+
+#[test]
+fn a_text_template_may_not_exec() {
+    let layout = r#"<statusline><text>{{ exec(['printf', 'ran']) }}</text></statusline>"#;
+    let err = with_binder(MapDaemon::default(), &ScanlineValues::default(), |binder| {
+        render(&mut RenderInput {
+            layout_src: layout,
+            style_src: "",
+            defaults: &[],
+            width: 20,
+            binder,
+        })
+        .unwrap_err()
+    });
+    assert!(err.to_string().contains("template error"), "got {err}");
+}
+
+/// The colour depth is the environment's (`TERM`/`COLORTERM`, phase-6 plan
+/// §5.3): with `COLORTERM=truecolor` a template draws the palette exactly,
+/// and with neither it draws the nearest of 16 colours.
+#[test]
+fn the_colour_depth_is_the_environments() {
+    let values = ScanlineValues {
+        context: claude_scanline::values::ContextValues {
+            used_pct: 10.0,
+            ..Default::default()
+        },
+        ..Default::default()
     };
-    let mut input = RenderInput {
-        layout_src: SPEC_LAYOUT,
-        style_src: SPEC_STYLE,
-        defaults: &[],
-        width: 160,
-        binder: &mut binder,
+    let first_cell_bg = |env: &[(&str, &str)]| {
+        let env: HashMap<String, String> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let payload = collect::put_payload(&values, "");
+        let mut comb = Memo::new(support::drop_in_daemon());
+        let mut templates = Templates::new(&mut comb, &payload, PATH, env, UNIX_EPOCH, false);
+        let mut binder = CombBinder {
+            values: &values,
+            templates: &mut templates,
+        };
+        let out = render(&mut RenderInput {
+            layout_src: r#"<statusline><widget id="c" src="scanline.context_bar" style="width: 20"/></statusline>"#,
+            style_src: "",
+            defaults: &[],
+            width: 40,
+            binder: &mut binder,
+        })
+        .unwrap();
+        out.grid.get(0, 0).unwrap().style.bg
     };
-    let out = render(&mut input).unwrap();
-    assert!(
-        out.rows.iter().any(|r| r.contains("14:22")),
-        "expected the clock widget's text in the rendered rows: {:?}",
-        out.rows
+    let green = ColorConfig::default().green;
+    assert_eq!(
+        first_cell_bg(&[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]),
+        Some(green)
     );
+    let basic = first_cell_bg(&[]);
+    assert!(basic.is_some() && basic != Some(green), "got {basic:?}");
 }

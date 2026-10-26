@@ -1,0 +1,14 @@
+{%- from "scanline:macro.usage" import usage -%}
+{%- set th = scanline.theme -%}
+{%- set r = scanline.rate -%}
+{%- set q = comb.scanline.model.quota -%}
+{%- set ns = namespace(d={}) -%}
+{%- for name, win, pct, span in [["five_hour", r.five_hour, "used_pct", 18000], ["seven_day", r.seven_day, "used_pct", 604800], ["quota", q, "pct", 604800]] -%}
+    {%- set p = (win[pct] | float) if win else 0.0 -%}
+    {%- set resets = (win.resets_at if win else 0) if (name != "quota") else win.resets_at -%}
+    {%- set timed = resets is number -%}
+    {%- set left = ([0, ([0, resets] | max) - now()] | max) if timed else 0 -%}
+    {%- set tp = ((span - ([left, span] | min)) / span * 100) if timed else 0 -%}
+    {%- set ns.d = ns.d | merge({name: {"pct": p, "left": left, "time_pct": tp, "timed": timed, "colour": usage(p, tp, th), "left_str": left | duration(floor="m")}}) -%}
+{%- endfor -%}
+{{- ns.d -}}

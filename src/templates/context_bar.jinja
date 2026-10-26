@@ -1,43 +1,11 @@
-{%- set w = widget.width -%}
-{%- set c = scanline.context -%}
+{%- set w = env.SCANLINE_WIDTH | int -%}
 {%- set th = scanline.theme -%}
-{%- set p = c.used_pct | float -%}
-{%- set col = th.green if p < 50 else (th.orange if p <= 80 else th.red) -%}
-{%- set filled = [((p / 100 * w) | round | int), w] | min -%}
+{%- set p = scanline.context.used_pct | float -%}
+{%- set col = p | ramp([50, 80], [th.green, th.orange, th.red]) -%}
 {%- set label = ("%.0f" | format(p)) ~ "% " -%}
-{%- set pl = label | length -%}
 {%- set mcol = ([((65.0 / 100 * w) | int), w - 1] | min) if (w > 0) else w -%}
-{%- set right_start = [0, w - pl] | max -%}
+{%- set right_start = [0, w - (label | width)] | max -%}
 {%- set collides = (mcol >= right_start) and (mcol < w) -%}
-{%- set pstart = ([mcol - pl, 0] | max) if collides else right_start -%}
+{%- set pstart = ([mcol - (label | width), 0] | max) if collides else right_start -%}
 {%- set pend = mcol if collides else w -%}
-{%- set lbl = label[0:(pend - pstart)] -%}
-{%- set text = (" " * pstart) ~ lbl ~ (" " * ([0, w - pend] | max)) -%}
-{%- set _bw = w -%}
-{%- set _bfilled = filled -%}
-{%- set _bfill = col -%}
-{%- set _bfromright = false -%}
-{%- set _bmk = mcol -%}
-{%- set _bmc = "!" -%}
-{%- set _bmfg = th.red -%}
-{%- set _btext = text -%}
-{%- set _blfg = col -%}
-{#- bar-cells:begin -#}
-{%- set _bxfl = [_bfilled, _bw] | min -%}
-{%- set _bxns = namespace(s="", c=0, i=0) -%}
-{%- for _bxz in range(_bw) -%}
-    {%- if _bxns.c < _bw -%}
-        {%- set _bxc = _btext[_bxns.i:_bxns.i + 1] -%}
-        {%- set _bxh = _bxc != "" -%}
-        {%- set _bxm = _bxns.c == _bmk -%}
-        {%- set _bxd = _bmc if (_bxm and _bxh) else (_bxc if _bxh else " ") -%}
-        {%- set _bxff = _bmfg if (_bxm and (_bmfg != "")) else th.bar_dark_fg -%}
-        {%- set _bxef = _bmfg if (_bxm and (_bmfg != "")) else _blfg -%}
-        {%- set _bxin = (_bxns.c >= (_bw - _bxfl)) if _bfromright else (_bxns.c < _bxfl) -%}
-        {%- set _bxns.s = _bxns.s ~ ((_bxd | fg(_bxff) | bg(_bfill) | bold) if (_bxh and _bxin) else ((_bxd | fg(_bxef) | bg(th.bar_empty) | bold) if (_bxh and (_bxm or (_bxd != " "))) else (_bxd | bg(th.bar_empty)))) -%}
-        {%- set _bxns.c = _bxns.c + (2 if ((_bxd == "⚡") or (_bxd == "💭")) else 1) -%}
-        {%- set _bxns.i = _bxns.i + 1 -%}
-    {%- endif -%}
-{%- endfor -%}
-{{- _bxns.s -}}
-{#- bar-cells:end -#}
+{{- bar(w, {"value": p / 100, "colour": col, "marker": 0.65, "marker_round": "floor", "marker_char": "!", "marker_fg": th.red, "text": label[0:(pend - pstart)] | pad(pend, "right"), "text_fg": col}, empty=th.bar_empty, fill_fg=th.bar_dark_fg, bold=true) -}}

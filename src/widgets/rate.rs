@@ -192,17 +192,27 @@ enum TextAlign {
 }
 
 /// Formats a duration in seconds to a human-readable string.
+/// The time left as comb's `duration(floor="m")` writes it: two units from
+/// the largest one that is not zero, a zero second unit dropped (`3d4h`,
+/// `3d`, `2h5m`, `2h`, `42m`, `0m`).
 fn format_time_remaining(secs: u64) -> String {
     let days = secs / 86400;
     let hours = (secs % 86400) / 3600;
     let mins = (secs % 3600) / 60;
+    let part = |n: u64, unit: &str| {
+        if n > 0 {
+            format!("{n}{unit}")
+        } else {
+            String::new()
+        }
+    };
 
     if days > 0 {
-        format!("{}d{}h", days, hours)
+        format!("{days}d{}", part(hours, "h"))
     } else if hours > 0 {
-        format!("{}h{}m", hours, mins)
+        format!("{hours}h{}", part(mins, "m"))
     } else {
-        format!("{}m", mins)
+        format!("{mins}m")
     }
 }
 

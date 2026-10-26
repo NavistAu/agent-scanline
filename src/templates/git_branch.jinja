@@ -1,12 +1,10 @@
-{#- defer:begin -#}
-{%- set _w = widget.width -%}
-{#- defer:end -#}
 {%- set th = scanline.theme -%}
+{%- set g = git -%}
 {%- set wt = gitstats.worktree | default("") -%}
-{%- set br = git.branch | default("") -%}
-{%- set ahead = git.ahead | default(0) -%}
-{%- set behind = git.behind | default(0) -%}
-{%- set bp = git.branch_parent | default("") -%}
+{%- set br = g.branch | default("") -%}
+{%- set ahead = g.ahead | default(0) -%}
+{%- set behind = g.behind | default(0) -%}
+{%- set bp = g.branch_parent | default("") -%}
 {%- if br -%}
     {%- set inb = (wt != "") and (wt in br) -%}
     {%- set parts = (br | split(wt, 1) | list) if inb else [] -%}

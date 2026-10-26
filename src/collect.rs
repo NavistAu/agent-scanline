@@ -8,20 +8,25 @@ use std::path::Path;
 use crate::bridge;
 use crate::cache::{self, read_or_refresh};
 use crate::color::{Rgb, named_session_color, session_color};
-use crate::comb::Source;
-use crate::config::{AppConfig, SessionColorMode, Theme};
+use crate::comb::{self, Store};
+use crate::config::{AppConfig, SessionColorMode, SessionTheme};
 use crate::git;
 use crate::sources::cache_path;
 use crate::stdin::StdinData;
 use crate::timeutil::parse_iso_to_unix_secs;
 use crate::transcript;
+use libbeachcomber::resolve::Fetch;
+
 use crate::values::{
     ApiStatusValues, CacheValues, ContextValues, GitValues, ModelValues, OverageValues, PrValues,
     QuotaValues, RateValues, ScanlineValues, SessionColorSource, SessionValues, WindowValues,
     WorkspaceValues,
 };
 
-pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
+/// Everything one render knows. `daemon` is the render's memo: comb's `git`
+/// namespace and the daemon's `claude_status` are read through it at the
+/// locus root, the same reads the templates make.
+pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> ScanlineValues {
     // ── Context window data ───────────────────────────────────────────────────
     let (remaining_pct, used_pct, ctx_size) = if let Some(ref cw) = data.context_window {
         let rem = cw.remaining_percentage.unwrap_or(100.0);
@@ -258,8 +263,15 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
         let _ = cache::write_cache_atomic(&cache_p, &entry);
     }
     let git_dir: &str = locus.as_ref().map(|l| l.root.as_str()).unwrap_or(cwd);
+    // The directory every comb read and the session put address: the locus
+    // root as the filesystem names it (`/tmp` is `/private/tmp` on macOS).
+    let root = Path::new(git_dir)
+        .canonicalize()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| git_dir.to_string());
 
-    let git_info = git::get_git_info(git_dir);
+    let comb_git = comb::read(daemon, "git", Some(&root));
+    let git_info = git::get_git_info(git_dir, comb_git.as_ref());
 
     // ── Lines changed from cost ───────────────────────────────────────────────
     let (lines_added, lines_removed) = data
@@ -293,14 +305,6 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
     let remote_session_id = data.remote.as_ref().and_then(|r| r.session_id.clone());
 
     // ── Cached data sources ───────────────────────────────────────────────────
-    let status_data = cache_path("status.json")
-        .and_then(|p| read_or_refresh(&p, "status"))
-        .map(|e| e.data);
-
-    let incidents_data = cache_path("incidents.json")
-        .and_then(|p| read_or_refresh(&p, "incidents"))
-        .map(|e| e.data);
-
     let exchange_data = cache_path("exchange.json")
         .and_then(|p| read_or_refresh(&p, "exchange"))
         .map(|e| e.data);
@@ -326,16 +330,15 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
         .and_then(|p| read_or_refresh(&p, "oauth-usage"))
         .map(|e| e.data);
 
-    // ── Status / incidents data ─────────────────────────────────────────────
-    let empty_status = serde_json::Value::Null;
-    let components = extract_components(status_data.as_ref().unwrap_or(&empty_status));
-
-    let empty_incidents = serde_json::Value::Array(vec![]);
-    let incidents: Vec<serde_json::Value> = incidents_data
-        .as_ref()
-        .and_then(|d| d.as_array().or_else(|| d["incidents"].as_array()))
-        .unwrap_or_else(|| empty_incidents.as_array().unwrap())
-        .clone();
+    // ── The status page: the daemon's `claude_status` ─────────────────────────
+    let api_status = ApiStatusValues {
+        status: comb::read(daemon, "claude_status.status", Some(&root))
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default(),
+        incidents: comb::read(daemon, "claude_status.incidents", Some(&root))
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default(),
+    };
 
     // ── Current time ─────────────────────────────────────────────────────────
     let now_secs = cache::now_secs();
@@ -490,6 +493,7 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
             lines_removed_parent: git_info.lines_removed_parent,
         },
         workspace: WorkspaceValues {
+            root,
             project_root,
             path,
             path_full,
@@ -500,10 +504,7 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
             active_tool: transcript_info.active_tool,
             running_agents: transcript_info.running_agents,
         },
-        api_status: ApiStatusValues {
-            components,
-            incidents,
-        },
+        api_status,
         vim_mode: data.vim.as_ref().map(|v| v.mode.clone()),
         messages: Vec::new(),
         cache: CacheValues {
@@ -518,9 +519,8 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
 // ─── Pure collect-phase helpers ─────────────────────────────────────────────
 // Moved from the legacy context/status/workspace columns (deleted in Task 13) —
 // these are only ever called from `collect()` above, so they live here
-// rather than in `widgets/`. Most stay `pub` so `tests/collect_test.rs` can
-// exercise them directly; `extract_components` has no external caller or
-// test and stays private.
+// rather than in `widgets/`. They stay `pub` so `tests/collect_test.rs` can
+// exercise them directly.
 
 /// Resolves the rendered session color and where it came from. `Follow`
 /// mode maps a known `/color` name to its fixed palette entry
@@ -637,107 +637,49 @@ fn extract_version(model_id: &str) -> String {
     }
 }
 
-/// Extract known component statuses from a status page JSON payload.
-fn extract_components(data: &serde_json::Value) -> Vec<(String, String)> {
-    const KNOWN: &[(&str, &str)] = &[
-        ("rwppv331jlwc", "claude.ai"),
-        ("k8w3r06qmzrp", "API"),
-        ("yyzkbfz2thpt", "CC"),
-    ];
-
-    let components = match data["components"].as_array() {
-        Some(arr) => arr,
-        None => return vec![],
-    };
-
-    let mut results: Vec<(String, String)> = Vec::new();
-
-    for (id, label) in KNOWN {
-        for comp in components {
-            if comp["id"].as_str() == Some(id) {
-                let status = comp["status"].as_str().unwrap_or("operational").to_string();
-                results.push((label.to_string(), status));
-                break;
-            }
-        }
-    }
-
-    results
-}
-
-/// Builds the full `scanline.*` local payload: `values` flattened to a JSON
-/// object, plus the raw stdin text under `"stdin"` as a string (spec §6
-/// "Stdin is republished as a string, not an object" — templates get
-/// `scanline.stdin` as text, not a nested object of Claude Code's own stdin
-/// shape), plus `"theme"` (spec §3.3, plan Task 7): `config`'s `[colors]`
-/// palette and the resolved session colour pair, as `#rrggbb` strings — see
-/// [`Theme`](crate::config::Theme). `"git"` is dropped: comb's own git
-/// provider owns path-keyed git facts (decisions of record), and since
-/// Task 3 re-pointed the generated git-widget virtual defaults
-/// (`src/templates/git_changes.jinja`/`git_branch.jinja`) at that
-/// provider's `git.*`/`gitstats.*` refs instead of `scanline.git.*`, nothing
-/// left needs it in the in-process eval context either — so the eval
-/// context now matches the publish exactly.
+/// The render's `scanline.*` data: `values` as JSON, less what is not
+/// scanline's to publish, plus the raw stdin text under `"stdin"` (a string,
+/// not an object of Claude Code's own shape) and the session colour pair
+/// under `"theme"` ([`SessionTheme`]; the palette half of `scanline.theme`
+/// is the drop-in's). Left out: `git` (comb's git provider owns path-keyed
+/// git facts), `now` (templates read `now()`, the render's clock), and
+/// `api_status` (the status page is the daemon's `claude_status`).
 ///
-/// This is a superset of both comb puts, not a put payload itself
-/// (comb-model-correction plan Task 1): it is what `main.rs` hands to the
-/// template engine as `local`, so in-process `scanline.*` template
-/// resolution (`template::scanline_local`) can answer any ref regardless of
-/// which comb slot it would end up in. `main.rs` derives the two real put
-/// payloads from this value's output via
-/// [`session_payload`]/[`global_payload`], rather than building them
-/// independently, so there is exactly one place that assembles `values`
-/// into JSON.
-pub fn put_payload(
-    values: &ScanlineValues,
-    raw_stdin: &str,
-    config: &AppConfig,
-) -> serde_json::Value {
+/// Both puts are split from this one value ([`session_payload`],
+/// [`global_payload`]), and every in-process `scanline.*` read answers from
+/// it, so a template reads exactly what the daemon was given.
+pub fn put_payload(values: &ScanlineValues, raw_stdin: &str) -> serde_json::Value {
     let mut payload = serde_json::to_value(values).unwrap_or(serde_json::Value::Null);
     if let Some(obj) = payload.as_object_mut() {
-        obj.remove("git");
+        for key in ["git", "now", "api_status"] {
+            obj.remove(key);
+        }
         obj.insert(
             "stdin".to_string(),
             serde_json::Value::String(raw_stdin.to_string()),
         );
-        let theme = Theme::new(&config.colors, values.session.color);
         obj.insert(
             "theme".to_string(),
-            serde_json::to_value(theme).unwrap_or(serde_json::Value::Null),
+            serde_json::to_value(SessionTheme::new(values.session.color))
+                .unwrap_or(serde_json::Value::Null),
         );
     }
     payload
 }
 
-/// Top-level keys of [`put_payload`]'s output that are genuinely global —
-/// account/world/config-level data, not scoped to any one session
-/// (decisions of record, 2026-09-02): the 5h/7d rate windows (and, nested
-/// inside `rate`, the credit-balance overage estimate — there is no
-/// separate top-level credits/exchange field), API status, and the
-/// resolved theme palette.
-const GLOBAL_KEYS: &[&str] = &["rate", "api_status", "theme"];
+/// Top-level keys of [`put_payload`]'s output that go to the global entry
+/// (scanline-one-tree §3.1): the 5h/7d rate windows (and, nested inside
+/// `rate`, the credit-balance overage estimate) and the session colour pair.
+const GLOBAL_KEYS: &[&str] = &["rate", "theme"];
 
-/// The session put's payload (comb-model-correction plan Task 1): every
-/// field of [`put_payload`]'s output except the global fields
-/// ([`GLOBAL_KEYS`]) — context, model, session identity (colour/name/agent),
-/// workspace (locus path info plus transcript-derived changes/tool/agent
-/// counts, and the lines-added/removed derived from Claude Code's `cost`
-/// stdin field), vim mode, messages, pr/remote-session info, and the raw
-/// stdin string. `put_payload` already drops `git` entirely — comb's own
-/// git provider owns path-keyed git facts, so scanline never publishes it
-/// (decisions of record) — so there is nothing left to exclude for it here.
-/// Filtering by exclusion (rather than an enumerated allow-list) means a
-/// future session-scoped field — e.g. a later cache-stats field — lands
-/// here automatically without a code change, as long as it isn't added to
-/// `GLOBAL_KEYS`.
+/// The session put's payload: every field of [`put_payload`]'s output
+/// except [`GLOBAL_KEYS`]. Filtering by exclusion means a future
+/// session-scoped field lands here without a code change.
 pub fn session_payload(local: &serde_json::Value) -> serde_json::Value {
     filter_object(local, |key| !GLOBAL_KEYS.contains(&key))
 }
 
-/// The global put's payload: exactly the [`GLOBAL_KEYS`] fields. This data
-/// is genuinely global — not a "latest" mirror of the session payload —
-/// which is the whole rationale for a pathless put now that every other put
-/// is session-keyed.
+/// The global put's payload: exactly the [`GLOBAL_KEYS`] fields.
 pub fn global_payload(local: &serde_json::Value) -> serde_json::Value {
     filter_object(local, |key| GLOBAL_KEYS.contains(&key))
 }
@@ -758,34 +700,21 @@ fn filter_object(value: &serde_json::Value, keep: impl Fn(&str) -> bool) -> serd
     serde_json::Value::Object(out)
 }
 
-/// Publishes a render's two comb puts (comb-model-correction plan Task 1,
-/// superseding spec §3.4's "identical payload twice" design): `session`
-/// (built by [`session_payload`]) goes to the session-keyed slot
-/// (`"<project_root>#<session_id>"`), which separates concurrent sessions
-/// sharing one cwd; `global` (built by [`global_payload`]) goes to the
-/// pathless slot. The pathless put is no longer a "latest" mirror kept
-/// alive for session-blind daemon-side readers (the plugin subsystem those
-/// readers belonged to is decommissioned — comb-model-correction plan
-/// Task 2) — it is a separate, smaller payload, because this data (rate windows,
-/// API status, theme) is genuinely global. A path-keyed put and a pathless
-/// put on the same provider name land in different slots: the global slot
-/// holds only `global`'s fields, the session slot only `session`'s — a
-/// reader of one must not expect the other's fields, and that is the
-/// intended model, not a bug.
-///
-/// Returns `(session_put_ok, global_put_ok)`; a failed put degrades
-/// silently here, same as before — the caller is expected to debug-log,
-/// not abort the render, on `false`.
+/// Publishes a render's two comb puts, each with a `5s` ttl, so a closed
+/// session's facts are evicted: `session` (built by [`session_payload`]) at
+/// `root`, the locus root — a real directory, so `comb get scanline` from
+/// inside the project reads it — and `global` (built by [`global_payload`])
+/// to the global entry. Returns `(session_put_ok, global_put_ok)`; a failed
+/// put degrades silently here — the caller debug-logs, never aborts the
+/// render.
 pub fn publish_scanline(
-    source: &mut dyn Source,
+    store: &mut dyn Store,
     session: &serde_json::Value,
     global: &serde_json::Value,
-    project_root: &str,
-    session_id: &str,
+    root: &str,
 ) -> (bool, bool) {
-    let session_path = format!("{project_root}#{session_id}");
-    let session_ok = source.put("scanline", session.clone(), Some("5s"), Some(&session_path));
-    let global_ok = source.put("scanline", global.clone(), Some("5s"), None);
+    let session_ok = store.put("scanline", session.clone(), Some("5s"), Some(root));
+    let global_ok = store.put("scanline", global.clone(), Some("5s"), None);
     (session_ok, global_ok)
 }
 

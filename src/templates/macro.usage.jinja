@@ -1,0 +1,5 @@
+{%- macro usage(p, tp, th) -%}
+    {%- set band = ((100 - tp) / 100) | clamp(0, 1) -%}
+    {%- set dev = p - tp -%}
+    {{- th.green if ((dev | abs) < 10 * band) else ((th.orange if (dev < 20 * band) else th.red) if (dev > 0) else (th.cyan if (dev > (0 - 20 * band)) else th.purple)) -}}
+{%- endmacro -%}

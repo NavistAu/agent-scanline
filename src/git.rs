@@ -1,7 +1,5 @@
 use crate::debug_log;
-use libbeachcomber::{Client, ClientConfig, CombResult};
 use std::process::Command;
-use std::time::Duration;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct GitInfo {
@@ -32,7 +30,8 @@ pub struct GitInfo {
     pub lines_removed_parent: u64,
 }
 
-/// Returns git info, trying beachcomber first, falling back to `git status`.
+/// Returns git info: from `comb` — comb's `git` namespace at `cwd`, as the
+/// render read it — when the daemon had it, else from `git status`.
 ///
 /// The parent branch NAME (comb-model-correction plan Task 3; parent-based
 /// per the 2026-09-03 glyph-alignment revision) is resolved whenever comb
@@ -42,8 +41,9 @@ pub struct GitInfo {
 /// otherwise clean (not dirty, no unstaged diff lines) — that is the only
 /// state `GitChangesWidget` ever shows them in, so a dirty tree never pays
 /// the extra `git merge-base`/`git diff` subprocess cost for them.
-pub fn get_git_info(cwd: &str) -> GitInfo {
-    let mut info = if let Some(info) = try_comb(cwd) {
+pub fn get_git_info(cwd: &str, comb: Option<&serde_json::Value>) -> GitInfo {
+    let mut info = if let Some(data) = comb {
+        let info = from_comb(data);
         debug_log!("git: comb hit — branch={:?}", info.branch);
         info
     } else {
@@ -305,75 +305,45 @@ fn get_git_info_subprocess(cwd: &str) -> GitInfo {
 
 // ─── beachcomber integration ─────────────────────────────────────────────────
 
-/// Try to get git info from beachcomber via the client crate.
-fn try_comb(cwd: &str) -> Option<GitInfo> {
-    let abs_cwd = match std::path::Path::new(cwd).canonicalize() {
-        Ok(p) => p.to_string_lossy().into_owned(),
-        Err(e) => {
-            debug_log!("git/comb: canonicalize({cwd}) failed: {e}");
-            return None;
-        }
+/// Git info from comb's `git` namespace, as the render read it (one read of
+/// the whole namespace at the locus root, shared with the templates through
+/// the render's memo). One-tree leaves out a field with no value — `ahead`/
+/// `behind` without an upstream, `branch` on a detached HEAD — and those
+/// read as `0`/`None`.
+fn from_comb(data: &serde_json::Value) -> GitInfo {
+    let int = |field: &str| data[field].as_i64().unwrap_or(0);
+    let staged = int("staged") as u32;
+    let unstaged = int("unstaged") as u32;
+    // `branch_parent`/`lines_added_parent`/`lines_removed_parent` come from
+    // comb's `lineage` source once it has polled; until then `get_git_info`
+    // falls back to the native mirror — see that function's doc.
+    let branch_parent = data["branch_parent"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let (lines_added_parent, lines_removed_parent) = if branch_parent.is_some() {
+        (
+            int("lines_added_parent") as u64,
+            int("lines_removed_parent") as u64,
+        )
+    } else {
+        (0, 0)
     };
-
-    debug_log!("git/comb: querying path={abs_cwd}");
-
-    let client = Client::with_config(ClientConfig {
-        timeout: Duration::from_millis(50),
-        auto_start: true,
-    });
-
-    match client.get("git", Some(&abs_cwd)) {
-        Ok(CombResult::Hit {
-            data,
-            age_ms,
-            stale,
-        }) => {
-            debug_log!("git/comb: hit age={age_ms}ms stale={stale}");
-            let staged = data.get_i64("staged").unwrap_or(0) as u32;
-            let unstaged = data.get_i64("unstaged").unwrap_or(0) as u32;
-            // `branch_parent`/`lines_added_parent`/`lines_removed_parent`
-            // come from comb's `lineage` source when present (a daemon build
-            // that carries it, and it's had a chance to poll at least once);
-            // absent on an older daemon or before the first poll, in which
-            // case `get_git_info`'s caller falls back to the native mirror —
-            // see that function's doc.
-            let branch_parent = data
-                .get_str("branch_parent")
-                .map(String::from)
-                .filter(|s| !s.is_empty());
-            let (lines_added_parent, lines_removed_parent) = if branch_parent.is_some() {
-                (
-                    data.get_i64("lines_added_parent").unwrap_or(0) as u64,
-                    data.get_i64("lines_removed_parent").unwrap_or(0) as u64,
-                )
-            } else {
-                (0, 0)
-            };
-            Some(GitInfo {
-                branch: data.get_str("branch").map(String::from),
-                ahead: data.get_i64("ahead").unwrap_or(0) as u32,
-                behind: data.get_i64("behind").unwrap_or(0) as u32,
-                dirty: data.get_bool("dirty").unwrap_or(false),
-                modified: unstaged,
-                added: staged,
-                deleted: 0,
-                untracked: data.get_i64("untracked").unwrap_or(0) as u32,
-                lines_added: data.get_i64("lines_added").unwrap_or(0) as u64,
-                lines_removed: data.get_i64("lines_removed").unwrap_or(0) as u64,
-                files_changed: (staged + unstaged) as u32,
-                branch_parent,
-                lines_added_parent,
-                lines_removed_parent,
-            })
-        }
-        Ok(CombResult::Miss) => {
-            debug_log!("git/comb: cache miss");
-            None
-        }
-        Err(e) => {
-            debug_log!("git/comb: error: {e}");
-            None
-        }
+    GitInfo {
+        branch: data["branch"].as_str().map(String::from),
+        ahead: int("ahead") as u32,
+        behind: int("behind") as u32,
+        dirty: data["dirty"].as_bool().unwrap_or(false),
+        modified: unstaged,
+        added: staged,
+        deleted: 0,
+        untracked: int("untracked") as u32,
+        lines_added: int("lines_added") as u64,
+        lines_removed: int("lines_removed") as u64,
+        files_changed: staged + unstaged,
+        branch_parent,
+        lines_added_parent,
+        lines_removed_parent,
     }
 }
 

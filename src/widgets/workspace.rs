@@ -87,7 +87,7 @@ impl Widget for CwdWidget {
     /// in the default stylesheet).
     fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let width = canvas.width();
-        let fits = full_line(&self.workspace).chars().count() <= width;
+        let fits = visible_width(&full_line(&self.workspace)) <= width;
         let bottom = if fits {
             bottom_runs_full(&self.workspace, ctx.palette)
         } else {
@@ -228,16 +228,9 @@ fn bottom_runs_full(w: &WorkspaceValues, palette: &ColorConfig) -> Vec<Run> {
 }
 
 /// The plain-text (unstyled) concatenation of the un-elided path form —
-/// what [`CwdWidget::paint`] measures against the solved canvas width to
-/// decide whether the full form fits. Char count, not [`visible_width`]: a
-/// generated `scanline.cwd` default (`src/templates/cwd.jinja`) makes this
-/// same fits/doesn't-fit call in a MiniJinja expression, whose `length`
-/// filter is a char count — matching that exactly is what keeps the
-/// generated default cell-for-cell identical to this native (see
-/// `materialise`'s module doc). Real difference only for a path containing
-/// a wide character (CJK, emoji, ...), same residual assumption
-/// `widgets::context::paint_model_quota_bar`'s doc already accepts for the
-/// model name field.
+/// what [`CwdWidget::paint`] measures against the solved canvas width, in
+/// columns, to decide whether the full form fits: the same call the
+/// `scanline.cwd` template makes with `width`.
 fn full_line(w: &WorkspaceValues) -> String {
     if w.subdir.is_empty() {
         w.path_full.clone()

@@ -1,0 +1,41 @@
+{%- set w = env.SCANLINE_WIDTH | int -%}
+{%- set th = scanline.theme -%}
+{%- set win = scanline.calc.windows -%}
+{%- set lw = ([0, w - 6] | max) // 2 -%}
+{%- set rw = ([0, w - 6] | max) - lw -%}
+{%- set hit = namespace(d={}) -%}
+{%- for name in ["five_hour", "seven_day"] -%}
+    {%- set x = win[name] -%}
+    {%- set mk = (lw - ((x.time_pct / 100 * lw) | round | int)) | clamp(0, [0, lw - 1] | max) -%}
+    {%- set pl = (("%.0f" | format(x.pct)) ~ "%") | width -%}
+    {%- set st = [0, ([0, lw - 1] | max) - pl] | max -%}
+    {%- set hit.d = hit.d | merge({name: (lw > 0) and (x.time_pct > 0) and (mk >= st) and (mk < (st + pl))}) -%}
+{%- endfor -%}
+{%- set either = hit.d.five_hour or hit.d.seven_day -%}
+{%- set no_5h = (not scanline.rate.five_hour) and scanline.rate.seven_day -%}
+{%- set left = {"five_hour": either, "seven_day": hit.d.seven_day if (scanline.rate.overage or no_5h) else either} -%}
+{%- macro row(name, label) -%}
+    {%- set x = win[name] -%}
+    {%- set ps = ("%.0f" | format(x.pct)) ~ "%" -%}
+    {%- set ltext = ((" " ~ (ps | pad(3, "right"))) | pad(lw)) if left[name] else ((ps ~ " ") | pad(lw, "right")) -%}
+    {{- bar(w,
+        {"value": x.pct / 100, "colour": x.colour, "from_right": true, "marker": (x.time_pct / 100) if (x.time_pct > 0) else none, "text": ltext},
+        "  " ~ label ~ "  ",
+        {"value": x.time_pct / 100, "colour": (100 - x.time_pct) | ramp([20, 50, 80], [th.green, th.yellow, th.orange, th.red]), "text": (" " ~ x.left_str) | pad(rw)},
+        empty=th.bar_empty, fill_fg=th.bar_dark_fg, text_fg=th.bar_label_fg, label_fg=th.bar_label_fg, bold=true) -}}
+{%- endmacro -%}
+{%- macro no_limit() -%}
+    {#- A 7D window and no 5H one: the plan has no 5H limit (Ultra, formerly Max 20x). -#}
+    {{- bar(w, {"value": 0, "colour": th.green, "text": "5H  no limit" | pad(w, "center")},
+        empty=th.bar_empty, fill_fg=th.bar_dark_fg, text_fg=th.bar_label_fg, bold=true) -}}
+{%- endmacro -%}
+{%- macro overage() -%}
+    {%- set x = win.five_hour -%}
+    {%- set ov = scanline.rate.overage_amount -%}
+    {%- set amount = ("$" ~ ("%.2f" | format(ov.value | float)) ~ ov.currency) if ov else "" -%}
+    {%- set lbl = (" OVER: " ~ amount ~ " ") if (ov and (ov.kind == "balance")) else ((" OVER: " ~ amount ~ " spent ") if (ov and (ov.kind == "spent")) else " OVER ") -%}
+    {%- set elapsed = ((18000 - ([x.left, 18000] | min)) / 18000) | clamp(0, 1) -%}
+    {{- bar(w, {"label": lbl, "fg": th.red, "bg": none},
+        {"value": elapsed, "colour": th.green, "text": x.left_str | pad(w - (lbl | width), "center")},
+        empty=th.bar_empty, fill_fg=th.bar_dark_fg, text_fg=th.bar_label_fg, bold=true) -}}
+{%- endmacro -%}

@@ -8,9 +8,9 @@ By default, two rows:
 
 - **Context bar** — context window usage percentage, plus the model name (or a per-model quota bar, when the current model has its own weekly quota meter).
 - **Rate limits** — 5-hour / 7-day usage bars with a pace marker, or an overage countdown bar once the 5-hour window is spent.
-- **Git** — diff stats and a dirty dot (or, on a clean tree, a dim branch-vs-default-branch delta), plus branch name, ahead/behind counts, and a worktree indicator. Backed by comb's own `git` provider plus a small `gitstats` provider scanline generates for the one thing comb doesn't have yet (the worktree name) — see [Value reference](#value-reference).
+- **Git** — diff stats and a dirty dot (or, on a clean tree, the branch's delta against its parent branch), plus branch name, ahead/behind counts, the parent branch, and a worktree indicator. Backed by comb's own `git` provider plus a small `gitstats` Source scanline generates for the one thing comb doesn't have yet (the worktree name) — see [Value reference](#value-reference).
 - **Workspace** — lines changed, the active tool (with a spinner) and running-agent count, and the project path — tracking the actual file being edited (the *activity locus*), not just the shell's cwd, so branch work in a worktree via absolute paths still shows the right place.
-- **API status** — an hourly incident sparkline plus claude.ai/API/CLI component status.
+- **API status** — an hourly incident sparkline plus claude.ai/API/CLI component status, from the Claude status page, which beachcomber fetches on its own schedule (a `claude_status` Source scanline generates) for every session at once.
 
 All of this is driven by two editable files (`layout.html`, `style.css`) rather than hardcoded — see [Customising the layout](#customising-the-layout). Under the hood each row above is one of eleven independent widget primitives (`scanline.context_bar`, `scanline.model`, `scanline.rate_5h`/`scanline.rate_7d`, `scanline.cwd`/`scanline.git_branch`, `scanline.claude_changes`/`scanline.git_changes`, `scanline.api_sparkline`/`scanline.api_status`, plus the full-height `scanline.session_bar`) — see the `<widget src="...">` table below and [Overriding a widget's rendering](#overriding-a-widgets-rendering) to replace one independently.
 
@@ -31,7 +31,7 @@ Install the plugin via the marketplace, then point Claude Code's statusline at t
 
    (The exact `${CLAUDE_PLUGIN_DATA}` path is printed by the install hook on first run.)
 
-Building from source instead: `cargo build --release`, then point `statusLine.command` at `target/release/claude-scanline`. (Interim note: until libbeachcomber 0.10 is on crates.io, the build needs a `beachcomber` symlink at the repo root pointing at a checkout of beachcomber's `develop` — `Cargo.toml` path-patches the dependency through it.)
+Building from source instead: `cargo build --release`, then point `statusLine.command` at `target/release/claude-scanline`. (Interim note: until a libbeachcomber with one-tree's resolver is on crates.io, the build needs a `beachcomber` symlink at the repo root pointing at a checkout of beachcomber's `feat/one-tree` — `Cargo.toml` path-patches the dependency through it. scanline needs a one-tree `comb` daemon: an older daemon ignores the config scanline generates, and scanline then draws every widget natively.)
 
 Unix-targeted (macOS/Linux). It builds and mostly runs elsewhere, but a couple of `terminal_width()`'s fallback probes (`/dev/tty`, borrowed-fd `stderr`) are `#[cfg(unix)]`-gated and silently skipped on other platforms, falling back further down the detection order (`$COLUMNS`, then the `terminal_size` crate, then a hardcoded 80).
 
@@ -133,15 +133,16 @@ resolves through [beachcomber](https://beachcomber.sh) — scanline does no
 discovery of its own; there's nothing to install or register. Two shapes,
 mix as needed:
 
-- **A virtual field** — a `{{ }}` expression in your own
-  `~/.config/beachcomber/conf.d/*.toml`, evaluated widget-grade (the same
-  mechanism [Overriding a widget's
-  rendering](#overriding-a-widgets-rendering) uses to replace a built-in).
-  Typically `exec(...)`-ing a small script and painting its stdout, or a
-  pure jinja expression with no subprocess at all.
-- **A provider that publishes its own data into comb** — a plugin `put`s
-  its own facts (pathed or global, whichever its data warrants), and your
-  `layout.html`/`conf.d` reference them like any other comb field.
+- **A template** — `[client.providers.<provider>] template.<field>` in your
+  own `~/.config/beachcomber/conf.d/*.toml`: what `comb get
+  <provider>.<field>` prints, drawn with its colours kept. scanline resolves
+  it with libbeachcomber's resolver, the one `comb get` uses, so `comb get`
+  from a shell shows exactly what the widget draws. Typically pure jinja
+  over comb's providers, or `exec([...])` of a small script.
+- **A provider's data** — a Source or a `put` of a provider's own facts,
+  placed as text: a string draws as plain text, and an object with
+  `"kind": "renderable"` and a `fragment` (or `"kind": "template"` and a
+  `text`) draws as such.
 
 Either way, place the widget by name yourself —
 `<widget src="<provider>.<field>"/>` — wherever you want it in
@@ -149,10 +150,8 @@ Either way, place the widget by name yourself —
 
 ### Worked example: chronoclaude's last-activity clock
 
-[chronoclaude](https://github.com/navistau/claude-chronoclaude) used to ship
-via a scanline-side plugin-discovery shim; that subsystem is gone, but the
-same idea is two small files plus one line in `layout.html` — this is the
-actual reference example the built-in config points at.
+[chronoclaude](https://github.com/navistau/claude-chronoclaude)'s clock is
+one script, one drop-in and one line in `layout.html`.
 
 `~/.config/claude-scanline/examples/chronoclaude-last-activity` (`chmod +x`):
 
@@ -160,9 +159,9 @@ actual reference example the built-in config points at.
 #!/bin/sh
 # Reads stdin (unused here) and prints the CURRENT wall-clock time, dimmed.
 # Semantics: "last activity", not a live clock — this only runs when a
-# render's virtual-field evaluation triggers it, so wall-clock-now AT THAT
-# MOMENT is the last-activity time; it's stale the instant the render
-# reaches the terminal, same as every other widget.
+# render draws the widget, so wall-clock-now AT THAT MOMENT is the
+# last-activity time; it's stale the instant the render reaches the
+# terminal, same as every other widget.
 cat >/dev/null
 printf '\033[2m %s\033[0m' "$(date +%H:%M)"
 ```
@@ -170,8 +169,8 @@ printf '\033[2m %s\033[0m' "$(date +%H:%M)"
 `~/.config/beachcomber/conf.d/20-chronoclaude.toml`:
 
 ```toml
-[providers.chronoclaude.virtual]
-last_activity = '{{ exec("/absolute/path/to/chronoclaude-last-activity", stdin=scanline.stdin, timeout_ms=1000) }}'
+[client.providers.chronoclaude]
+template.last_activity = "{{ exec(['/absolute/path/to/chronoclaude-last-activity'], stdin=scanline.stdin, timeout='1s') }}"
 ```
 
 `layout.html`:
@@ -180,59 +179,62 @@ last_activity = '{{ exec("/absolute/path/to/chronoclaude-last-activity", stdin=s
 <widget id="clock" src="chronoclaude.last_activity"/>
 ```
 
-`stdin=scanline.stdin` feeds the script Claude Code's own statusline JSON,
-exactly what scanline itself received — this particular script ignores it,
-but a richer one could (e.g. to read the model or session id). The
-expression evaluates on beachcomber's own poll schedule, not synchronously
-with a render, so `scanline.stdin` there is whatever the *previous* render
-last `put` — one frame of lag, the same caveat every `exec()`-based widget
-carries.
+A template runs in scanline's own process, once per render, so
+`stdin=scanline.stdin` feeds the script the Claude Code statusline JSON of
+*this* render — this particular script ignores it, but a richer one could
+(e.g. to read the model or session id). The argv form of `exec` runs the
+script with no shell in between; each call is one process per render.
 
 ## Overriding a widget's rendering
 
-Every built-in widget — native or generated — checks for a beachcomber
-[virtual field](https://beachcomber.sh) of its own exact name first: define
-`[providers.scanline.virtual]` in your own beachcomber `conf.d/` drop-in
-(e.g. `~/.config/beachcomber/conf.d/20-mine.toml`, which sorts after
-scanline's own generated `10-scanline.toml` and so wins) and it replaces
-that widget's rendering, machine-wide, for scanline and any other comb
-consumer that evaluates it — no Rust change, no rebuild:
+Every built-in widget but `session_bar`, `vim_mode` and `messages` is drawn
+by a template in scanline's generated
+`~/.config/beachcomber/conf.d/10-scanline.toml`, and the native Rust widget
+only stands in when that template can't be drawn. To replace one, set the
+same leaf in a later drop-in (e.g. `~/.config/beachcomber/conf.d/20-mine.toml`,
+which sorts after `10-scanline.toml`): beachcomber layers leaf by leaf, so
+the override names only what it changes, machine-wide, for scanline and
+`comb get` alike — no Rust change, no rebuild:
 
 ```toml
 # ~/.config/beachcomber/conf.d/20-mine.toml
-[providers.scanline.virtual]
-git_branch = "{{ (\"on \" ~ (git.branch | default(\"\"))) | fg(\"#ff00ff\") | bold }}"
+[client.providers.scanline]
+template.git_branch = "{{ ('on ' ~ (git.branch | default(''))) | fg('#ff00ff') | bold }}"
+# one colour of the palette (generated from [colors])
+template.theme.green = "#9ece6a"
 ```
 
-The expression is beachcomber's usual `{{ }}` syntax (`comb eval` syntax).
-`fg`/`bg` wrap text in a truecolor SGR escape and `bold`/`dim` in the
-matching attribute — they compose in any order, and an empty string passes
-through untouched, so a conditional segment can stay a plain ternary. That
-is how scanline's own generated defaults paint; every one of them is pure
-jinja and spawns nothing. An override that genuinely needs a subprocess can
-still call `exec(...)` (see [Writing a widget](#writing-a-widget)), but pay
-attention to the cost — it is one process spawn per render, per call.
-`scanline.*` refs resolve straight from scanline's own last-published
-values, no round trip needed, so those keep working even if the beachcomber
-daemon is down; `git.*` (as used above — git isn't published under
+The template is beachcomber's usual `{{ }}` syntax, with its library:
+`fg`/`bg`/`bold`/`dim` style text, `bar()` draws a fill bar, `pad`,
+`width`, `ramp`, `duration` and the rest are beachcomber's documentation.
+The generated file's own templates are the worked examples, and its
+`[client.providers.scanline.macro]` libraries (`usage`, `rate`) can be
+imported by an override. `scanline.*` refs read scanline's own facts of
+this render, never a daemon round trip; `git.*` (git isn't published under
 `scanline.*` at all, see [Session keying](#session-keying)) and any other
-provider's refs are ordinary daemon fetches, so an override that reads them
-needs the daemon up. A bar-shaped override that needs to know its own solved
-width binds `widget.width` (e.g. `{%- set w = widget.width -%}`); scanline
-detects that reference and defers evaluating the field until after layout
-solves, so it paints to exactly the right cell count. An override that
-fails to evaluate (or that evaluates to nothing) logs a warning — visible on
-stderr with `--verbose`, or `debug = true` — and falls back to the built-in
-widget instead, so a broken or momentarily-unreachable override never takes
-the whole statusline down.
+provider's refs are daemon reads. A template reads its own solved width as
+`env.SCANLINE_WIDTH`, and the rest of `env` is scanline's environment —
+`TERM` and `COLORTERM` set the colour depth, as they do for `comb get` —
+which is also what an `exec()` child runs with. A built-in widget's
+template is drawn at its solved width and laid out as its native measures;
+another provider's widget is drawn at its own content's size, unless its
+template names `SCANLINE_WIDTH` (or imports a macro library), in which case
+it takes the width the layout gives it (28 columns unless `style.css` says
+otherwise). An
+override that fails to draw logs a warning — visible on stderr with
+`--verbose`, or `debug = true` — and the built-in native widget draws
+instead, so a broken override, or a daemon that went away, never takes the
+whole statusline down. An override that draws nothing shows nothing.
+
+A leaf set in beachcomber's `config.toml` (which composes *before* conf.d)
+is left out of the generated file, so it isn't overridden back.
 
 ## Render commands
 
 `claude-scanline render bar|spark|span` are three generic SGR fragment
 renderers, usable standalone (no scanline config/stdin/cache involved) —
 for a widget written as a shell script, where there is no jinja to compose
-in, and handy for previewing a fragment before dropping it into a virtual
-field:
+in:
 
 ```sh
 # a 20-cell usage bar, 65% filled, green
@@ -250,37 +252,35 @@ reference.
 
 ## Session keying
 
-Every render publishes scanline's own facts into beachcomber under two
-comb coordinates, split by semantics rather than mirrored as a "latest"
-copy:
+Every render publishes scanline's own facts into beachcomber, each put with
+a `5s` ttl so a closed session's facts are evicted:
 
-- **Session-relevant data** (context, model, session identity, workspace,
-  vim mode, messages, cache, pr/remote-session info, the raw stdin string)
-  goes to a session-keyed slot, `put --path "<project-dir>#<session-id>"`,
-  so concurrent sessions sharing one directory don't clobber each other.
-- **Genuinely global data** — the 5h/7d rate windows, API status, and the
-  resolved `[colors]` theme — goes to a separate, pathless put. It's not a
-  mirror of the session data kept alive for a session-blind reader; it's a
-  smaller payload of only the fields that are actually global, account- or
-  config-level facts.
+- **Session data** (context, model, session identity, workspace, vim mode,
+  messages, cache, pr/remote-session info, the raw stdin string) goes to the
+  activity locus root, a real directory — so `comb get scanline` from
+  inside the project reads it. Two sessions in the same directory share
+  that slot, the later render's put winning; scanline itself never reads
+  its put back (it draws from this render's own facts), so only other
+  readers see the last writer.
+- **Global data** — the 5h/7d rate windows and the session colour pair —
+  goes to the global entry.
 
 **git isn't part of either put.** scanline never publishes `scanline.git.*`
-— comb's own built-in `git` provider owns path-keyed git facts directly
-(its gitdir resolver already handles linked worktrees), so read `git.*`
-straight from comb instead of looking for it under `scanline.*`.
+— comb's own built-in `git` provider owns path-keyed git facts directly, so
+read `git.*` straight from comb instead of looking for it under
+`scanline.*`. Nor is the status page: that is the daemon's own
+`claude_status`.
 
 ### Reading scanline's data from comb
 
 ```sh
-comb get scanline.context.used_pct --path "<project-dir>#<session-id>"   # session data — exact session, required
-comb get scanline.rate.five_hour                                         # global data — pathless, no session needed
-comb get git.branch --path "<project-dir>"                               # git — comb's own provider, not scanline's put at all
+cd <project-dir>
+comb get scanline.context.used_pct      # session data, at the project
+comb get scanline.rate.five_hour        # global data
+SCANLINE_WIDTH=24 comb get scanline.api_status   # a widget, as scanline draws it at 24 columns
+comb get git.branch                     # git — comb's own provider
+comb get claude_status.status           # the status page — the daemon's Source
 ```
-
-A pathless `get` for a session-only field (e.g. `scanline.context.used_pct`
-with no `--path`) misses — that data was never put pathless. Conversely, a
-path-scoped `get` for a global field (e.g. `scanline.rate.five_hour --path
-"..."`) also misses — the global put only ever writes the pathless slot.
 
 ## Value reference
 
@@ -301,9 +301,10 @@ Every fact a render gathers before painting (`collect::collect`'s `ScanlineValue
 | `scanline.session.color_source` | Where `color` came from: `"color"` (a known `/color` name, `follow` mode) or `"hash"` (the session-id hash). |
 | `scanline.rate.five_hour` / `.seven_day` | 5-hour/7-day rate-limit windows (`used_pct`, `resets_at`). |
 | `scanline.rate.overage` / `.overage_amount` | Whether the 5-hour window is spent, and the balance/spend amount shown instead. |
-| *(no `scanline.git.*`)* | Git data isn't published under `scanline.*` at all (comb-model-correction plan Task 1/3) — comb's own built-in `git` provider owns it (`git.branch`, `git.ahead`, `git.lines_added`, ...); a `gitstats` provider scanline generates supplies the one thing comb still lacks, `gitstats.worktree`. See [Overriding a widget's rendering](#overriding-a-widgets-rendering) for how the built-in `git_changes`/`git_branch` widgets reference them. |
+| *(no `scanline.git.*`)* | Git data isn't published under `scanline.*` at all — comb's own built-in `git` provider owns it (`git.branch`, `git.ahead`, `git.lines_added`, ...); a `gitstats` Source scanline generates supplies the one thing comb still lacks, `gitstats.worktree`. See [Overriding a widget's rendering](#overriding-a-widgets-rendering) for how the built-in `git_changes`/`git_branch` widgets reference them. |
 | `scanline.workspace.*` | Project root, display path, subdir, lines changed, active tool, running-agent count. |
-| `scanline.api_status.components` / `.incidents` | Anthropic statuspage component states and hourly incidents. |
+| *(no `scanline.api_status`)* | The Claude status page is the daemon's: `claude_status.status` (each component's status, by status-page id) and `claude_status.incidents` (`impact`, `start`, `end` in epoch seconds), fetched by a `claude_status` Source scanline generates. |
+| `scanline.theme.*` | The palette (`green`, `bar_empty`, ...: the generated drop-in's, from `[colors]`) merged with the session colour pair (`session_color`, `session_color_dim`: the put's). |
 | `scanline.vim_mode` | Vim mode indicator, when known. |
 | `scanline.messages` | Pending notification messages. |
 | `scanline.cache.hit_pct` / `.churn` | Prompt-cache hit percentage and the last call's cache-write churn, from the transcript's most recent usage block; both `null` until a usage block has been seen for this session. |

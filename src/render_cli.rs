@@ -1,10 +1,9 @@
 //! `claude-scanline render bar|spark|span` — three generic,
 //! scanline-agnostic SGR fragment renderers. Pure argv → stdout: no stdin
-//! read, no config/cache/`ScanlineValues` involvement. They are the
-//! vocabulary a beachcomber virtual-field jinja expression uses
-//! (`exec("<abs path>", "render", "bar", ...)`) to paint a widget with no
-//! Rust code of its own — see
-//! `docs/superpowers/plans/2026-09-01-widget-platform-revision.md` Task 6.
+//! read, no config/cache/`ScanlineValues` involvement. They are for a widget
+//! written as a shell script (one a template runs with `exec()`), where
+//! there is no jinja to paint with; a template paints with beachcomber's own
+//! `bar()`, `fg` and the rest.
 //!
 //! Each command routes through the same cell painter the native widgets
 //! paint with (`widgets::bar::paint_bar`, a bare [`Canvas::put`]/

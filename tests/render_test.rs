@@ -6,7 +6,7 @@ use claude_scanline::bind::{
     Binder, DeferredOutcome, NativeBinder, Origin, Resolution, ResolvedWidget, WidgetKind,
 };
 use claude_scanline::color::{Rgb, visible_width};
-use claude_scanline::comb::Fetch;
+use claude_scanline::comb::Lookup;
 use claude_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
 use claude_scanline::grid::{Canvas, CellGrid, CellStyle};
 use claude_scanline::layout::solve;
@@ -33,14 +33,14 @@ impl<F: FnMut(&str) -> Option<Box<dyn Widget>>> Binder for FnBinder<F> {
             Some(widget) => Resolution::Found(ResolvedWidget {
                 kind: WidgetKind::Native,
                 origin: Origin::Fallback,
-                fetch: Fetch::Unavailable,
+                lookup: Lookup::Unavailable,
                 probe: None,
                 min_width: None,
                 widget,
             }),
             None => Resolution::Miss {
                 origin: Origin::Comb,
-                fetch: Fetch::Unavailable,
+                lookup: Lookup::Unavailable,
             },
         })
     }
@@ -391,16 +391,14 @@ struct DeferBinder {
 impl Binder for DeferBinder {
     fn resolve(&mut self, _src: &str, _line: u32, _col: u32) -> Result<Resolution, MarkupError> {
         Ok(Resolution::Deferred {
-            provider: "scanline".to_string(),
-            field: "bar".to_string(),
+            src: "scanline.bar".to_string(),
             placeholder: Box::new(DeferredWidget::new(None)),
         })
     }
 
     fn resolve_deferred(
         &mut self,
-        _provider: &str,
-        _field: &str,
+        _src: &str,
         width: usize,
         line: u32,
         col: u32,

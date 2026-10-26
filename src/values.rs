@@ -169,6 +169,11 @@ pub struct GitValues {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceValues {
+    /// The directory every comb read and the session put address: the
+    /// activity locus root (or cwd), canonical. Not published: it is where
+    /// the payload goes, not part of it.
+    #[serde(skip)]
+    pub root: String,
     /// Raw main-repo root (or cwd, with no activity locus).
     pub project_root: String,
     /// Display form: `shorten_path(project_root, $HOME)`.
@@ -188,10 +193,30 @@ pub struct WorkspaceValues {
     pub running_agents: usize,
 }
 
+/// The Claude status page, as the daemon's `claude_status` Sources shape it
+/// (the drop-in's `[daemon.providers.claude_status]`): read through the
+/// render's memo, the same reads the api templates make.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ApiStatusValues {
-    pub components: Vec<(String, String)>,
-    pub incidents: Vec<serde_json::Value>,
+    /// `claude_status.status`: each component's status, by status-page id.
+    #[serde(default)]
+    pub status: std::collections::BTreeMap<String, String>,
+    /// `claude_status.incidents`: each incident's impact and span.
+    #[serde(default)]
+    pub incidents: Vec<Incident>,
+}
+
+/// One status-page incident: its impact (`none`, `minor`, `major`,
+/// `critical`) and its span in epoch seconds, open at either end when the
+/// page gives no time (an ongoing incident has no `end`).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Incident {
+    #[serde(default)]
+    pub impact: String,
+    #[serde(default)]
+    pub start: Option<i64>,
+    #[serde(default)]
+    pub end: Option<i64>,
 }
 
 /// Prompt-cache hit rate + churn (comb-model-correction plan Task 4),

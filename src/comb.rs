@@ -1,141 +1,154 @@
-//! A `Source` abstraction over beachcomber (`comb`), plus a map-backed
-//! stand-in for tests and for plugin widgets that carry their own inline
-//! data instead of a comb round-trip.
+//! scanline's side of beachcomber (`comb`): the one connection a render
+//! opens, the memo every read of that render goes through, and a map-backed
+//! stand-in for tests.
+//!
+//! Reads are `libbeachcomber::resolve::Fetch` requests, so the same objects
+//! feed the natives' raw reads (`collect`) and the resolver (`template`).
+//! [`Memo`] makes each distinct `(key, path)` one round trip for the whole
+//! render: the resolver memoises within one resolution, and a render is
+//! many resolutions (one per widget) plus the natives' reads.
 //!
 //! # Timing
 //!
-//! `ClientConfig.timeout` (50ms here, the same value `git::try_comb` uses)
-//! bounds each read and write *on an already-open socket*. It does **not**
-//! bound connecting: `libbeachcomber::connect_with_retry` retries
-//! `NotFound`/`ConnectionRefused` with 250ms, 500ms and 1s sleeps — up to
-//! 1.75s — and `auto_start: true` may additionally spawn `comb daemon` and
-//! wait up to roughly 1.63s for it. Those costs are paid only when no daemon is
-//! listening or one is restarting (which happens once after a materialisation
-//! write, plan Task 9), and `auto_start: true` is kept so that scanline —
-//! often the first comb client on a machine — starts the daemon the way
-//! `git::try_comb` does today; every steady-state render pays the fast path.
-//! A daemon that is absent and cannot be started fails once per render at
-//! the `find_or_start_socket` probe, before any retry sleep. The crate-level
-//! "never block on network I/O" constraint is about HTTP; this is a local
-//! socket with bounded worst cases, accepted deliberately.
+//! `ClientConfig.timeout` ([`TIMEOUT`]) bounds each read and write on the open
+//! socket. Connecting retries for up to 1.5s (5ms doubling), and
+//! `auto_start: true` may spawn `comb daemon` and wait for it: both are paid
+//! only when no daemon is listening, and keep scanline — often the first
+//! comb client on a machine — starting the daemon. A transport failure
+//! mid-render closes the session for the rest of the render: after a timed
+//! out read, the next line on the socket may be the late answer to the
+//! previous request. The crate-level "never block on network I/O" rule is
+//! about HTTP; this is a local socket with a bounded worst case, accepted
+//! deliberately.
 
+use crate::ansi;
 use crate::debug_log;
-use libbeachcomber::{Client, ClientConfig, CombError, CombResult, Session};
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use libbeachcomber::Wait;
+use libbeachcomber::resolve::{Fetch, FetchError, Got, MemoWrite};
+use libbeachcomber::{Client, ClientConfig, CombError, Session, key};
+use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::time::Duration;
 
-// ─── Fetch / Source ─────────────────────────────────────────────────────────
+/// How long a read waits for a run. `Wait::Budget` would not do: it bounds a
+/// read with a record, but a cold one waits for the run's end, and a long
+/// branch's diff outlasts [`TIMEOUT`], losing the whole first render. The one
+/// place this is decided: a read past it answers with what is stored.
+pub const WAIT: Wait = Wait::For(Duration::from_millis(100));
 
-/// Outcome of a `Source::get`, distinguishing a semantic miss (the provider
-/// exists but hasn't computed this key, or the key genuinely doesn't exist)
-/// from an outage (no daemon, transport error).
+/// The socket's bound: past [`WAIT`], so a read answers before it is given up on.
+const TIMEOUT: Duration = Duration::from_millis(150);
+
+/// Whether a widget template may call `exec()`: a widget template is the
+/// user's own config (a drop-in like chronoclaude's runs a script), as
+/// `comb get` treats it. A `<text>` template never may.
+pub const EXEC: bool = true;
+
+/// What a read found, for the debug line's `source=`/`comb_probe=` fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Fetch {
+pub enum Lookup {
     Hit {
         stale: bool,
         age_ms: u64,
     },
     Miss,
-    /// No daemon, or a transport-level error — not a semantic miss.
+    /// No daemon, or a transport failure: not a semantic miss.
     Unavailable,
 }
 
-/// A source of widget data, keyed by dotted path (`"provider.field.sub"`).
-pub trait Source {
-    /// Store `data` under `key`, at cache coordinate `path` (`None` for the
-    /// pathless global slot; `Some(coordinate)` for a path-scoped slot, such
-    /// as the session-keyed slot `collect::publish_scanline` writes — spec
-    /// §3.4: beachcomber treats `put --path` as a verbatim cache coordinate,
-    /// not a filesystem lookup). `data` must be a JSON object; its top-level
-    /// keys become the provider's fields. Returns whether the write
-    /// succeeded.
-    fn put(
-        &mut self,
-        key: &str,
-        data: serde_json::Value,
-        ttl: Option<&str>,
-        path: Option<&str>,
-    ) -> bool;
-    /// Look up `key`, returning the value (if any) and how the lookup went.
-    fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch);
-    /// Whether this source can currently serve requests at all.
-    fn available(&self) -> bool;
-}
-
-/// Maps a `CombError` from a `get` to a [`Fetch`] outcome.
-///
-/// `ServerError` messages starting with `"unknown field: "` or
-/// `"unknown provider: "` are the daemon reporting a failed nested sub-path
-/// whose head exists (e.g. `clockplug.widgets.nonesuch`) or a provider no
-/// config defines — both are semantic misses of the requested widget, not
-/// outages, so they map to `Miss`. Every other error is an outage:
-/// `Unavailable`. String-prefix matching is the only signal the wire gives;
-/// the prefix is pinned by beachcomber's own tests.
-pub fn fetch_of_error(e: &CombError) -> Fetch {
-    if let CombError::ServerError(msg) = e
-        && (msg.starts_with("unknown field: ") || msg.starts_with("unknown provider: "))
-    {
-        return Fetch::Miss;
+impl Lookup {
+    /// The lookup an answer is.
+    pub fn of(answer: &Result<Option<Got>, FetchError>) -> Self {
+        match answer {
+            Ok(Some(got)) if got.data.is_some() => Lookup::Hit {
+                stale: got.stale.unwrap_or(false),
+                age_ms: got.age_ms.unwrap_or(0) as u64,
+            },
+            Ok(_) | Err(FetchError::Rejected(_)) => Lookup::Miss,
+            Err(FetchError::Transport(_)) => Lookup::Unavailable,
+        }
     }
-    Fetch::Unavailable
 }
 
-// ─── CombSource ──────────────────────────────────────────────────────────────
+/// Where a render's puts go.
+pub trait Store {
+    /// Store `data` under `key` at `path` (`None` is the global entry), for
+    /// `ttl`. Whether the write succeeded.
+    fn put(&mut self, key: &str, data: Value, ttl: Option<&str>, path: Option<&str>) -> bool;
+}
 
-/// A `Source` backed by a beachcomber session. `path` is the activity-locus
-/// root (the same root `git.rs` resolves; `None` when there is none) and is
-/// passed as the `path` argument of every `get` — a path-scoped provider
-/// (`git.*`, a user provider with `scope = "path"`) resolves against
-/// scanline's workspace, not the daemon's cwd or the global slot. `put`'s
-/// path is unrelated to `self.path`: it is supplied explicitly per call by
-/// the caller (`Source::put`'s `path` argument), so `collect::publish_scanline`
-/// can put the session payload under a session-keyed coordinate and the
-/// (distinct) global payload pathless (comb-model-correction plan Task 1).
-pub struct CombSource {
+/// One daemon answer, read raw: the data at `key` from `path`, `None` on a
+/// miss or any failure. For the natives' reads, which need no template.
+pub fn read(fetch: &mut dyn Fetch, key: &str, path: Option<&str>) -> Option<Value> {
+    fetch.get(key, path, false, WAIT).ok()??.data
+}
+
+// ─── Daemon ─────────────────────────────────────────────────────────────────
+
+/// The beachcomber daemon, over one session for the whole render.
+pub struct Daemon {
     session: Option<Session>,
-    path: Option<String>,
-    logged: HashSet<String>,
-    connect_error: Option<CombError>,
+    /// Why there is no session, for the debug line.
+    down: Option<String>,
 }
 
-impl CombSource {
-    /// Opens a beachcomber session, or leaves this source unavailable if
-    /// one can't be opened (no daemon, and none could be started).
-    pub fn connect(path: Option<&Path>) -> Self {
+impl Daemon {
+    /// Opens the render's session, starting the daemon if none is running;
+    /// unavailable when neither works.
+    pub fn connect() -> Self {
         let client = Client::with_config(ClientConfig {
-            timeout: Duration::from_millis(50),
+            timeout: TIMEOUT,
             auto_start: true,
+            exec: EXEC,
         });
-        let (session, connect_error) = match client.session() {
-            Ok(session) => (Some(session), None),
-            Err(e) => (None, Some(e)),
-        };
-        Self {
-            session,
-            path: path.map(|p| p.to_string_lossy().into_owned()),
-            logged: HashSet::new(),
-            connect_error,
+        match client.session() {
+            Ok(session) => Self {
+                session: Some(session),
+                down: None,
+            },
+            Err(e) => Self {
+                session: None,
+                down: Some(e.to_string()),
+            },
         }
     }
 
-    /// The error from a failed connect attempt — `None` when connected. Used
-    /// for the `comb: connect ok|unavailable (<cause>)` debug line (Task 9);
-    /// there is only one constructor, so this is `None` iff [`Self::available`]
-    /// is `true`.
-    pub fn connect_error(&self) -> Option<&CombError> {
-        self.connect_error.as_ref()
+    /// Why the daemon is unavailable; `None` while the session is open.
+    pub fn down(&self) -> Option<&str> {
+        self.down.as_deref()
     }
 }
 
-impl Source for CombSource {
-    fn put(
+impl Fetch for Daemon {
+    fn get(
         &mut self,
         key: &str,
-        data: serde_json::Value,
-        ttl: Option<&str>,
         path: Option<&str>,
-    ) -> bool {
+        force: bool,
+        wait: Wait,
+    ) -> Result<Option<Got>, FetchError> {
+        let Some(session) = self.session.as_mut() else {
+            return Err(FetchError::Transport(CombError::DaemonNotRunning));
+        };
+        let answer = Fetch::get(session, key, path, force, wait);
+        if let Err(FetchError::Transport(e)) = &answer {
+            debug_log!("comb: get {key}: {e} — closing the session for this render");
+            self.down = Some(e.to_string());
+            self.session = None;
+        }
+        answer
+    }
+
+    fn memo(&mut self, write: &MemoWrite) -> Result<(), FetchError> {
+        let Some(session) = self.session.as_mut() else {
+            return Err(FetchError::Transport(CombError::DaemonNotRunning));
+        };
+        Fetch::memo(session, write)
+    }
+}
+
+impl Store for Daemon {
+    fn put(&mut self, key: &str, data: Value, ttl: Option<&str>, path: Option<&str>) -> bool {
         let Some(session) = self.session.as_mut() else {
             return false;
         };
@@ -147,168 +160,262 @@ impl Source for CombSource {
             }
         }
     }
-
-    fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch) {
-        let Some(session) = self.session.as_mut() else {
-            return (None, Fetch::Unavailable);
-        };
-        match session.get(key, self.path.as_deref()) {
-            Ok(CombResult::Hit {
-                data,
-                age_ms,
-                stale,
-            }) => (
-                Some(data.as_value().clone()),
-                Fetch::Hit {
-                    stale,
-                    age_ms: age_ms as u64,
-                },
-            ),
-            Ok(CombResult::Miss) => (None, Fetch::Miss),
-            Err(e) => {
-                if self.logged.insert(key.to_string()) {
-                    debug_log!("comb: get {key}: {e}");
-                }
-                (None, fetch_of_error(&e))
-            }
-        }
-    }
-
-    fn available(&self) -> bool {
-        self.session.is_some()
-    }
 }
 
-// ─── MapSource ───────────────────────────────────────────────────────────────
+// ─── Memo ───────────────────────────────────────────────────────────────────
 
-/// A `Source` backed by an in-memory map (`provider` → its JSON object).
-/// Used by tests and by plugin widgets that carry inline data rather than a
-/// comb round-trip. Always available.
-#[derive(Default)]
-pub struct MapSource {
-    pub data: serde_json::Map<String, serde_json::Value>,
-    /// Every `put` this source has received, in call order, as
-    /// `(key, data, path)` — lets a test assert both of
-    /// `collect::publish_scanline`'s puts happened, each with its own
-    /// payload (session-filtered at the session-keyed path, global-filtered
-    /// pathless — comb-model-correction plan Task 1).
-    pub puts: Vec<(String, serde_json::Value, Option<String>)>,
-}
+/// The answer to one `(key, path)`, kept for the render: a node, or the
+/// daemon's refusal of the key.
+type Answer = Result<Option<Got>, String>;
 
-impl MapSource {
-    /// A `MapSource` with a single provider's value pre-populated.
-    pub fn with(provider: &str, value: serde_json::Value) -> Self {
-        let mut data = serde_json::Map::new();
-        data.insert(provider.to_string(), value);
-        Self {
-            data,
-            puts: Vec::new(),
-        }
-    }
-
-    /// Replaces `provider`'s stored object.
-    pub fn insert(&mut self, provider: &str, value: serde_json::Value) {
-        self.data.insert(provider.to_string(), value);
-    }
-}
-
-impl Source for MapSource {
-    fn put(
-        &mut self,
-        key: &str,
-        data: serde_json::Value,
-        _ttl: Option<&str>,
-        path: Option<&str>,
-    ) -> bool {
-        self.puts
-            .push((key.to_string(), data.clone(), path.map(str::to_string)));
-        self.insert(key, data);
-        true
-    }
-
-    /// Walks `key` as a dotted path into the stored provider object: the
-    /// first segment selects the provider, remaining segments walk nested
-    /// object fields. A provider-only key (no dot) returns the provider's
-    /// whole value as a hit — the same shape `CombSource` returns for a
-    /// providers-only comb query.
-    fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch) {
-        let mut segments = key.split('.');
-        let Some(provider) = segments.next() else {
-            return (None, Fetch::Miss);
-        };
-        let Some(mut value) = self.data.get(provider) else {
-            return (None, Fetch::Miss);
-        };
-        for segment in segments {
-            let Some(next) = value.as_object().and_then(|o| o.get(segment)) else {
-                return (None, Fetch::Miss);
-            };
-            value = next;
-        }
-        (
-            Some(value.clone()),
-            Fetch::Hit {
-                stale: false,
-                age_ms: 0,
-            },
-        )
-    }
-
-    fn available(&self) -> bool {
-        true
-    }
-}
-
-// ─── CachedSource ────────────────────────────────────────────────────────────
-
-/// A `Source` that memoises each distinct key's `get` result — hit, miss, or
-/// unavailable alike — for as long as this wrapper lives. A single render
-/// pass may ask for the same key more than once (a virtual field's own
-/// expression re-deriving a ref another `<text>` node already fetched, or
-/// two nodes referencing the same provider field); this turns every repeat
-/// into a map lookup instead of a second round trip to `inner`.
+/// Every daemon answer of one render, each asked for once. A transport
+/// failure is not an answer and is not kept ([`Daemon`] closes its session
+/// on one, so asking again costs nothing). A provider's data is sanitised on
+/// the way in, as everything that enters a template is: a filter counts
+/// visible characters, and no escape sequence reaches a widget from data. A
+/// facet's (`p:template`, `p:macro`) is configuration, and kept as written.
 ///
-/// `put` passes straight through and does not invalidate the cache: a
-/// `put`/`render` pass never interleaves — every `put` for a render happens
-/// before that render's `get`s start — so there is nothing to invalidate.
-/// `main.rs` wraps the render's `CombSource` in one of these
-/// (`CombBinder.source` is `&mut dyn Source` — the wrapping is the caller's
-/// job, not `bind.rs`'s).
-pub struct CachedSource<'a> {
-    inner: &'a mut dyn Source,
-    cache: HashMap<String, (Option<serde_json::Value>, Fetch)>,
+/// `force` is never set by scanline and `wait` is [`WAIT`] throughout, so
+/// the memo is keyed by key and path alone.
+pub struct Memo<F> {
+    inner: F,
+    answers: HashMap<(String, Option<String>), Answer>,
 }
 
-impl<'a> CachedSource<'a> {
-    pub fn new(inner: &'a mut dyn Source) -> Self {
+impl<F: Fetch> Memo<F> {
+    pub fn new(inner: F) -> Self {
         Self {
             inner,
-            cache: HashMap::new(),
+            answers: HashMap::new(),
         }
+    }
+
+    /// The fetch this memo reads through.
+    pub fn inner(&self) -> &F {
+        &self.inner
+    }
+
+    /// How many distinct `(key, path)` pairs the render asked for.
+    pub fn asked(&self) -> usize {
+        self.answers.len()
     }
 }
 
-impl Source for CachedSource<'_> {
-    fn put(
+impl<F: Fetch> Fetch for Memo<F> {
+    fn get(
         &mut self,
         key: &str,
-        data: serde_json::Value,
-        ttl: Option<&str>,
         path: Option<&str>,
-    ) -> bool {
+        force: bool,
+        wait: Wait,
+    ) -> Result<Option<Got>, FetchError> {
+        let at = (key.to_string(), path.map(str::to_string));
+        if let Some(answer) = self.answers.get(&at) {
+            return answer.clone().map_err(FetchError::Rejected);
+        }
+        let facet = key::head_of(key).contains(':');
+        let answer = match self.inner.get(key, path, force, wait) {
+            Ok(got) if !facet => Ok(got.map(|got| Got {
+                data: got.data.map(sanitize_value),
+                ..got
+            })),
+            Ok(got) => Ok(got),
+            Err(FetchError::Rejected(why)) => Err(why),
+            Err(transport) => return Err(transport),
+        };
+        self.answers.insert(at, answer.clone());
+        answer.map_err(FetchError::Rejected)
+    }
+
+    fn memo(&mut self, write: &MemoWrite) -> Result<(), FetchError> {
+        self.inner.memo(write)
+    }
+}
+
+impl<F: Store> Store for Memo<F> {
+    fn put(&mut self, key: &str, data: Value, ttl: Option<&str>, path: Option<&str>) -> bool {
         self.inner.put(key, data, ttl, path)
     }
+}
 
-    fn get(&mut self, key: &str) -> (Option<serde_json::Value>, Fetch) {
-        if let Some(cached) = self.cache.get(key) {
-            return cached.clone();
+/// Every string in `value`, text-sanitised.
+pub fn sanitize_value(value: Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(ansi::sanitize_text(&s)),
+        Value::Array(items) => Value::Array(items.into_iter().map(sanitize_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, sanitize_value(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+// ─── MapDaemon ──────────────────────────────────────────────────────────────
+
+/// A daemon held in memory, for tests: each provider's data, template tree
+/// and macro libraries, answered as the daemon answers (the same tree at
+/// every path), and every put recorded.
+#[derive(Default)]
+pub struct MapDaemon {
+    /// Each provider's data. A `null` is absent, as in the daemon.
+    pub data: Map<String, Value>,
+    /// Each provider's template tree (`[client.providers.<p>] template.*`).
+    pub templates: Map<String, Value>,
+    /// Each provider's macro libraries (`[client.providers.<p>] macro.*`).
+    pub macros: Map<String, Value>,
+    /// Every put, in call order: `(key, data, path)`.
+    pub puts: Vec<(String, Value, Option<String>)>,
+    /// Every get, in call order.
+    pub gets: Vec<String>,
+    /// Every memo written back, in call order.
+    pub memos: Vec<MemoWrite>,
+}
+
+impl MapDaemon {
+    /// A daemon holding one provider's data.
+    pub fn with(provider: &str, data: Value) -> Self {
+        let mut daemon = Self::default();
+        daemon.data.insert(provider.to_string(), data);
+        daemon
+    }
+}
+
+impl Fetch for MapDaemon {
+    fn get(
+        &mut self,
+        key: &str,
+        _path: Option<&str>,
+        _force: bool,
+        _wait: Wait,
+    ) -> Result<Option<Got>, FetchError> {
+        self.gets.push(key.to_string());
+        let (head, address) = key::split_key(key).map_err(FetchError::Rejected)?;
+        let segments: Vec<String> = key::segments(&address)
+            .into_iter()
+            .map(|s| s.into_owned())
+            .collect();
+        let (provider, facet) = head.split_once(':').unwrap_or((head, ""));
+        let (data, template, rest) = match facet {
+            "template" => (
+                walk_data(self.templates.get(provider), &segments),
+                None,
+                None,
+            ),
+            "macro" => (walk_data(self.macros.get(provider), &segments), None, None),
+            "" => {
+                let (template, rest) = walk_template(self.templates.get(provider), &segments);
+                (
+                    walk_data(self.data.get(provider), &segments),
+                    template,
+                    rest,
+                )
+            }
+            other => return Err(FetchError::Rejected(format!("no facet :{other} here"))),
+        };
+        if data.is_none() && template.is_none() {
+            return Ok(None);
         }
-        let result = self.inner.get(key);
-        self.cache.insert(key.to_string(), result.clone());
-        result
+        let age_ms = data.as_ref().map(|_| 0);
+        Ok(Some(Got {
+            data,
+            template,
+            rest,
+            memo: None,
+            age_ms,
+            stale: age_ms.map(|_| false),
+        }))
     }
 
-    fn available(&self) -> bool {
-        self.inner.available()
+    fn memo(&mut self, write: &MemoWrite) -> Result<(), FetchError> {
+        self.memos.push(write.clone());
+        Ok(())
+    }
+}
+
+impl Store for MapDaemon {
+    fn put(&mut self, key: &str, data: Value, _ttl: Option<&str>, path: Option<&str>) -> bool {
+        self.puts
+            .push((key.to_string(), data.clone(), path.map(str::to_string)));
+        self.data.insert(key.to_string(), data);
+        true
+    }
+}
+
+/// No daemon at all: every read is a transport failure, every put fails.
+pub struct NoDaemon;
+
+impl Fetch for NoDaemon {
+    fn get(
+        &mut self,
+        _: &str,
+        _: Option<&str>,
+        _: bool,
+        _: Wait,
+    ) -> Result<Option<Got>, FetchError> {
+        Err(FetchError::Transport(CombError::DaemonNotRunning))
+    }
+
+    fn memo(&mut self, _: &MemoWrite) -> Result<(), FetchError> {
+        Err(FetchError::Transport(CombError::DaemonNotRunning))
+    }
+}
+
+impl Store for NoDaemon {
+    fn put(&mut self, _: &str, _: Value, _: Option<&str>, _: Option<&str>) -> bool {
+        false
+    }
+}
+
+/// The data at `segments` below `v`: `null` is absent, at any depth.
+pub fn walk_data(v: Option<&Value>, segments: &[String]) -> Option<Value> {
+    let mut v = v?;
+    for s in segments {
+        v = match v {
+            Value::Object(m) => m.get(s)?,
+            Value::Array(a) => a.get(key::array_index(s, a.len())?)?,
+            _ => return None,
+        };
+    }
+    without_nulls(v)
+}
+
+/// The template in effect at `segments` below a template tree: the node
+/// there, or the string leaf met on the way with the address left over.
+pub fn walk_template(tree: Option<&Value>, segments: &[String]) -> (Option<Value>, Option<String>) {
+    let Some(mut v) = tree else {
+        return (None, None);
+    };
+    for (i, s) in segments.iter().enumerate() {
+        match v {
+            Value::Object(m) => match m.get(s) {
+                Some(next) => v = next,
+                None => return (None, None),
+            },
+            Value::String(_) => {
+                return (Some(v.clone()), Some(key::format_address(&segments[i..])));
+            }
+            _ => return (None, None),
+        }
+    }
+    match v {
+        Value::String(_) | Value::Object(_) => (Some(v.clone()), None),
+        _ => (None, None),
+    }
+}
+
+/// `v` as the daemon serves data: `null` is absent, so it is dropped from
+/// objects and arrays, and a `null` itself is nothing.
+pub fn without_nulls(v: &Value) -> Option<Value> {
+    match v {
+        Value::Null => None,
+        Value::Object(m) => Some(Value::Object(
+            m.iter()
+                .filter_map(|(k, v)| without_nulls(v).map(|v| (k.clone(), v)))
+                .collect(),
+        )),
+        Value::Array(a) => Some(Value::Array(a.iter().filter_map(without_nulls).collect())),
+        other => Some(other.clone()),
     }
 }

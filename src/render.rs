@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::bind::{Binder, DeferredOutcome, MissRecord, Origin, WidgetMeta, bind};
-use crate::comb::Fetch;
+use crate::comb::Lookup;
 use crate::grid::CellGrid;
 use crate::layout::{LayoutError, Solved, solve};
 use crate::markup::{MarkupError, NodeKind, parse_layout};
@@ -220,12 +220,11 @@ pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
         (cascade1.tree, solved1, false)
     };
 
-    // The width-deferred pass (spec §3.1): every `<widget>` whose virtual
-    // field references `widget.width` bound a flexible placeholder before
-    // the cascade, since bind runs before any solve. Now that the *final*
-    // solve is in — after tier 2, if tier 2 ran — each one is evaluated with
-    // its solved content width bound and the result replaces its placeholder
-    // in the map. Once, never a loop: same cap philosophy as tier 2, and
+    // The deferred pass: every `<widget>` with a template bound a
+    // placeholder before the cascade, since bind runs before any solve. Now
+    // that the *final* solve is in — after tier 2, if tier 2 ran — each one
+    // is drawn at its solved content width and replaces its placeholder in
+    // the map. Once, never a loop: same cap philosophy as tier 2, and
     // nothing downstream of paint can feed a width back in.
     //
     // A `display: none` node is skipped: it has no rect to render into,
@@ -233,19 +232,16 @@ pub fn render(input: &mut RenderInput) -> Result<RenderOutput, LoadError> {
     // process (and fail loudly) must not run for a widget nobody can see.
     let t_deferred = Instant::now();
     let mut deferred_fallbacks: HashSet<usize> = HashSet::new();
-    for (idx, provider, field) in &deferred {
+    for (idx, src) in &deferred {
         let styled = &tree.nodes[*idx];
         if styled.layout.display == crate::style::value::Display::None {
             continue;
         }
         let width = solved.content[*idx].w;
-        match input.binder.resolve_deferred(
-            provider,
-            field,
-            width,
-            styled.node.line,
-            styled.node.col,
-        )? {
+        match input
+            .binder
+            .resolve_deferred(src, width, styled.node.line, styled.node.col)?
+        {
             DeferredOutcome::Evaluated(widget) => {
                 widget_map.insert(*idx, widget);
             }
@@ -310,42 +306,41 @@ fn build_widget_map(tree: &StyledTree, boxes: &mut [Option<Box<dyn Widget>>]) ->
 /// regardless of `fetch` — that's where the value came from, comb or not);
 /// otherwise `comb-{hit,stale,miss}` from `fetch`, or `unavailable` when the
 /// source itself couldn't be reached.
-fn source_field(origin: Origin, fetch: &Fetch) -> &'static str {
+fn source_field(origin: Origin, lookup: &Lookup) -> &'static str {
     match origin {
         Origin::Fallback => "fallback",
-        Origin::Comb => match fetch {
-            Fetch::Hit { stale: false, .. } => "comb-hit",
-            Fetch::Hit { stale: true, .. } => "comb-stale",
-            Fetch::Miss => "comb-miss",
-            Fetch::Unavailable => "unavailable",
+        Origin::Comb => match lookup {
+            Lookup::Hit { stale: false, .. } => "comb-hit",
+            Lookup::Hit { stale: true, .. } => "comb-stale",
+            Lookup::Miss => "comb-miss",
+            Lookup::Unavailable => "unavailable",
         },
     }
 }
 
 /// `comb_probe=` per spec §6: the debug-only native probe result, distinct
 /// from `source=` (which stays `fallback` regardless).
-fn probe_field(fetch: &Fetch) -> &'static str {
-    match fetch {
-        Fetch::Hit { stale: false, .. } => "hit",
-        Fetch::Hit { stale: true, .. } => "stale",
-        Fetch::Miss => "miss",
-        Fetch::Unavailable => "unavailable",
+fn probe_field(lookup: &Lookup) -> &'static str {
+    match lookup {
+        Lookup::Hit { stale: false, .. } => "hit",
+        Lookup::Hit { stale: true, .. } => "stale",
+        Lookup::Miss => "miss",
+        Lookup::Unavailable => "unavailable",
     }
 }
 
 /// One `debug_log!` line per `<widget>` node, per spec §7's shape: source
 /// resolved (and from where), measure result, rect assigned, cells painted,
-/// and error status. A widget with a slot reads its `kind`/`origin`/`fetch`
+/// and error status. A widget with a slot reads its `kind`/`origin`/`lookup`
 /// from `metas` (indexed by slot); a collapsed widget reads its
-/// `origin`/`fetch` from `misses` (indexed by node index) instead — a
+/// `origin`/`lookup` from `misses` (indexed by node index) instead — a
 /// broken `<text>` template never reaches this line, since `bind` aborts
 /// the render with a positioned `MarkupError` before `render` gets here.
 ///
 /// `deferred_fallbacks` (node indices) overrides both: a deferred node whose
-/// post-solve evaluation failed or evaluated empty (the uniform
-/// warn-and-fallback policy, operator decision 2026-09-03) was painted by
-/// its native, not by the widget its bind-time `WidgetMeta` describes, so
-/// reporting that meta's `comb-hit` would be a lie.
+/// template failed was painted by its native, not by the widget its
+/// bind-time `WidgetMeta` describes, so reporting that meta's `comb-hit`
+/// would be a lie.
 fn log_debug_lines(
     tree: &StyledTree,
     solved: &Solved,
@@ -362,14 +357,14 @@ fn log_debug_lines(
         return;
     }
 
-    let miss_by_node: HashMap<usize, (Origin, Fetch)> = misses
+    let miss_by_node: HashMap<usize, (Origin, Lookup)> = misses
         .iter()
         // `_src` goes unused here — this per-widget debug line already has
         // the `src` off the markup node itself (`node.node.src`, below).
         // `MissRecord` still carries its own copy because `bind_test.rs`
         // asserts on it directly, and a future debug line elsewhere might
         // want it without re-deriving it from the tree.
-        .map(|(idx, _src, origin, fetch)| (*idx, (*origin, fetch.clone())))
+        .map(|(idx, _src, origin, lookup)| (*idx, (*origin, lookup.clone())))
         .collect();
 
     for (idx, node) in tree.nodes.iter().enumerate() {
@@ -400,7 +395,7 @@ fn log_debug_lines(
                 if let Some(p) = &meta.probe {
                     probe = format!(" comb_probe={}", probe_field(p));
                 }
-                (source_field(meta.origin, &meta.fetch), "none")
+                (source_field(meta.origin, &meta.lookup), "none")
             }
             None => {
                 // Downgraded from an `.expect(...)`: `bind_widget` always
@@ -409,11 +404,11 @@ fn log_debug_lines(
                 // invariant break, not something a user action can trigger.
                 // Degrade to a wrong-but-harmless debug line instead of
                 // panicking the whole render over it.
-                let (origin, fetch) = miss_by_node
+                let (origin, lookup) = miss_by_node
                     .get(&idx)
                     .cloned()
-                    .unwrap_or((Origin::Comb, Fetch::Unavailable));
-                (source_field(origin, &fetch), "miss")
+                    .unwrap_or((Origin::Comb, Lookup::Unavailable));
+                (source_field(origin, &lookup), "miss")
             }
         };
 

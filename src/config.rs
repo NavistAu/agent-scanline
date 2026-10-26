@@ -184,11 +184,12 @@ impl Default for ColorConfig {
 }
 
 impl ColorConfig {
-    /// Threshold color for bar fill: green < 50%, orange 50–80%, red > 80%.
+    /// Threshold color for bar fill: green below 50%, orange below 80%, red
+    /// from 80% — the `ramp([50, 80], …)` the templates colour with.
     pub fn threshold(&self, pct: f64) -> Rgb {
         if pct < 50.0 {
             self.green
-        } else if pct <= 80.0 {
+        } else if pct < 80.0 {
             self.orange
         } else {
             self.red
@@ -337,54 +338,26 @@ pub fn session_color_defaults(color: Rgb) -> Vec<(String, String)> {
 
 // ─── scanline.theme (put payload) ────────────────────────────────────────────
 
-/// The `scanline.theme` object `collect::put_payload` builds and
-/// `collect::global_payload` routes to the global put (spec §3.3's
-/// `scanline.theme.<colour>` refs, plan Task 7): the eleven `[colors]`
-/// palette values plus the session colour pair, each as a `#rrggbb` string.
-/// Field names are the same snake_case names [`ColorConfig`] and
-/// [`PALETTE_VAR_NAMES`] use (minus the `--` prefix and its dashes), so a
-/// generated expression can address them by plain dotted attribute access
-/// (`scanline.theme.bar_empty`) with no bracket syntax. Config-default only
-/// by design (spec §3.3): this is `[colors]` as loaded, not the cascade's
-/// resolved custom properties — a per-node CSS palette override deliberately
-/// does not flow in.
+/// The per-session half of `scanline.theme`, put every render (as
+/// `#rrggbb` strings) beside the palette half, which is configuration: the
+/// drop-in's `[client.providers.scanline.template.theme]`, generated from
+/// `[colors]`. A read of `scanline.theme` merges the two. Config-default
+/// only by design: a per-node CSS palette override never flows into a
+/// template.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct Theme {
-    pub green: String,
-    pub yellow: String,
-    pub orange: String,
-    pub red: String,
-    pub blue: String,
-    pub purple: String,
-    pub cyan: String,
-    pub dir: String,
-    pub bar_empty: String,
-    pub bar_dark_fg: String,
-    pub bar_label_fg: String,
+pub struct SessionTheme {
     pub session_color: String,
     pub session_color_dim: String,
 }
 
-impl Theme {
-    /// Builds the theme object from `colors` (`[colors]`, [`ColorConfig`])
-    /// and the render's resolved session colour — the same [`dim_rgb`](crate::color::dim_rgb)
-    /// halving [`session_color_defaults`] uses for `--session-color-dim`.
-    pub fn new(colors: &ColorConfig, session_color: Rgb) -> Self {
-        let dim = crate::color::dim_rgb(session_color);
+impl SessionTheme {
+    /// The render's resolved session colour and its dim — the same
+    /// [`dim_rgb`](crate::color::dim_rgb) halving [`session_color_defaults`]
+    /// uses for `--session-color-dim`.
+    pub fn new(session_color: Rgb) -> Self {
         Self {
-            green: colors.green.to_hex(),
-            yellow: colors.yellow.to_hex(),
-            orange: colors.orange.to_hex(),
-            red: colors.red.to_hex(),
-            blue: colors.blue.to_hex(),
-            purple: colors.purple.to_hex(),
-            cyan: colors.cyan.to_hex(),
-            dir: colors.dir.to_hex(),
-            bar_empty: colors.bar_empty.to_hex(),
-            bar_dark_fg: colors.bar_dark_fg.to_hex(),
-            bar_label_fg: colors.bar_label_fg.to_hex(),
             session_color: session_color.to_hex(),
-            session_color_dim: dim.to_hex(),
+            session_color_dim: crate::color::dim_rgb(session_color).to_hex(),
         }
     }
 }

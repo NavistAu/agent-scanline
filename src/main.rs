@@ -1,16 +1,16 @@
 use std::io::Read;
-use std::time::Instant;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use claude_scanline::{
     bind::CombBinder,
     collect,
-    comb::{CachedSource, CombSource},
-    comb_config, config, debug_log,
+    comb::{self, Daemon, Memo},
+    config, debug_log,
     layout::{statusline_width, terminal_width},
     materialise,
     render::{RenderInput, SourceFile, render},
     stdin,
-    template::TemplateEngine,
+    template::Templates,
 };
 
 const USAGE: &str = "\
@@ -29,21 +29,18 @@ renderers with no scanline-specific inputs (no stdin/config/cache) — run
 `claude-scanline render <cmd> --help` for a command's flags.
 ";
 
-/// Resyncs materialise's generated `10-scanline.toml` (virtual-field
-/// defaults, plus a `gitstats` stanza, Task 3) *before* comb is contacted:
-/// writing the file makes beachcomber restart itself (its `config_watch`
-/// self-supervision), which would drop a session opened before it and
-/// discard a `put` made on that session — doing the file write first means
-/// only the render that changes the generated content pays the reconnect
-/// backoff, and its `put` lands on the new daemon. A no-op (one debug line)
-/// when `$HOME`/XDG can't resolve a cache dir for the resync state.
-fn resync_materialise() {
+/// Resyncs materialise's generated `10-scanline.toml` when anything it is
+/// generated from has moved. The daemon reloads a changed drop-in in place,
+/// and puts survive the reload, so this needs no ordering against the
+/// connection. A no-op (one debug line) when `$HOME`/XDG can't resolve a
+/// cache dir for the resync state.
+fn resync_materialise(colors: &config::ColorConfig) {
     let Some(state_path) = materialise::state_path() else {
         debug_log!("materialise: disabled (no home)");
         return;
     };
     let mut state = materialise::load_state(&state_path);
-    let outcome = materialise::resync_if_needed(&mut state, &state_path);
+    let outcome = materialise::resync_if_needed(&mut state, &state_path, colors);
     if outcome.ran {
         let file_status = if outcome.wrote {
             "file written"
@@ -144,36 +141,30 @@ fn main() {
         }
     };
 
-    let values = collect::collect(&data, &config);
-
-    // Step 1: resync materialise's generated conf.d file *before* comb is
-    // contacted — see `resync_materialise`'s doc for why the ordering
-    // matters.
+    // Step 1: the drop-in the widgets render from.
     let t_resync = Instant::now();
-    resync_materialise();
+    resync_materialise(&config.colors);
     let resync_us = t_resync.elapsed().as_micros();
 
-    // Step 2: publish scanline.* for comb templates (spec §6). The locus
-    // root is the activity locus `collect` already resolved into
-    // `workspace.project_root` (raw path, not the display form); no locus
-    // means an empty string.
-    let locus_root = (!values.workspace.project_root.is_empty())
-        .then(|| std::path::Path::new(&values.workspace.project_root));
-    let mut comb_source = CombSource::connect(locus_root);
-    match comb_source.connect_error() {
+    // Step 2: one session for the render, and the memo every read of the
+    // render goes through — the natives' and the templates' alike.
+    let mut comb = Memo::new(Daemon::connect());
+    match comb.inner().down() {
         None => debug_log!("comb: connect ok"),
         Some(e) => debug_log!("comb: connect unavailable ({e})"),
     }
-    let local = collect::put_payload(&values, &input, &config);
-    let session_payload = collect::session_payload(&local);
-    let global_payload = collect::global_payload(&local);
+
+    let values = collect::collect(&data, &config, &mut comb);
+
+    // Step 3: publish scanline.* — the session's facts at the locus root,
+    // the global ones to the global entry.
+    let payload = collect::put_payload(&values, &input);
     let t_put = Instant::now();
     let (put_session_ok, put_global_ok) = collect::publish_scanline(
-        &mut comb_source,
-        &session_payload,
-        &global_payload,
-        &values.workspace.project_root,
-        &values.session.id,
+        &mut comb,
+        &collect::session_payload(&payload),
+        &collect::global_payload(&payload),
+        &values.workspace.root,
     );
     let put_us = t_put.elapsed().as_micros();
     debug_log!(
@@ -182,15 +173,18 @@ fn main() {
         if put_global_ok { "ok" } else { "failed" }
     );
 
-    let mut source = CachedSource::new(&mut comb_source);
-
-    // Step 3. Every virtual-field failure now warns and falls through
-    // uniformly (operator decision 2026-09-03), so no provenance tracking
-    // is needed here any more — the plain reader is enough.
-    let templates = TemplateEngine::new(
-        comb_config::user_virtual_fields(),
+    // Step 4: the templates, on the render's clock — the one the natives
+    // read.
+    let t_templates = Instant::now();
+    let mut templates = Templates::new(
+        &mut comb,
+        &payload,
+        &values.workspace.root,
         std::env::vars().collect(),
+        UNIX_EPOCH + Duration::from_secs(values.now),
+        comb::EXEC,
     );
+    let templates_us = t_templates.elapsed().as_micros();
 
     let sources = config::load_layout_sources();
     // Claude Code sets $COLUMNS to the full pane width but insets the
@@ -200,12 +194,10 @@ fn main() {
     let mut defaults = config.custom_defaults();
     defaults.extend(config::session_color_defaults(values.session.color));
 
-    // Step 4.
+    // Step 5.
     let mut binder = CombBinder {
         values: &values,
-        local,
-        source: &mut source,
-        templates: &templates,
+        templates: &mut templates,
     };
     let mut render_input = RenderInput {
         layout_src: sources.layout.as_ref(),
@@ -215,11 +207,14 @@ fn main() {
         binder: &mut binder,
     };
 
-    debug_log!("main: resync={resync_us}µs put={put_us}µs");
+    debug_log!("main: resync={resync_us}µs put={put_us}µs templates={templates_us}µs");
+
+    let rendered = render(&mut render_input);
+    debug_log!("comb: {} distinct reads this render", comb.asked());
 
     // Claude Code counts each `println!` as a separate status row, so every
     // row is printed on its own — never joined with an embedded `\n`.
-    match render(&mut render_input) {
+    match rendered {
         Ok(out) => {
             for row in out.rows {
                 println!("{row}");

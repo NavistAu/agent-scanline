@@ -13,12 +13,12 @@ use claude_scanline::ansi::parse_rows;
 use claude_scanline::bind::{CombBinder, NativeBinder};
 use claude_scanline::collect;
 use claude_scanline::color::{Rgb, visible_width};
-use claude_scanline::comb::{MapSource, Source};
+use claude_scanline::comb::{MapDaemon, Memo};
 use claude_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
 use claude_scanline::grid::Cell;
 use claude_scanline::layout::statusline_width;
 use claude_scanline::render::{RenderInput, render};
-use claude_scanline::template::TemplateEngine;
+use claude_scanline::template::Templates;
 use claude_scanline::values::ScanlineValues;
 
 /// `$COLUMNS` values Task 0's `capture.sh` swept — the root width the engine
@@ -367,7 +367,7 @@ fn missing_plan3_fields_deserialize_to_defaults() {
             "project_root": "/tmp/x", "path": "/tmp/x", "subdir": "", "in_worktree": false,
             "lines_added": 0, "lines_removed": 0, "active_tool": null, "running_agents": 0
         },
-        "api_status": { "components": [], "incidents": [] },
+        "api_status": { "status": {}, "incidents": [] },
         "vim_mode": null,
         "messages": []
     }"##;
@@ -419,7 +419,7 @@ fn every_row_is_exactly_root_width() {
 //
 // Everything below binds the spec §4 example layout/stylesheet
 // (tests/golden/comb-layout.html, tests/golden/comb-style.css) through a
-// real `CombBinder` over a frozen `MapSource` (tests/golden/comb_fixture.json)
+// real `CombBinder` over a frozen map daemon (tests/golden/comb_fixture.json)
 // instead of the `NativeBinder` the tests above use — the pipeline plan 2
 // actually wired into `main.rs` (Task 9), exercised end to end.
 //
@@ -445,45 +445,46 @@ fn comb_path(width: usize) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/comb/w{width}.ans"))
 }
 
-/// A `MapSource` seeded from `tests/golden/comb_fixture.json`'s top-level
-/// providers.
-fn comb_fixture_source() -> MapSource {
+/// A daemon holding the data of `tests/golden/comb_fixture.json`'s top-level
+/// providers, and no templates.
+fn comb_fixture_daemon() -> MapDaemon {
     let path = comb_fixture_path();
     let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
     let value: serde_json::Value =
         serde_json::from_str(&raw).unwrap_or_else(|e| panic!("parse {path:?}: {e}"));
-    let data = value
-        .as_object()
-        .unwrap_or_else(|| panic!("{path:?} must be a JSON object"))
-        .clone();
-    MapSource {
-        data,
-        puts: Vec::new(),
+    MapDaemon {
+        data: value
+            .as_object()
+            .unwrap_or_else(|| panic!("{path:?} must be a JSON object"))
+            .clone(),
+        ..MapDaemon::default()
     }
 }
 
-fn empty_templates() -> TemplateEngine {
-    TemplateEngine::new(Vec::new(), std::collections::HashMap::new())
-}
-
 /// Renders `layout_src`/`style_src` at `width` through a `CombBinder` over
-/// `source` — the same shape `main.rs` builds each render, minus the
+/// `daemon` — the same shape `main.rs` builds each render, minus the
 /// resync/connect machinery.
 fn render_comb_rows(
     layout_src: &str,
     style_src: &str,
-    source: &mut dyn Source,
+    daemon: MapDaemon,
     width: usize,
 ) -> Vec<String> {
     let values = fixture_values();
-    let local = collect::put_payload(&values, "raw-stdin-placeholder", &AppConfig::default());
-    let templates = empty_templates();
+    let payload = collect::put_payload(&values, "raw-stdin-placeholder");
+    let mut comb = Memo::new(daemon);
+    let mut templates = Templates::new(
+        &mut comb,
+        &payload,
+        "/repo",
+        std::collections::HashMap::new(),
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(values.now),
+        false,
+    );
     let defaults = default_defaults(values.session.color);
     let mut binder = CombBinder {
         values: &values,
-        local,
-        source,
-        templates: &templates,
+        templates: &mut templates,
     };
     let mut input = RenderInput {
         layout_src,
@@ -503,8 +504,7 @@ fn comb_pipeline_self_snapshot_across_eight_widths() {
 
     for width in WIDTHS {
         let root_width = statusline_width(width);
-        let mut source = comb_fixture_source();
-        let rows = render_comb_rows(&layout_src, &style_src, &mut source, root_width);
+        let rows = render_comb_rows(&layout_src, &style_src, comb_fixture_daemon(), root_width);
         let joined = rows.join("\n") + "\n";
         let path = comb_path(width);
 
@@ -539,8 +539,7 @@ fn comb_pipeline_every_row_is_exactly_root_width() {
     let style_src = std::fs::read_to_string(comb_style_path()).expect("read comb-style.css");
 
     for width in 40..=300usize {
-        let mut source = comb_fixture_source();
-        let rows = render_comb_rows(&layout_src, &style_src, &mut source, width);
+        let rows = render_comb_rows(&layout_src, &style_src, comb_fixture_daemon(), width);
         for row in &rows {
             assert_eq!(visible_width(row), width, "width {width}: row {row:?}");
         }

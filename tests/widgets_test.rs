@@ -1494,6 +1494,89 @@ fn paint_bar_fills_canvas_width_even_with_short_text() {
     }
 }
 
+/// A marker on either column of a wide character keeps the row its width,
+/// as comb's `bar()` draws it: the marker takes its column, a space the
+/// other, and everything after stays where it was.
+#[test]
+fn paint_bar_marker_on_a_wide_glyph_keeps_the_row_its_width() {
+    let palette = ColorConfig::default();
+    let row = |marker: usize| {
+        let mut grid = CellGrid::new(6, 1);
+        {
+            let mut canvas = Canvas::new(
+                &mut grid,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 6,
+                    h: 1,
+                },
+            );
+            paint_bar(
+                &mut canvas,
+                0,
+                &BarSpec {
+                    text: "a💭bcd",
+                    filled: 0,
+                    fill: Rgb(1, 2, 3),
+                    fill_from_right: false,
+                    marker: Some(marker),
+                    marker_char: '▏',
+                    marker_fg: None,
+                },
+                &palette,
+            );
+        }
+        row_text(&grid, 0)
+    };
+    assert_eq!(row(1), "a▏ bcd", "marker on the glyph's first column");
+    assert_eq!(row(2), "a ▏bcd", "marker on its second column");
+    assert_eq!(row(4), "a💭b▏d", "marker clear of it");
+}
+
+/// The fill colours by comb's `ramp([50, 80], …)`: red from exactly 80%.
+#[test]
+fn threshold_is_red_from_80() {
+    let palette = ColorConfig::default();
+    assert_eq!(palette.threshold(49.9), palette.green);
+    assert_eq!(palette.threshold(50.0), palette.orange);
+    assert_eq!(palette.threshold(79.9), palette.orange);
+    assert_eq!(palette.threshold(80.0), palette.red);
+}
+
+/// The time left reads as comb's `duration(floor="m")` writes it: a zero
+/// second unit is dropped.
+#[test]
+fn rate_time_left_drops_a_zero_part() {
+    let palette = ColorConfig::default();
+    let time_left = |resets_at: u64| {
+        let rate = RateValues {
+            seven_day: Some(WindowValues {
+                used_pct: 10.0,
+                resets_at,
+            }),
+            ..Default::default()
+        };
+        row_text(
+            &paint_into(&Rate7dWidget { rate, now: 0 }, 40, 1, &palette),
+            0,
+        )
+    };
+    assert!(
+        time_left(6 * 86_400).contains(" 6d "),
+        "{:?}",
+        time_left(6 * 86_400)
+    );
+    assert!(
+        time_left(3 * 3600).contains(" 3h "),
+        "{:?}",
+        time_left(3 * 3600)
+    );
+    assert!(time_left(3 * 3600 + 300).contains(" 3h5m "));
+    assert!(time_left(86_400 + 3600).contains(" 1d1h "));
+    assert!(time_left(59).contains(" 0m "));
+}
+
 // ─── rate ───────────────────────────────────────────────────────────────────
 // Ported from rate_limits_test.rs: dual_bar_normal/high_usage/zero_usage,
 // overage_bar_balance/spent/no_amount. format_time_remaining's own cases are
@@ -1758,9 +1841,9 @@ fn api_status_widget_sparkline_all_clear() {
 fn api_status_widget_sparkline_with_incidents() {
     let palette = ColorConfig::default();
     let incidents = vec![
-        serde_json::json!({"impact": "minor", "created_at": "1970-01-01T01:30:00Z", "resolved_at": "1970-01-01T01:30:00Z"}),
-        serde_json::json!({"impact": "major", "created_at": "1970-01-01T02:30:00Z", "resolved_at": "1970-01-01T02:30:00Z"}),
-        serde_json::json!({"impact": "critical", "created_at": "1970-01-01T03:30:00Z", "resolved_at": "1970-01-01T03:30:00Z"}),
+        incident("minor", Some(5_400), Some(5_400)),
+        incident("major", Some(9_000), Some(9_000)),
+        incident("critical", Some(12_600), Some(12_600)),
     ];
     let widget = ApiSparklineWidget {
         incidents,
@@ -1795,11 +1878,7 @@ fn api_status_widget_empty_incidents_all_none() {
 #[test]
 fn api_status_widget_zero_width_no_panic() {
     let palette = ColorConfig::default();
-    let incidents = vec![serde_json::json!({
-        "impact": "major",
-        "created_at": "2026-01-01T00:00:00Z",
-        "resolved_at": null
-    })];
+    let incidents = vec![incident("major", Some(1_767_225_600), None)];
     let widget = ApiSparklineWidget {
         incidents,
         now: 1_800_000_000,
@@ -1808,19 +1887,39 @@ fn api_status_widget_zero_width_no_panic() {
     assert_eq!(row_text(&grid, 0), "");
 }
 
-fn operational_components() -> Vec<(String, String)> {
-    vec![
-        ("claude.ai".to_string(), "operational".to_string()),
-        ("API".to_string(), "operational".to_string()),
-        ("CC".to_string(), "operational".to_string()),
-    ]
+fn incident(impact: &str, start: Option<i64>, end: Option<i64>) -> Incident {
+    Incident {
+        impact: impact.to_string(),
+        start,
+        end,
+    }
+}
+
+/// The status page as `claude_status.status` gives it: status by
+/// component id (WEB, API, CLI).
+fn statuses(web: &str, api: &str, cli: &str) -> ApiStatusValues {
+    ApiStatusValues {
+        status: [
+            ("rwppv331jlwc", web),
+            ("k8w3r06qmzrp", api),
+            ("yyzkbfz2thpt", cli),
+        ]
+        .into_iter()
+        .map(|(id, s)| (id.to_string(), s.to_string()))
+        .collect(),
+        incidents: Vec::new(),
+    }
+}
+
+fn operational_components() -> ApiStatusValues {
+    statuses("operational", "operational", "operational")
 }
 
 #[test]
 fn api_status_widget_sections_all_operational() {
     let palette = ColorConfig::default();
     let widget = ApiStatusWidget {
-        components: operational_components(),
+        status: operational_components(),
     };
     let grid = paint_into(&widget, 24, 1, &palette);
     let row1 = row_text(&grid, 0);
@@ -1832,12 +1931,9 @@ fn api_status_widget_sections_all_operational() {
 #[test]
 fn api_status_widget_sections_degraded_colors_by_status() {
     let palette = ColorConfig::default();
-    let components = vec![
-        ("claude.ai".to_string(), "operational".to_string()),
-        ("API".to_string(), "degraded_performance".to_string()),
-        ("CC".to_string(), "operational".to_string()),
-    ];
-    let widget = ApiStatusWidget { components };
+    let widget = ApiStatusWidget {
+        status: statuses("operational", "degraded_performance", "operational"),
+    };
     let grid = paint_into(&widget, 24, 1, &palette);
     let row1 = row_text(&grid, 0);
     assert!(row1.contains("WEB"));
@@ -1847,19 +1943,15 @@ fn api_status_widget_sections_degraded_colors_by_status() {
     assert_eq!(grid.get(8, 0).unwrap().style.bg, Some(palette.yellow));
 }
 
-fn compact_components() -> Vec<(String, String)> {
-    vec![
-        ("claude.ai".to_string(), "operational".to_string()),
-        ("API".to_string(), "major_outage".to_string()),
-        ("CC".to_string(), "operational".to_string()),
-    ]
+fn compact_components() -> ApiStatusValues {
+    statuses("operational", "major_outage", "operational")
 }
 
 #[test]
 fn api_status_widget_compact_is_seven_cols() {
     let palette = ColorConfig::default();
     let widget = ApiStatusWidget {
-        components: compact_components(),
+        status: compact_components(),
     };
     let grid = paint_into(&widget, 7, 1, &palette);
     assert_eq!(row_text(&grid, 0), " W A C ");
@@ -1869,7 +1961,7 @@ fn api_status_widget_compact_is_seven_cols() {
 fn api_status_widget_compact_colors_by_component_state() {
     let palette = ColorConfig::default();
     let widget = ApiStatusWidget {
-        components: compact_components(),
+        status: compact_components(),
     };
     let grid = paint_into(&widget, 7, 1, &palette);
     assert_eq!(grid.get(1, 0).unwrap().style.bg, Some(palette.green));
@@ -1880,7 +1972,7 @@ fn api_status_widget_compact_colors_by_component_state() {
 fn api_status_widget_compact_background_covers_leading_space() {
     let palette = ColorConfig::default();
     let widget = ApiStatusWidget {
-        components: compact_components(),
+        status: compact_components(),
     };
     let grid = paint_into(&widget, 7, 1, &palette);
     assert_eq!(grid.get(0, 0).unwrap().style.bg, Some(palette.green));
@@ -1896,7 +1988,7 @@ fn api_status_widget_compact_background_covers_leading_space() {
 fn api_status_widget_compact_all_segment_cells_colored_and_trailing_plain() {
     let palette = ColorConfig::default();
     let widget = ApiStatusWidget {
-        components: compact_components(),
+        status: compact_components(),
     };
     let grid = paint_into(&widget, 7, 1, &palette);
 
@@ -1932,7 +2024,9 @@ fn api_status_widget_compact_all_segment_cells_colored_and_trailing_plain() {
 #[test]
 fn api_status_widget_compact_empty_components_blank() {
     let palette = ColorConfig::default();
-    let widget = ApiStatusWidget { components: vec![] };
+    let widget = ApiStatusWidget {
+        status: ApiStatusValues::default(),
+    };
     let grid = paint_into(&widget, 7, 1, &palette);
     assert_eq!(row_text(&grid, 0).trim_end(), "");
 }
@@ -1945,7 +2039,7 @@ fn api_status_widget_sparkline_and_sections_both_span_24() {
         now: 100_000,
     };
     let sections = ApiStatusWidget {
-        components: operational_components(),
+        status: operational_components(),
     };
     let sparkline_grid = paint_into(&sparkline, 24, 1, &palette);
     let sections_grid = paint_into(&sections, 24, 1, &palette);
@@ -1965,7 +2059,9 @@ fn api_status_widget_sparkline_and_sections_both_span_24() {
 
 #[test]
 fn api_status_is_compact_below_24() {
-    let widget = ApiStatusWidget { components: vec![] };
+    let widget = ApiStatusWidget {
+        status: ApiStatusValues::default(),
+    };
     assert_eq!(
         widget
             .measure(Avail {

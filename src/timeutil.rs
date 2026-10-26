@@ -1,6 +1,5 @@
-//! Small pure time helpers shared across the crate — top-level (not under
-//! `widgets/`) so `collect.rs` doesn't need to reach into the widget layer
-//! for a helper that has nothing to do with painting.
+//! Small pure time helpers: the OAuth usage meter's reset time is an ISO
+//! timestamp, read in `collect.rs`.
 
 /// Parses an RFC 3339 / ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS...`) to
 /// Unix epoch seconds. Ignores any fractional seconds or offset suffix.

@@ -1,34 +1,32 @@
-//! The placeholder a `widget.width`-deferred node binds with (spec §3.1
-//! "Width-dependent widgets defer to post-solve").
+//! The placeholder a widget drawn by its template at its solved width binds
+//! with until the solve has given it that width.
 //!
-//! `bind` runs before the flexbox solve, so a virtual field whose expression
-//! references `widget.width` has nothing to evaluate against yet. Its node
+//! `bind` runs before the flexbox solve, so a widget drawn by its template
+//! at its width (`CombBinder`, step 1: one with a native, or one whose
+//! template reads `SCANLINE_WIDTH`) has no width to draw at yet. Its node
 //! binds this instead, and it must measure *exactly* as the node would have
-//! measured natively — the solve's answer becomes the `widget.width` the
-//! expression is evaluated at, so any divergence silently changes what a
-//! deferred override renders into.
+//! measured natively — the solve's answer becomes the `env.SCANLINE_WIDTH`
+//! the template is drawn at, so any divergence silently changes what it
+//! draws into.
 //!
 //! It therefore delegates [`Widget::measure`] to the native of the same
-//! `src` whenever one exists, rather than approximating it: all twelve
-//! generated defaults are width-deferred (the uniform contract — measure
-//! like the native, paint via the expression), and the natives do not
-//! share one measure rule — `context_bar`/`rate_5h`/`rate_7d` are
-//! `avail.width.unwrap_or(28)`, `api_sparkline` clamps to 7-or-24, and the
-//! two content-sized coupled pairs — `claude_changes`/`git_changes` (comb-
-//! model-correction plan Task 5) and `cache_hit`/`cache_churn` (the same
-//! plan's Task 4, later split into this pair) — each measure `max(own,
-//! sibling)`. That cross-widget coupling is what made uniform deferral
-//! necessary for layout equality in the first place — see
-//! `materialise.rs`'s contract doc.
-//! A virtual field may also override any src at all, including ones
-//! added later. `avail.width.unwrap_or(28)` — the bar rule — remains the
-//! fallback for a src with no native behind it.
+//! `src` whenever one exists, rather than approximating it: every widget
+//! with a native and a template defers (measure like the native, draw via
+//! the template), and the natives do not share one measure rule — `context_bar`/`rate_5h`/
+//! `rate_7d` are `avail.width.unwrap_or(28)`, `api_sparkline` clamps to
+//! 7-or-24, and the two content-sized coupled pairs — `claude_changes`/
+//! `git_changes` and `cache_hit`/`cache_churn` — each measure `max(own,
+//! sibling)`. That coupling is why each of them defers: a widget measuring
+//! only its own drawn cells would solve its column narrower than its
+//! partner's. `avail.width.unwrap_or(28)` — the bar rule — is the measure
+//! for a `src` with no native behind it (another provider's template that
+//! reads its width).
 //!
 //! It never paints: `render::render` replaces this entry in the `WidgetMap`
-//! with the evaluated [`crate::widgets::renderable::RenderableWidget`]
-//! between the final solve and paint. The one case where it survives to
-//! paint is a deferred-stage warn-and-fallback with no native to fall back
-//! on, where painting nothing is the right answer anyway.
+//! with the drawn [`crate::widgets::renderable::RenderableWidget`] between
+//! the final solve and paint. The one case where it survives to paint is a
+//! template that failed with no native to fall back on, where painting
+//! nothing is the right answer anyway.
 
 use crate::grid::Canvas;
 use crate::widgets::{Avail, PaintCtx, Size2, Widget};

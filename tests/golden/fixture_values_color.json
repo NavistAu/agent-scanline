@@ -58,20 +58,11 @@
     "running_agents": 0
   },
   "api_status": {
-    "components": [
-      [
-        "claude.ai",
-        "operational"
-      ],
-      [
-        "API",
-        "operational"
-      ],
-      [
-        "CC",
-        "operational"
-      ]
-    ],
+    "status": {
+      "k8w3r06qmzrp": "operational",
+      "rwppv331jlwc": "operational",
+      "yyzkbfz2thpt": "operational"
+    },
     "incidents": []
   },
   "vim_mode": null,

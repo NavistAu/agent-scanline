@@ -1,11 +1,7 @@
-{#- defer:begin -#}
-{%- set _w = widget.width -%}
-{#- defer:end -#}
 {%- set ws = scanline.workspace -%}
 {%- set th = scanline.theme -%}
 {%- set stats = (ws.lines_added > 0) or (ws.lines_removed > 0) -%}
 {%- set tool = ws.active_tool -%}
 {%- set ag = ws.running_agents > 0 -%}
-{%- set show = stats or tool or ag -%}
-{%- set sp = ["◐", "◓", "◑", "◒"][scanline.now % 4] -%}
-{{- ("✎ " if show else "") ~ ((("+" ~ ws.lines_added) if stats else "") | fg(th.green)) ~ (" " if stats else "") ~ ((("-" ~ ws.lines_removed) if stats else "") | fg(th.red)) ~ (" " if (tool and stats) else "") ~ (((sp ~ " " ~ tool) if tool else "") | fg(th.blue)) ~ (" " if (ag and (stats or tool)) else "") ~ (("⏳" ~ ws.running_agents) if ag else "") -}}
+{%- set sp = spinner("◐◓◑◒") -%}
+{{- ("✎ " if (stats or tool or ag) else "") ~ ((("+" ~ ws.lines_added) if stats else "") | fg(th.green)) ~ (" " if stats else "") ~ ((("-" ~ ws.lines_removed) if stats else "") | fg(th.red)) ~ (" " if (tool and stats) else "") ~ (((sp ~ " " ~ tool) if tool else "") | fg(th.blue)) ~ (" " if (ag and (stats or tool)) else "") ~ (("⏳" ~ ws.running_agents) if ag else "") -}}

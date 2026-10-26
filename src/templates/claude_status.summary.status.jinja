@@ -1,0 +1,5 @@
+{%- set ns = namespace(m={}) -%}
+{%- for c in data.components -%}
+    {%- set ns.m = ns.m | merge({c.id: c.status}) -%}
+{%- endfor -%}
+{{- ns.m -}}

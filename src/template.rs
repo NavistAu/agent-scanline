@@ -1,338 +1,303 @@
-//! Renders `<text>` templates through `libbeachcomber::eval` — the same one
-//! expression syntax `comb eval` and `comb get -f text` use. Scanline links
-//! no minijinja and does no rendering of its own; every `{{ }}` in a
-//! `layout.html` `<text>` node goes through here.
+//! Every template a render draws — each `<widget>` with a template and each
+//! `<text>` template — resolved by `libbeachcomber::resolve`, the one
+//! resolver `comb get` uses, so a widget renders here exactly as
+//! `comb get scanline.<widget>` prints it at the same width.
 //!
-//! `scanline.*` refs are answered from the `local` value passed to
-//! [`TemplateEngine::render`] — the same object [`crate::collect::put_payload`]
-//! (or `put_payload`'s equivalent) sends to the daemon a moment earlier — so a
-//! template renders identically with no daemon running (spec §3's "one
-//! uniform path", deliberately refined: `scanline.*` never round-trips
-//! through `source`). Every other ref is fetched from `source`.
+//! The resolver reads through [`Local`], scanline's [`Fetch`]
+//! (scanline-one-tree §6.3):
 //!
-//! The whole payload is `{{ cache.scanline }}` (a `cache.P` provider ref); a
-//! bare `{{ scanline }}` is not dotted, so it is not a ref at all — it
-//! renders as an ordinary undefined top-level variable, i.e. empty.
+//! - `scanline:template` and `scanline:macro` are read once per render, and
+//!   every `scanline.*` key is answered in process: the data from the
+//!   render's own put payload, the template half walked out of that tree, as
+//!   the daemon would answer. scanline's own data never round-trips, and the
+//!   put is write-only.
+//! - The groups no width changes ([`SHARED`]) are resolved once per render
+//!   and answered as plain data from then on.
+//! - Everything else goes to the render's [`Memo`](crate::comb::Memo): one
+//!   round trip per distinct key for the whole render.
 //!
-//! [`TemplateEngine::render_widget`] is the *widget*-grade sibling of
-//! [`TemplateEngine::render`] (spec §3.1 step 1): same data pathway, but
-//! exec-enabled, `widget.*` supplied by the caller instead of fetched, and
-//! the result fragment-parsed rather than text-sanitised — so a virtual
-//! field renders a coloured widget while a `<text>` template stays plain.
+//! A widget's width reaches its template as `env.SCANLINE_WIDTH`; the rest of
+//! `env` is this process's environment (`TERM`/`COLORTERM` set the colour
+//! depth). `now()` is the render's clock, the one the natives read.
 
 use crate::ansi;
-use crate::comb::{Fetch, Source};
-use crate::widgets::renderable::RenderableWidget;
-use libbeachcomber::eval::{self, Form};
-use libbeachcomber::render::render_data;
-use libbeachcomber::virtual_fields::{EvalContext, Ref, VirtualFields};
+use crate::comb::{self, WAIT, walk_data, walk_template};
+use libbeachcomber::Wait;
+use libbeachcomber::render::{Format, render_value};
+use libbeachcomber::resolve::{
+    self, Fetch, FetchError, Got, Inputs, MemoWrite, ResolveError, Slot,
+};
+use libbeachcomber::{eval, key};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::convert::Infallible;
+use std::time::SystemTime;
 
-// ─── TemplateEngine ─────────────────────────────────────────────────────────
+/// The `scanline` groups no widget's width changes, which a render resolves
+/// once and answers as data after: the palette, the status-page constants
+/// and the usage windows. A shared group must not read `env.SCANLINE_WIDTH`;
+/// it is resolved with none.
+pub const SHARED: &[&str] = &["theme", "status_page", "calc.windows"];
 
-/// Evaluates value expressions and templates for `<text>` nodes, and — via
-/// [`Self::render_widget`] — the widget-grade path every `<widget src>` goes
-/// through first (spec §3.1 step 1).
-pub struct TemplateEngine {
-    vf: VirtualFields,
-    env_vars: HashMap<String, String>,
+/// The provider scanline publishes its own facts under.
+const SCANLINE: &str = "scanline";
+
+/// The variable a widget reads its solved width from, scanline's to set.
+const WIDTH: &str = "SCANLINE_WIDTH";
+
+/// One render's templates: the resolver's inputs and scanline's fetch.
+pub struct Templates<'a> {
+    fetch: Local<'a>,
+    /// The environment every resolution reads, sanitised: the process's
+    /// whole environment, which is also what an `exec()` child runs with. A
+    /// widget's own width is set in it for that widget's resolution only.
+    env: HashMap<String, String>,
+    /// The directory every read addresses: the activity locus root.
+    path: String,
+    now: SystemTime,
+    /// Whether a widget template may call `exec()`. A `<text>` template never
+    /// may.
+    allow_exec: bool,
 }
 
-impl TemplateEngine {
-    /// `user_virtual` overrides/extends the built-in virtual fields
-    /// (`comb_config::user_virtual_fields`); `env_vars` is the environment
-    /// `env.*` refs resolve against. `env_vars` is attacker-adjacent (it can
-    /// carry anything the calling shell exported) and is sanitised once
-    /// here, up front, the same way every daemon-fetched value is sanitised
-    /// per-render in [`Self::render`] — so `{{ env.X | truncate(n) }}`
-    /// counts visible characters for an env value exactly like it does for
-    /// a provider field.
+impl<'a> Templates<'a> {
+    /// Reads `scanline:template` and `scanline:macro` through `daemon` (the
+    /// render's memo), and resolves the [`SHARED`] groups. `payload` is the
+    /// render's put, every `scanline.*` read's data; `env` the process
+    /// environment.
     pub fn new(
-        user_virtual: Vec<((String, String), String)>,
-        env_vars: HashMap<String, String>,
+        daemon: &'a mut dyn Fetch,
+        payload: &Value,
+        path: &str,
+        env: HashMap<String, String>,
+        now: SystemTime,
+        allow_exec: bool,
     ) -> Self {
-        let env_vars = env_vars
-            .into_iter()
-            .map(|(k, v)| (k, ansi::sanitize_text(&v)))
-            .collect();
-        Self {
-            vf: VirtualFields::with_config_overrides(user_virtual),
-            env_vars,
-        }
-    }
-
-    /// Whether `text` is a template that needs evaluation, as opposed to
-    /// literal text. A `<text>` node with no `{{ }}` tags at all is literal
-    /// text — never treated as a bare expression the way `comb eval` treats
-    /// an untagged source.
-    pub fn is_template(text: &str) -> bool {
-        eval::classify(text) != Form::Expression
-    }
-
-    /// Renders `template` against `local` (the `scanline.*` data — the put
-    /// payload) and `source` (every other provider).
-    ///
-    /// Call this only when [`Self::is_template`] is true. Literal text
-    /// routed here becomes a compile error under `libbeachcomber`'s one
-    /// expression syntax, which treats an untagged source as a bare
-    /// expression — the caller (Task 6) is what guards the split.
-    ///
-    /// A ref discovery or evaluation failure is returned positioned at the
-    /// `<text>` node, like a compile error; a fetch miss never errors — a
-    /// statusline never aborts on a fetch.
-    pub fn render(
-        &self,
-        template: &str,
-        local: &serde_json::Value,
-        source: &mut dyn Source,
-    ) -> Result<String, String> {
-        let refs = eval::daemon_refs(template, &self.vf)?;
-
-        // The closure never fails (every miss is `Ok(None)`), so `E =
-        // Infallible` and this `Result` is always `Ok` — the `unwrap` can't
-        // panic.
-        let daemon_data = eval::fetch_daemon_data::<Infallible>(&refs, |key| {
-            Ok(if is_scanline_key(key) {
-                scanline_local(local, key).map(sanitize_value)
-            } else {
-                // The `Fetch` (hit/miss/unavailable) is discarded: a
-                // provider that hasn't computed this field yet and a daemon
-                // that isn't running both feed the closure the same `None`,
-                // so a template renders empty either way. Task 5
-                // differentiates hit/miss/unavailable for status-dot
-                // widgets; a template's job here is only to fill in text.
-                let (value, _fetch) = source.get(key);
-                value.map(sanitize_value)
-            })
-        })
-        .unwrap();
-
-        let ctx = EvalContext::new(&self.env_vars, &daemon_data);
-        let value = eval::evaluate(template, &self.vf, &ctx)?;
-
-        let mut text = match value {
-            serde_json::Value::String(s) => s,
-            other => render_data(Some(&other), "text"),
-        };
-        // One-row constraint: a multi-field object (`render_data`'s
-        // `key=value` lines) or a multi-line `<text>` body would otherwise
-        // have its newlines deleted outright by `sanitize_text` below,
-        // butting adjacent lines together (`"a=1b=2"`). A newline becomes a
-        // single space instead; every other control character is stripped
-        // as usual.
-        text = text.replace('\n', " ");
-        Ok(ansi::sanitize_text(&text))
-    }
-
-    // ─── widget grade (spec §3.1 step 1) ────────────────────────────────
-
-    /// Whether `(provider, field)` is a virtual field, and if so whether its
-    /// expression references `widget.width` — i.e. whether the node must
-    /// defer to the post-solve pass (spec §3.1 "Width-dependent widgets
-    /// defer to post-solve"). `None` when no such virtual field exists.
-    ///
-    /// Detection is [`eval::discover_refs`] over *this* expression only, per
-    /// the plan: a width reference reached indirectly, through another
-    /// virtual field this one calls, is not detected and evaluates at bind
-    /// time with `widget.width` unbound (falsy). Every generated default
-    /// names `widget.width` directly.
-    pub fn widget_defers(&self, provider: &str, field: &str) -> Option<bool> {
-        let expr = self.vf.expression(provider, field)?;
-        Some(
-            eval::discover_refs(expr)
-                .iter()
-                .any(|r| matches!(r, Ref::Resolved(p, f) if p == "widget" && f == "width")),
-        )
-    }
-
-    /// Renders the `(provider, field)` virtual field as a *widget* — spec
-    /// §3.1 step 1's widget-grade eval, the coloured sibling of
-    /// [`Self::render`].
-    ///
-    /// Shares `render`'s whole data pathway (`daemon_refs` →
-    /// `fetch_daemon_data` → `evaluate`, `scanline.*` answered in-process
-    /// from `local`, every other ref sanitised text-grade on the way in),
-    /// and differs from it in exactly four ways:
-    ///
-    /// - `extra` is pre-seeded into the eval data, keyed the way daemon data
-    ///   is (`"widget.width"` → a number). Every `widget.*` key is filtered
-    ///   *out* of the fetch closure: `widget.*` is an eval-context binding
-    ///   scanline supplies, never a daemon provider (spec §3.1's namespace
-    ///   rule), so it is never forwarded.
-    /// - the context is exec-enabled ([`EvalContext::with_exec`]) — the
-    ///   generated defaults compose `claude-scanline render …` through
-    ///   `exec()`, and a virtual field is trusted config, the same surface
-    ///   `comb eval` gives a shell.
-    /// - the result is parsed by [`ansi::parse_fragment`] (fragment grade:
-    ///   SGR kept, everything else dropped) instead of `sanitize_text`, so a
-    ///   virtual field renders a *coloured* widget.
-    /// - a non-string result is coerced through
-    ///   [`render_data`] first, newlines joined to spaces as in the text
-    ///   path (spec §3.1 "Typed results"). No type is an error.
-    ///
-    /// `None` means "no widget here, fall through to the native (or a
-    /// collapse when there is none)" — the uniform warn-and-fallback policy
-    /// (operator decision 2026-09-03, replacing the old loud-failure +
-    /// generated-default carve-out design): either `(provider, field)` names
-    /// no virtual field at all (the ordinary "not overridden" case — silent,
-    /// nothing went wrong), or it named one that failed to evaluate (compile
-    /// error, eval error, exec failure, a daemon-unavailable ref), in which
-    /// case one warning is logged (`debug_log!` — visible on stderr with
-    /// `--verbose`/`debug = true`/`CLAUDE_STATUSLINE_DEBUG`) naming the src
-    /// and the cause. A field that evaluates SUCCESSFULLY to an empty result
-    /// is not a failure — it renders blank, no warning, no fallback (the
-    /// override deliberately suppressed content). This
-    /// applies uniformly to every virtual field — user-authored or
-    /// scanline-generated, resolved at bind time or deferred to post-solve —
-    /// there is no more positioned [`crate::markup::MarkupError`] from a
-    /// widget's virtual field (a `<text>` template's failures are unchanged).
-    ///
-    /// [`Self::eval_widget_result`] is the raw, non-swallowing sibling this
-    /// method is built on — for a caller (the equivalence-test harness) that
-    /// needs to tell "no field" / "empty" / "eval error" apart instead of
-    /// folding all three to `None`.
-    pub fn render_widget(
-        &self,
-        provider: &str,
-        field: &str,
-        local: &serde_json::Value,
-        source: &mut dyn Source,
-        extra: &HashMap<String, serde_json::Value>,
-    ) -> Option<RenderableWidget> {
-        match self.eval_widget_result(provider, field, local, source, extra)? {
-            // A successful evaluation IS the override doing its job — even to
-            // empty. An override that renders blank (a clean tree, no cache
-            // usage yet) means "show nothing here"; falling through to the
-            // native would paint the very content the override suppressed.
-            // Only an evaluation *error* warns and falls back.
-            Ok(widget) => Some(widget),
-            Err(e) => {
-                crate::debug_log!(
-                    "bind: widget {provider}.{field} failed to evaluate ({e}) — \
-                     falling through to the native"
-                );
-                None
-            }
-        }
-    }
-
-    /// The evaluate-only half of [`Self::render_widget`], with the raw
-    /// [`Result`] surfaced instead of collapsed into the uniform
-    /// warn-and-fallback `None`. `None` — `(provider, field)` names no
-    /// virtual field at all. `Some(Ok(widget))` — it evaluated (`widget.cells`
-    /// may be empty). `Some(Err(msg))` — it evaluated but failed.
-    ///
-    /// [`Self::render_widget`] is the only production caller; this exists
-    /// separately so a test harness that must fail loudly on a broken
-    /// expression (`tests/generated_equivalence_test.rs` — the whole point of
-    /// which is catching a regression in a generated template) isn't blind to
-    /// exactly the failure it exists to catch, which folding every outcome to
-    /// `None` would make it.
-    pub fn eval_widget_result(
-        &self,
-        provider: &str,
-        field: &str,
-        local: &serde_json::Value,
-        source: &mut dyn Source,
-        extra: &HashMap<String, serde_json::Value>,
-    ) -> Option<Result<RenderableWidget, String>> {
-        let expr = self.vf.expression(provider, field)?;
-        Some(
-            self.eval_widget(expr, local, source, extra)
-                .map(|cells| RenderableWidget { cells }),
-        )
-    }
-
-    fn eval_widget(
-        &self,
-        expr: &str,
-        local: &serde_json::Value,
-        source: &mut dyn Source,
-        extra: &HashMap<String, serde_json::Value>,
-    ) -> Result<Vec<crate::grid::Cell>, String> {
-        let refs = eval::daemon_refs(expr, &self.vf)?;
-
-        // Unlike `render`'s text-grade fetch (a miss never errors — see that
-        // function's doc), a widget-grade fetch distinguishes a genuine
-        // `Fetch::Miss` (silently falsy, exactly as before) from
-        // `Fetch::Unavailable` (no daemon, or a transport failure): an
-        // outage must fail the eval rather than silently rendering blank, so
-        // the uniform warn-and-fallback policy above can catch it and fall
-        // back to the native (comb-model-correction plan Task 3) — a
-        // daemon-down git widget must show the native's in-memory answer,
-        // not nothing.
-        let mut daemon_data = eval::fetch_daemon_data::<String>(&refs, |key| {
-            if is_widget_key(key) {
-                // Supplied by `extra` below, never fetched.
-                Ok(None)
-            } else if is_scanline_key(key) {
-                Ok(scanline_local(local, key).map(sanitize_value))
-            } else {
-                let (value, fetch) = source.get(key);
-                if matches!(fetch, Fetch::Unavailable) {
-                    return Err(format!("{key}: daemon unavailable"));
-                }
-                Ok(value.map(sanitize_value))
-            }
-        })?;
-        for (key, value) in extra {
-            daemon_data.insert(key.clone(), value.clone());
-        }
-
-        let ctx = EvalContext::new(&self.env_vars, &daemon_data).with_exec();
-        let value = eval::evaluate(expr, &self.vf, &ctx)?;
-
-        let text = match value {
-            serde_json::Value::String(s) => s,
-            other => render_data(Some(&other), "text"),
-        };
-        // Same one-row constraint as the text path — see `render`.
-        Ok(ansi::parse_fragment(&text.replace('\n', " ")))
-    }
-}
-
-/// Whether `key` names the `widget` eval-context namespace scanline supplies
-/// itself (spec §3.1: `widget.*` shadows any provider of that name and is
-/// never a daemon fetch — `widget` is a reserved provider name for exactly
-/// this reason).
-fn is_widget_key(key: &str) -> bool {
-    key == "widget" || key.starts_with("widget.")
-}
-
-/// Whether `key` (as `fetch_daemon_data` spells it — `"p"` or `"p.f"`)
-/// belongs to the `scanline` provider.
-fn is_scanline_key(key: &str) -> bool {
-    key == "scanline" || key.starts_with("scanline.")
-}
-
-/// Answers a `"scanline"` / `"scanline.<field>"` fetch key from `local`
-/// instead of `source` — `"scanline"` is the whole put payload, and
-/// `"scanline.<field>"` is one top-level field of it. Deeper attribute
-/// navigation (e.g. the `.used_pct` of `scanline.context.used_pct`) is not
-/// part of the fetch key: `libbeachcomber` resolves it later via ordinary
-/// attribute access on the fetched field's value.
-fn scanline_local(local: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
-    match key.strip_prefix("scanline.") {
-        Some(field) => local.as_object()?.get(field).cloned(),
-        None => Some(local.clone()),
-    }
-}
-
-/// Recursively sanitises every string in `value` (spec §5: text-grade
-/// sanitisation happens before a value enters a template context, so a
-/// filter like `truncate` counts visible characters, not escape bytes).
-fn sanitize_value(value: serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::String(s) => serde_json::Value::String(ansi::sanitize_text(&s)),
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.into_iter().map(sanitize_value).collect())
-        }
-        serde_json::Value::Object(map) => serde_json::Value::Object(
-            map.into_iter()
-                .map(|(k, v)| (k, sanitize_value(v)))
+        let tree = comb::read(&mut *daemon, "scanline:template", Some(path)).unwrap_or_default();
+        let macros = comb::read(&mut *daemon, "scanline:macro", Some(path)).unwrap_or_default();
+        let mut templates = Self {
+            fetch: Local {
+                daemon,
+                tree,
+                macros,
+                payload: comb::sanitize_value(comb::without_nulls(payload).unwrap_or_default()),
+                shared: Vec::new(),
+            },
+            env: env
+                .into_iter()
+                .filter(|(k, _)| k != WIDTH)
+                .map(|(k, v)| (k, ansi::sanitize_text(&v)))
                 .collect(),
-        ),
-        other => other,
+            path: path.to_string(),
+            now,
+            allow_exec,
+        };
+        for group in SHARED {
+            let key = key::push(SCANLINE, group);
+            match templates.resolve(&key, None) {
+                Ok(Some(value)) => {
+                    let at = group.split('.').map(str::to_string).collect();
+                    templates.fetch.shared.push((at, value));
+                }
+                Ok(None) => {}
+                Err(e) => crate::debug_log!("template: {key}: {e}"),
+            }
+        }
+        templates
+    }
+
+    /// Whether `src` has a template (a failed read is none), and if so
+    /// whether drawing it may read its width: the template names
+    /// `SCANLINE_WIDTH`, or imports a macro library, which may.
+    pub fn reads_width(&mut self, src: &str) -> Option<bool> {
+        let template = self.node(src).ok()??.template?;
+        let mut texts = Vec::new();
+        strings(&template, &mut texts);
+        Some(
+            texts
+                .iter()
+                .any(|t| t.contains(WIDTH) || !eval::imports(t).is_empty()),
+        )
+    }
+
+    /// The node at `src` as the daemon holds it, with no template rendered:
+    /// what a widget with no template draws from.
+    pub fn node(&mut self, src: &str) -> Result<Option<Got>, FetchError> {
+        let path = self.path.clone();
+        self.fetch.get(src, Some(&path), false, WAIT)
+    }
+
+    /// `src` resolved, as `comb get` prints it with `SCANLINE_WIDTH` set to
+    /// `width` (unset with none): `Ok(None)` is absent.
+    pub fn widget(
+        &mut self,
+        src: &str,
+        width: Option<usize>,
+    ) -> Result<Option<Value>, ResolveError> {
+        self.resolve(src, width)
+    }
+
+    /// A `<text>` template rendered to one row of plain text: never `exec()`,
+    /// every control character stripped, a newline a space. A ref the
+    /// daemon could not be asked about is missing, as any missing ref is:
+    /// text is filled in, and a statusline never aborts over an outage.
+    pub fn text(&mut self, template: &str) -> Result<String, String> {
+        let inputs = inputs(&self.path, &self.env, self.now, false);
+        let mut fetch = OutageIsMiss(&mut self.fetch);
+        let value = resolve::eval_with(template, "<text>", &inputs, &mut fetch, &Map::new())
+            .map_err(|e| e.to_string())?;
+        Ok(ansi::sanitize_text(
+            &as_text(value.as_ref()).replace('\n', " "),
+        ))
+    }
+
+    /// One resolution of `key`, with the width in `env` when there is one.
+    /// The width is set in place and taken out after: every resolution copies
+    /// the environment already, and it is not copied again here.
+    fn resolve(&mut self, key: &str, width: Option<usize>) -> Result<Option<Value>, ResolveError> {
+        if let Some(width) = width {
+            self.env.insert(WIDTH.to_string(), width.to_string());
+        }
+        let inputs = inputs(&self.path, &self.env, self.now, self.allow_exec);
+        let resolved = resolve::resolve(key, &inputs, &mut self.fetch);
+        self.env.remove(WIDTH);
+        resolved
+    }
+}
+
+/// What every resolution of a render reads: its directory, environment and
+/// clock. Nothing is forced, and a read waits [`WAIT`] at most.
+fn inputs<'e>(
+    path: &'e str,
+    env: &'e HashMap<String, String>,
+    now: SystemTime,
+    allow_exec: bool,
+) -> Inputs<'e> {
+    Inputs {
+        cwd: path,
+        env,
+        slot: Slot::Path(path.to_string()),
+        force: false,
+        wait: WAIT,
+        allow_exec,
+        now,
+    }
+}
+
+/// Every string in a template tree: a leaf's text, or each leaf's of a group.
+fn strings<'v>(template: &'v Value, out: &mut Vec<&'v str>) {
+    match template {
+        Value::String(text) => out.push(text),
+        Value::Object(tree) => tree.values().for_each(|v| strings(v, out)),
+        _ => {}
+    }
+}
+
+/// Whether a `<text>` body is a template rather than literal text: it opens
+/// a tag. Literal text is drawn as written.
+pub fn is_template(text: &str) -> bool {
+    ["{{", "{%", "{#"].iter().any(|t| text.contains(t))
+}
+
+/// A resolved value as one string: a string as itself, anything else as
+/// `comb get` prints it (`address=value` lines for a container, without the
+/// last line's newline), absent as nothing.
+pub fn as_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(s)) => s.clone(),
+        other => {
+            let mut text = render_value("", other, Format::Text);
+            if text.ends_with('\n') {
+                text.pop();
+            }
+            text
+        }
+    }
+}
+
+/// A [`Fetch`] that answers a transport failure as a miss: what a `<text>`
+/// template reads through.
+struct OutageIsMiss<'f>(&'f mut dyn Fetch);
+
+impl Fetch for OutageIsMiss<'_> {
+    fn get(
+        &mut self,
+        key: &str,
+        path: Option<&str>,
+        force: bool,
+        wait: Wait,
+    ) -> Result<Option<Got>, FetchError> {
+        match self.0.get(key, path, force, wait) {
+            Err(FetchError::Transport(_)) => Ok(None),
+            other => other,
+        }
+    }
+
+    fn memo(&mut self, write: &MemoWrite) -> Result<(), FetchError> {
+        match self.0.memo(write) {
+            Err(FetchError::Transport(_)) => Ok(()),
+            other => other,
+        }
+    }
+}
+
+/// scanline's [`Fetch`]: `scanline` in process, everything else through the
+/// render's memo. See the module doc.
+struct Local<'a> {
+    daemon: &'a mut dyn Fetch,
+    /// `scanline:template`, read once: the template tree.
+    tree: Value,
+    /// `scanline:macro`, read once: the macro libraries.
+    macros: Value,
+    /// The render's put: what `scanline.*` holds as data.
+    payload: Value,
+    /// The [`SHARED`] groups resolved so far, by address.
+    shared: Vec<(Vec<String>, Value)>,
+}
+
+impl Fetch for Local<'_> {
+    fn get(
+        &mut self,
+        key: &str,
+        path: Option<&str>,
+        force: bool,
+        wait: Wait,
+    ) -> Result<Option<Got>, FetchError> {
+        let (head, address) = key::split_key(key).map_err(FetchError::Rejected)?;
+        let segments: Vec<String> = key::segments(&address)
+            .into_iter()
+            .map(|s| s.into_owned())
+            .collect();
+        let (data, template, rest) = match head {
+            SCANLINE => match self.shared.iter().find(|(at, _)| segments.starts_with(at)) {
+                Some((at, value)) => (walk_data(Some(value), &segments[at.len()..]), None, None),
+                None => {
+                    let (template, rest) = walk_template(Some(&self.tree), &segments);
+                    (walk_data(Some(&self.payload), &segments), template, rest)
+                }
+            },
+            "scanline:template" => (walk_data(Some(&self.tree), &segments), None, None),
+            "scanline:macro" => (walk_data(Some(&self.macros), &segments), None, None),
+            _ => return self.daemon.get(key, path, force, wait),
+        };
+        if data.is_none() && template.is_none() {
+            return Ok(None);
+        }
+        let age_ms = data.as_ref().map(|_| 0);
+        Ok(Some(Got {
+            data,
+            template,
+            rest,
+            memo: None,
+            age_ms,
+            stale: age_ms.map(|_| false),
+        }))
+    }
+
+    /// scanline's own keys have no daemon-side memo to write: drop them.
+    fn memo(&mut self, write: &MemoWrite) -> Result<(), FetchError> {
+        match key::split_key(&write.key) {
+            Ok((head, _)) if head == SCANLINE || head.starts_with("scanline:") => Ok(()),
+            _ => self.daemon.memo(write),
+        }
     }
 }

@@ -1,20 +1,10 @@
-//! User-defined virtual fields and provider names, read directly from
-//! beachcomber's own composed config (`config.toml` + `conf.d/*.toml`) —
-//! not through the daemon. Templates resolve virtual-field expressions
-//! against this at render time; Task 8's generate/resync consume the
-//! provider-name half directly, and the virtual-field half through the
-//! `_excluding` variants (which leave the generated `10-scanline.toml`
-//! itself out of the composition, so its own prior output never suppresses
-//! its own regeneration — see `materialise`'s module doc).
-//!
-//! No per-definition provenance is tracked any more (operator decision
-//! 2026-09-03: the uniform warn-and-fallback policy replaced the old
-//! loud-failure + generated-default carve-out, which was the one consumer
-//! of "which file did this definition's value come from" — see
-//! `template.rs`'s module doc). Composition is a plain
-//! `(provider, field) -> expression` map, later files winning key for key.
+//! What scanline reads of beachcomber's config files directly, not through
+//! the daemon: where they live, and which leaves the user's own
+//! `config.toml` sets — the leaves `materialise::generate` must leave out of
+//! its drop-in, which composes after `config.toml` and would override them.
+//! Read only when the drop-in is regenerated, never per render: the
+//! templates themselves come from the daemon.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Beachcomber's config directory. Mirrors `Config::config_path()` in
@@ -37,141 +27,38 @@ pub fn beachcomber_config_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".config").join("beachcomber"))
 }
 
-/// List `*.toml` files directly inside `dir`, sorted in lexical filename
-/// order. Empty if `dir` doesn't exist or can't be read — a conf.d
-/// directory is optional. Mirrors beachcomber's own `Config::conf_d_files`.
-fn conf_d_files(dir: &Path) -> Vec<PathBuf> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return Vec::new(),
-    };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("toml"))
-        .collect();
-    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-    files
-}
-
-/// The composition order beachcomber itself uses: `config.toml` (if present)
-/// then every `conf.d/*.toml` in lexical filename order. `exclude_filename`
-/// drops one conf.d file from the composition (`config.toml` is never
-/// excluded — the generated file only ever lives in conf.d).
-fn composed_files(dir: &Path, exclude_filename: Option<&str>) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let config_toml = dir.join("config.toml");
-    if config_toml.is_file() {
-        files.push(config_toml);
-    }
-    files.extend(conf_d_files(&dir.join("conf.d")).into_iter().filter(
-        |p| match exclude_filename {
-            Some(name) => p.file_name().and_then(|n| n.to_str()) != Some(name),
-            None => true,
-        },
-    ));
-    files
-}
-
-/// Parses every `[providers.<p>.virtual]` string entry out of `files` (read
-/// in order, later files overwriting the `(provider, field)` pairs of
-/// earlier ones). Unparsable files are skipped, matching beachcomber's own
-/// lenient composition posture. Output is sorted by `(provider, field)`.
-fn collect_virtual_fields(files: Vec<PathBuf>) -> Vec<((String, String), String)> {
-    let mut fields: std::collections::BTreeMap<(String, String), String> =
-        std::collections::BTreeMap::new();
-
-    for file in files {
-        let Ok(content) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        let Ok(value) = toml::from_str::<toml::Value>(&content) else {
-            continue;
-        };
-        let Some(providers) = value.get("providers").and_then(|v| v.as_table()) else {
-            continue;
-        };
-        for (provider, table) in providers {
-            let Some(virtual_table) = table.get("virtual").and_then(|v| v.as_table()) else {
-                continue;
-            };
-            for (field, expr) in virtual_table {
-                if let Some(expr) = expr.as_str() {
-                    fields.insert((provider.clone(), field.clone()), expr.to_string());
-                }
-            }
-        }
-    }
-
-    fields.into_iter().collect()
-}
-
-/// Every `[providers.<p>.virtual]` string entry across `config.toml` (if
-/// present) and `conf.d/*.toml` (in lexical filename order), later files
-/// overwriting the `(provider, field)` pairs of earlier ones. Unparsable
-/// files are skipped, matching beachcomber's own lenient composition
-/// posture. Output is sorted by `(provider, field)`.
-pub fn user_virtual_fields_in(dir: &Path) -> Vec<((String, String), String)> {
-    collect_virtual_fields(composed_files(dir, None))
-}
-
-/// `user_virtual_fields_in(dir)`, but a conf.d file named `exclude_filename`
-/// is left out of the composition entirely (`config.toml` is never
-/// excluded — the generated file only ever lives in conf.d). Materialise's
-/// generation skip decision (Task 8) uses this to keep last run's own
-/// `10-scanline.toml` from masquerading as a user override: composing
-/// through the plain reader above would see the generated file's own
-/// previously-written entries and treat every one of them as permanently
-/// user-defined, blocking regeneration forever.
-pub fn user_virtual_fields_in_excluding(
-    dir: &Path,
-    exclude_filename: &str,
-) -> Vec<((String, String), String)> {
-    collect_virtual_fields(composed_files(dir, Some(exclude_filename)))
-}
-
-/// `user_virtual_fields_in(beachcomber_config_dir())`; empty when the
-/// config dir can't be resolved. Templates then run on builtin virtual
-/// fields only. This is what `main.rs` feeds
-/// [`crate::template::TemplateEngine::new`].
-pub fn user_virtual_fields() -> Vec<((String, String), String)> {
-    match beachcomber_config_dir() {
-        Some(dir) => user_virtual_fields_in(&dir),
-        None => Vec::new(),
-    }
-}
-
-/// `user_virtual_fields_in_excluding(beachcomber_config_dir(), exclude_filename)`;
-/// empty when the config dir can't be resolved.
-pub fn user_virtual_fields_excluding(exclude_filename: &str) -> Vec<((String, String), String)> {
-    match beachcomber_config_dir() {
-        Some(dir) => user_virtual_fields_in_excluding(&dir, exclude_filename),
-        None => Vec::new(),
-    }
-}
-
-/// Every top-level `[providers.<name>]` table in `config.toml` alone (not
-/// `conf.d` — that's where the generated file itself lives). Unparsable or
-/// absent `config.toml` yields an empty set.
-pub fn user_provider_names_in(dir: &Path) -> BTreeSet<String> {
+/// Every leaf `<dir>/config.toml` sets, as its key path (`client`,
+/// `providers`, `scanline`, `template`, `model`): each value that is not a
+/// table, an array included. A missing or unparsable `config.toml` sets
+/// nothing (beachcomber refuses an unparsable one itself).
+pub fn user_leaves_in(dir: &Path) -> Vec<Vec<String>> {
     let Ok(content) = std::fs::read_to_string(dir.join("config.toml")) else {
-        return BTreeSet::new();
+        return Vec::new();
     };
-    let Ok(value) = toml::from_str::<toml::Value>(&content) else {
-        return BTreeSet::new();
+    let Ok(table) = content.parse::<toml::Table>() else {
+        return Vec::new();
     };
-    value
-        .get("providers")
-        .and_then(|v| v.as_table())
-        .map(|t| t.keys().cloned().collect())
-        .unwrap_or_default()
+    let mut leaves = Vec::new();
+    collect_leaves(&table, &mut Vec::new(), &mut leaves);
+    leaves
 }
 
-/// `user_provider_names_in(beachcomber_config_dir())`; empty when the
-/// config dir can't be resolved.
-pub fn user_provider_names() -> BTreeSet<String> {
+fn collect_leaves(table: &toml::Table, at: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+    for (key, value) in table {
+        at.push(key.clone());
+        match value {
+            toml::Value::Table(inner) => collect_leaves(inner, at, out),
+            _ => out.push(at.clone()),
+        }
+        at.pop();
+    }
+}
+
+/// [`user_leaves_in`] of [`beachcomber_config_dir`]; empty when the config
+/// dir can't be resolved.
+pub fn user_leaves() -> Vec<Vec<String>> {
     match beachcomber_config_dir() {
-        Some(dir) => user_provider_names_in(&dir),
-        None => BTreeSet::new(),
+        Some(dir) => user_leaves_in(&dir),
+        None => Vec::new(),
     }
 }
