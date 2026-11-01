@@ -2,8 +2,11 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 pub struct StdinData {
+    #[serde(default, deserialize_with = "or_default")]
     pub model: Model,
+    #[serde(default, deserialize_with = "or_default")]
     pub session_id: String,
+    #[serde(default, deserialize_with = "or_default")]
     pub version: String,
     #[serde(default, deserialize_with = "lenient")]
     pub vim: Option<VimState>,
@@ -51,6 +54,16 @@ pub struct StdinData {
     /// today.
     #[serde(default, deserialize_with = "lenient")]
     pub remote: Option<RemoteInfo>,
+}
+
+/// [`lenient`] for fields with no `Option`: a bad or absent value becomes
+/// `T::default()` (an empty string), so only the widgets using it go blank.
+fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    Ok(lenient(d)?.unwrap_or_default())
 }
 
 /// Deserialise as `serde_json::Value` first, then try `T`; any shape that is
@@ -112,9 +125,11 @@ pub struct RemoteInfo {
     pub session_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Model {
+    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "or_default")]
     pub display_name: String,
 }
 
