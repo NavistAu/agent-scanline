@@ -22,7 +22,7 @@
 {%- set sst = [0, ([0, lw - 1] | max) - spl] | max -%}
 {%- set scol = (lw > 0) and (stp > 0) and (smk >= sst) and (smk < (sst + spl)) -%}
 {#- rate-preamble:end -#}
-{%- set alignleft = scol if r.overage else (fcol or scol) -%}
+{%- set alignleft = scol if (r.overage or ((not fh) and sd)) else (fcol or scol) -%}
 {%- set _dp = sp -%}
 {%- set _dr = sr -%}
 {%- set _dtp = stp -%}

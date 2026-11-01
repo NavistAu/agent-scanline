@@ -35,23 +35,11 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
     bridge::write_bridge(&data.session_id, remaining_pct, used_pct);
 
     // ── Rate limits + overage detection ────────────────────────────────────────
-    let is_overage = data
+    let five_hour = data
         .rate_limits
         .as_ref()
-        .map(|rl| rl.five_hour.used_percentage >= 100.0)
-        .unwrap_or(false);
-
-    let five_hour_pct = data
-        .rate_limits
-        .as_ref()
-        .map(|rl| rl.five_hour.used_percentage)
-        .unwrap_or(0.0);
-
-    let five_hour_resets_at = data
-        .rate_limits
-        .as_ref()
-        .map(|rl| rl.five_hour.resets_at)
-        .unwrap_or(0);
+        .and_then(|rl| rl.five_hour.as_ref());
+    let is_overage = five_hour.is_some_and(|w| w.used_percentage >= 100.0);
 
     let seven_day_pct = data
         .rate_limits
@@ -469,9 +457,9 @@ pub fn collect(data: &StdinData, config: &AppConfig) -> ScanlineValues {
             color_source,
         },
         rate: RateValues {
-            five_hour: data.rate_limits.as_ref().map(|_| WindowValues {
-                used_pct: five_hour_pct,
-                resets_at: five_hour_resets_at,
+            five_hour: five_hour.map(|w| WindowValues {
+                used_pct: w.used_percentage,
+                resets_at: w.resets_at,
             }),
             seven_day: data
                 .rate_limits

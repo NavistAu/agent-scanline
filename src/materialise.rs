@@ -330,7 +330,7 @@ pub const GENERATED_FILENAME: &str = "10-scanline.toml";
 /// what the new `generate` would write for that block alone would never
 /// regenerate — its now-orphaned `[providers.<plugin>]` stanzas, or a
 /// missing `[providers.gitstats]`, would sit there forever without this).
-const GENERATOR_VERSION: u32 = 16;
+const GENERATOR_VERSION: u32 = 17;
 
 /// The twelve row primitives `generate` writes a default virtual field for.
 /// `scanline.session_bar` is deliberately excluded (spec §3.3a): its
@@ -487,7 +487,7 @@ pub fn split_virtual_key(src: &str) -> Option<(&str, &str)> {
 // identical everywhere. Block-internal scratch names carry an `x`
 // (`_bxns`, `_uxr`, …) so a call site can never collide with one.
 //
-//  * `bar-cells` (7 copies: context_bar, model, rate_5h ×3, rate_7d ×2) —
+//  * `bar-cells` (8 copies: context_bar, model, rate_5h ×4, rate_7d ×2) —
 //    `widgets::bar::paint_bar` as a `{%- for -%}`, one styled cell per
 //    column, accumulated into `_bxns.s` and emitted by the trailing
 //    `{{- -}}`. In: `_bw` (width), `_bfilled` (filled cells, clamped by the

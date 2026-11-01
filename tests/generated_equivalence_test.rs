@@ -287,7 +287,16 @@ fn fixtures() -> Vec<(&'static str, ScanlineValues)> {
         ("busy", busy_values()),
         ("overage", overage_values()),
         ("quiet", quiet_values()),
+        ("no_5h", no_five_hour_values()),
     ]
+}
+
+/// A plan with no 5H window (Ultra): Claude Code sends only `seven_day`.
+fn no_five_hour_values() -> ScanlineValues {
+    let mut v = busy_values();
+    v.rate.five_hour = None;
+    v.rate.overage = false;
+    v
 }
 
 /// A loaded session: dirty repo inside a worktree whose name is a substring of

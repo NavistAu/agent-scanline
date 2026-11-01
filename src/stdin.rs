@@ -138,7 +138,9 @@ pub struct ContextWindow {
 
 #[derive(Debug, Deserialize)]
 pub struct RateLimits {
-    pub five_hour: RateWindow,
+    /// Absent on plans without a 5-hour window (Ultra, formerly Max 20x).
+    #[serde(default, deserialize_with = "lenient")]
+    pub five_hour: Option<RateWindow>,
     #[serde(default)]
     pub seven_day: Option<RateWindow>,
 }

@@ -44,7 +44,7 @@ const GENERATED_ROW_PRIMITIVES: &[&str] = &[
 /// `bar-cells` at 7: context_bar, model, rate_5h's overage arm, and two inside
 /// each of the two `dual-bar` copies.
 const SHARED_BLOCKS: &[(&str, usize)] = &[
-    ("bar-cells", 7),
+    ("bar-cells", 8),
     ("defer", 5),
     ("dual-bar", 2),
     ("parse-iso", 2),

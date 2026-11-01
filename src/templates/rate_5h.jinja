@@ -23,7 +23,39 @@
 {%- set scol = (lw > 0) and (stp > 0) and (smk >= sst) and (smk < (sst + spl)) -%}
 {#- rate-preamble:end -#}
 {%- set alignleft = fcol or scol -%}
-{%- if r.overage -%}
+{%- if (not fh) and sd -%}
+    {#- no 5H window but a 7D one: the plan has no 5H limit (Ultra, formerly Max 20x) -#}
+    {%- set _nt = "5H  no limit" -%}
+    {%- set _ngap = [0, w - (_nt | length)] | max -%}
+    {%- set _bw = w -%}
+    {%- set _bfilled = 0 -%}
+    {%- set _bfill = th.green -%}
+    {%- set _bfromright = false -%}
+    {%- set _bmk = w -%}
+    {%- set _bmc = "▏" -%}
+    {%- set _bmfg = "" -%}
+    {%- set _btext = (" " * (_ngap // 2)) ~ _nt ~ (" " * (_ngap - (_ngap // 2))) -%}
+    {%- set _blfg = th.bar_label_fg -%}
+    {#- bar-cells:begin -#}
+    {%- set _bxfl = [_bfilled, _bw] | min -%}
+    {%- set _bxns = namespace(s="", c=0, i=0) -%}
+    {%- for _bxz in range(_bw) -%}
+        {%- if _bxns.c < _bw -%}
+            {%- set _bxc = _btext[_bxns.i:_bxns.i + 1] -%}
+            {%- set _bxh = _bxc != "" -%}
+            {%- set _bxm = _bxns.c == _bmk -%}
+            {%- set _bxd = _bmc if (_bxm and _bxh) else (_bxc if _bxh else " ") -%}
+            {%- set _bxff = _bmfg if (_bxm and (_bmfg != "")) else th.bar_dark_fg -%}
+            {%- set _bxef = _bmfg if (_bxm and (_bmfg != "")) else _blfg -%}
+            {%- set _bxin = (_bxns.c >= (_bw - _bxfl)) if _bfromright else (_bxns.c < _bxfl) -%}
+            {%- set _bxns.s = _bxns.s ~ ((_bxd | fg(_bxff) | bg(_bfill) | bold) if (_bxh and _bxin) else ((_bxd | fg(_bxef) | bg(th.bar_empty) | bold) if (_bxh and (_bxm or (_bxd != " "))) else (_bxd | bg(th.bar_empty)))) -%}
+            {%- set _bxns.c = _bxns.c + (2 if ((_bxd == "⚡") or (_bxd == "💭")) else 1) -%}
+            {%- set _bxns.i = _bxns.i + 1 -%}
+        {%- endif -%}
+    {%- endfor -%}
+    {{- _bxns.s -}}
+    {#- bar-cells:end -#}
+{%- elif r.overage -%}
     {%- set ov = r.overage_amount -%}
     {%- set lbl = " OVER " -%}
     {%- set lbl = (" OVER: $" ~ ("%.2f" | format(ov.value | float)) ~ ov.currency ~ " ") if (ov and (ov.kind == "balance")) else lbl -%}

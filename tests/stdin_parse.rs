@@ -50,7 +50,13 @@ fn parse_full_stdin() {
         1_000_000
     );
     assert_eq!(
-        data.rate_limits.as_ref().unwrap().five_hour.used_percentage,
+        data.rate_limits
+            .as_ref()
+            .unwrap()
+            .five_hour
+            .as_ref()
+            .unwrap()
+            .used_percentage,
         38.0
     );
     assert_eq!(data.cost.as_ref().unwrap().total_lines_added, 87);
@@ -185,4 +191,14 @@ fn malformed_older_fields_do_not_fail_the_payload() {
         serde_json::from_str::<StdinData>(&json)
             .unwrap_or_else(|e| panic!("expected parse to succeed for {extra}: {e}"));
     }
+}
+
+#[test]
+fn rate_limits_without_five_hour_parse() {
+    let json = r#"{"model": {"id": "m", "display_name": "M"}, "session_id": "s", "version": "v",
+        "rate_limits": {"seven_day": {"used_percentage": 12.0, "resets_at": 1793000000}}}"#;
+    let data: StdinData = serde_json::from_str(json).unwrap();
+    let rl = data.rate_limits.unwrap();
+    assert!(rl.five_hour.is_none());
+    assert_eq!(rl.seven_day.unwrap().used_percentage, 12.0);
 }

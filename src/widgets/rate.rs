@@ -88,7 +88,23 @@ fn paint_rate_top_row(
 ) {
     let (five_pct, five_remaining) = window_pct_and_remaining(&rate.five_hour, now);
 
-    if rate.overage {
+    if no_five_hour_window(rate) {
+        let text = format!("{:^width$}", NO_5H_TEXT, width = width);
+        paint_bar(
+            canvas,
+            y,
+            &BarSpec {
+                text: &text,
+                filled: 0,
+                fill: palette.green,
+                fill_from_right: false,
+                marker: None,
+                marker_char: '▏',
+                marker_fg: None,
+            },
+            palette,
+        );
+    } else if rate.overage {
         paint_overage_bar(
             canvas,
             y,
@@ -130,7 +146,7 @@ fn paint_rate_bottom_row(
     palette: &ColorConfig,
 ) {
     let (seven_pct, seven_remaining) = window_pct_and_remaining(&rate.seven_day, now);
-    let align = if rate.overage {
+    let align = if rate.overage || no_five_hour_window(rate) {
         consistent_text_align(None, Some((seven_pct, seven_remaining)), width)
     } else {
         let (five_pct, five_remaining) = window_pct_and_remaining(&rate.five_hour, now);
@@ -150,6 +166,14 @@ fn paint_rate_bottom_row(
         palette,
         align,
     );
+}
+
+const NO_5H_TEXT: &str = "5H  no limit";
+
+/// A 7-day window with no 5-hour one: the plan has no 5H limit (Ultra,
+/// formerly Max 20x). Both absent is an API-key session, not this case.
+fn no_five_hour_window(rate: &RateValues) -> bool {
+    rate.five_hour.is_none() && rate.seven_day.is_some()
 }
 
 fn window_pct_and_remaining(w: &Option<WindowValues>, now: u64) -> (f64, u64) {
