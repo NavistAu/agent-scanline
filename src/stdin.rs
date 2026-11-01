@@ -5,21 +5,21 @@ pub struct StdinData {
     pub model: Model,
     pub session_id: String,
     pub version: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub vim: Option<VimState>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub context_window: Option<ContextWindow>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub rate_limits: Option<RateLimits>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub cost: Option<Cost>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub workspace: Option<Workspace>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub transcript_path: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub agent: Option<AgentInfo>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub worktree: Option<WorktreeInfo>,
     /// Top-level bool. Verified 2026-09-01 against
     /// https://code.claude.com/docs/en/statusline.md.

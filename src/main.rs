@@ -136,7 +136,12 @@ fn main() {
     claude_scanline::debug::dump_stdin(&input);
     let data: stdin::StdinData = match serde_json::from_str(&input) {
         Ok(d) => d,
-        Err(_) => return,
+        // Printing nothing makes Claude Code drop the statusline with no clue why.
+        Err(e) => {
+            debug_log!("stdin: parse failed: {e}");
+            println!("claude-scanline: unreadable status input: {e}");
+            return;
+        }
     };
 
     let values = collect::collect(&data, &config);

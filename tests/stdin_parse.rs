@@ -162,3 +162,27 @@ fn wrong_shape_new_fields_parse_as_none() {
         assert!(data.remote.is_none());
     }
 }
+
+/// One malformed sub-object used to fail the whole parse, and an empty
+/// statusline output makes Claude Code hide the statusline entirely.
+#[test]
+fn malformed_older_fields_do_not_fail_the_payload() {
+    let cases = [
+        r#""rate_limits": {"five_hour": null}"#,
+        r#""rate_limits": {"five_hour": {"used_percentage": 1.0, "resets_at": 1.5e9}}"#,
+        r#""context_window": {"context_window_size": null}"#,
+        r#""cost": {"total_cost_usd": null}"#,
+        r#""vim": {}"#,
+        r#""agent": {}"#,
+        r#""workspace": "x""#,
+        r#""worktree": 1"#,
+        r#""transcript_path": null"#,
+    ];
+    for extra in cases {
+        let json = format!(
+            r#"{{"model": {{"id": "m", "display_name": "M"}}, "session_id": "s", "version": "v", {extra}}}"#
+        );
+        serde_json::from_str::<StdinData>(&json)
+            .unwrap_or_else(|e| panic!("expected parse to succeed for {extra}: {e}"));
+    }
+}
