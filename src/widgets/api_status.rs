@@ -63,6 +63,7 @@ impl Widget for ApiStatusWidget {
     fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let wide = canvas.width() >= 24;
         let mut x = 0;
+        let mut last = None;
         for (id, icon, abbr, letter) in COMPONENTS {
             let Some(status) = self.status.status.get(*id) else {
                 continue;
@@ -75,16 +76,18 @@ impl Widget for ApiStatusWidget {
             };
             // Full: icon + 3-char label centred in 8, so three sections are
             // 24 columns (the sparkline's width). Compact: a space and a
-            // bold letter per component, then one plain trailing space.
+            // bold letter per component, then one trailing space in the last
+            // one's colour, so the block fills the sparkline's 7 columns.
             let label = if wide {
                 format!("  {icon}{abbr}  ")
             } else {
                 format!(" {letter}")
             };
             x += canvas.put_str(x, 0, &label, style);
+            last = Some(style);
         }
-        if !wide && x > 0 {
-            canvas.put(x, 0, ' ', CellStyle::default());
+        if let (false, Some(style)) = (wide, last) {
+            canvas.put(x, 0, ' ', style);
         }
     }
 }

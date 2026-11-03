@@ -1982,10 +1982,10 @@ fn api_status_widget_compact_background_covers_leading_space() {
 /// had a bug where the last char wasn't coloured. The ported
 /// `paint_status_compact` looks correct — every " L" segment (both cells)
 /// fully bg-coloured by its component's status colour, with exactly one
-/// deliberate plain trailing space after the last segment. This pins that,
+/// trailing space in the last segment's colour. This pins that,
 /// cell for cell, for all three components (green, red, green).
 #[test]
-fn api_status_widget_compact_all_segment_cells_colored_and_trailing_plain() {
+fn api_status_widget_compact_all_cells_colored_and_trailing_in_the_last_colour() {
     let palette = ColorConfig::default();
     let widget = ApiStatusWidget {
         status: compact_components(),
@@ -2011,14 +2011,10 @@ fn api_status_widget_compact_all_segment_cells_colored_and_trailing_plain() {
         assert!(cell.style.bold, "cell {x} should be bold");
     }
 
-    // Exactly one trailing plain cell (col 6): no bg, no fg, not bold.
+    // The trailing cell (col 6) fills the block in the last component's colour.
     let trailing = grid.get(6, 0).unwrap();
     assert_eq!(trailing.ch, ' ');
-    assert_eq!(
-        trailing.style,
-        CellStyle::default(),
-        "trailing cell must be plain"
-    );
+    assert_eq!(trailing.style.bg, Some(palette.green));
 }
 
 #[test]
