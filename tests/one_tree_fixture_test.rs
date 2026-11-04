@@ -3,7 +3,7 @@
 //! `tests/fixtures/one-tree/` is beachcomber's scanline fixture (its README
 //! is beside the original, `libbeachcomber/tests/fixtures/scanline/`): six
 //! states, the twelve widgets at three width sets, and the cells the
-//! phase-6 drop-in draws for each — 216 rows, three of them pinned to what
+//! phase-6 drop-in draws for each — 216 rows, two of them pinned to what
 //! phase 6 draws on purpose. beachcomber's own check renders the fixture's
 //! copy of the drop-in over a map. This one renders the drop-in scanline
 //! *generates*, the way a render does: [`Templates`] over the render's

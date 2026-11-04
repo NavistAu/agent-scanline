@@ -316,31 +316,102 @@ fn model_line_shows_fast_and_thinking_glyphs() {
     );
 }
 
-#[test]
-fn model_line_shows_effort_except_medium() {
-    let palette = ColorConfig::default();
-    let make = |effort: Option<&str>| ModelWidget {
+/// A plain model line for `short` with the given effort and glyphs.
+fn plain_model(short: &str, effort: &str, fast: bool, thinking: bool) -> ModelWidget {
+    ModelWidget {
         model: ModelValues {
-            short: "Sonnet4.6-200K".to_string(),
-            effort: effort.map(str::to_string),
+            short: short.to_string(),
+            effort: Some(effort.to_string()),
+            fast,
+            thinking,
             ..Default::default()
         },
         session: SessionValues::default(),
         now: 0,
-    };
+    }
+}
 
-    let grid_high = paint_into(&make(Some("high")), 40, 1, &palette);
-    let row1_high = row_text(&grid_high, 0);
-    assert!(row1_high.contains("·high"), "got {row1_high:?}");
-    let tag_start = row1_high.find("·high").unwrap();
-    assert!(grid_high.get(tag_start, 0).unwrap().style.dim);
+#[test]
+fn model_line_shows_every_level_dim() {
+    let palette = ColorConfig::default();
+    for (level, word) in [
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+        ("xhigh", "Xhigh"),
+        ("max", "Max"),
+        ("ultra", "Ultra"),
+    ] {
+        let grid = paint_into(
+            &plain_model("Sonnet4.6", level, false, false),
+            40,
+            1,
+            &palette,
+        );
+        let row = row_text(&grid, 0);
+        assert_eq!(row.trim_end(), format!("Sonnet4.6/{word}"));
+        assert!(grid.get(9, 0).unwrap().style.dim, "{level}: the tag is dim");
+        assert!(!grid.get(0, 0).unwrap().style.dim);
+    }
+}
 
-    let grid_medium = paint_into(&make(Some("medium")), 40, 1, &palette);
-    let row1_medium = row_text(&grid_medium, 0);
-    assert!(
-        !row1_medium.contains('·'),
-        "medium is the default level and should carry no tag: {row1_medium:?}"
-    );
+/// The priority order at its boundaries: icons go first, then the effort
+/// shrinks full -> short -> letter, then it goes. "Sonnet4.6" is 9 columns,
+/// "/Xhigh" 6, "/Xhi" 4, "/X" 2, the icons " ⚡💭" 5.
+#[test]
+fn model_line_gives_up_icons_then_effort_form_then_effort() {
+    let palette = ColorConfig::default();
+    let m = plain_model("Sonnet4.6", "xhigh", true, true);
+    for (width, want) in [
+        (20, "Sonnet4.6/Xhigh ⚡💭"),
+        (19, "Sonnet4.6/Xhigh"),
+        (15, "Sonnet4.6/Xhigh"),
+        (14, "Sonnet4.6/Xhi"),
+        (13, "Sonnet4.6/Xhi"),
+        (12, "Sonnet4.6/X"),
+        (11, "Sonnet4.6/X"),
+        (10, "Sonnet4.6"),
+    ] {
+        let row = row_text(&paint_into(&m, width, 1, &palette), 0);
+        assert_eq!(row.trim_end(), want, "width {width}");
+    }
+}
+
+#[test]
+fn model_line_effort_forms_per_level() {
+    let palette = ColorConfig::default();
+    // (level, full, short, letter) as "/form" widths from "M" (1 column).
+    for (level, full, short, letter) in [
+        ("low", "Low", "Low", "L"),
+        ("medium", "Medium", "Med", "M"),
+        ("high", "High", "High", "H"),
+        ("xhigh", "Xhigh", "Xhi", "X"),
+        ("max", "Max", "Max", "S"),
+        ("ultra", "Ultra", "Ult", "U"),
+    ] {
+        for form in [full, short, letter] {
+            let width = 2 + form.len();
+            let row = row_text(
+                &paint_into(&plain_model("M", level, false, false), width, 1, &palette),
+                0,
+            );
+            let longest = [full, short, letter]
+                .into_iter()
+                .find(|f| 2 + f.len() <= width)
+                .unwrap();
+            assert_eq!(row, format!("M/{longest}"), "{level} at {width}");
+        }
+        let row = row_text(
+            &paint_into(
+                &plain_model("M", level, false, false),
+                1 + letter.len(),
+                1,
+                &palette,
+            ),
+            0,
+        );
+        assert!(!row.contains('/'), "{level}: no room, no effort: {row:?}");
+    }
 }
 
 #[test]
@@ -424,13 +495,16 @@ fn quota_bar_marker_after_wide_glyph_lands_at_correct_column() {
     );
 }
 
+/// The quota bar: the same order inside the name budget (`width - 6` for a
+/// two-digit percentage). "Fable5" is 6 columns, the icons " ⚡" 3.
 #[test]
-fn quota_bar_omits_effort() {
+fn quota_bar_gives_up_icons_then_effort_form_then_effort() {
     let palette = ColorConfig::default();
     let widget = ModelWidget {
         model: ModelValues {
-            short: "Fable5-200K".to_string(),
-            effort: Some("high".to_string()),
+            short: "Fable5".to_string(),
+            effort: Some("xhigh".to_string()),
+            fast: true,
             quota: Some(QuotaValues {
                 pct: 42.0,
                 resets_at: None,
@@ -440,12 +514,27 @@ fn quota_bar_omits_effort() {
         session: SessionValues::default(),
         now: 0,
     };
-    let grid = paint_into(&widget, 28, 1, &palette);
-    let row1 = row_text(&grid, 0);
-    assert!(
-        !row1.contains('·'),
-        "quota bar should omit the effort tag: {row1:?}"
-    );
+    for (width, name) in [
+        (21, " Fable5/Xhigh ⚡"),
+        (20, " Fable5/Xhigh"),
+        (18, " Fable5/Xhigh"),
+        (17, " Fable5/Xhi"),
+        (16, " Fable5/Xhi"),
+        (15, " Fable5/X"),
+        (14, " Fable5/X"),
+        (13, " Fable5"),
+    ] {
+        let row = row_text(&paint_into(&widget, width, 1, &palette), 0);
+        assert!(row.starts_with(name), "width {width}: {row:?}");
+        assert!(
+            !row[name.len()..].contains(['/', '⚡']),
+            "width {width}: nothing more of the name: {row:?}"
+        );
+        assert!(
+            row.trim_end().ends_with("42%"),
+            "width {width}: the percentage stays: {row:?}"
+        );
+    }
 }
 
 #[test]

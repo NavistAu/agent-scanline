@@ -260,8 +260,9 @@ fn document(colors: &ColorConfig) -> Vec<Table> {
             before: "\
 # ─── Client: macros ──────────────────────────────────────────────────────────
 # `usage` is a window's colour from its use against its elapsed share; `rate`
-# paints the 5H and 7D rows. The label of each row's left bar moves left when
-# either row's marker would hit it, so the two rows stay aligned.
+# paints the 5H and 7D rows; `model` fits the model name's effort tag and icons
+# to the width. The label of each row's left bar moves left when either row's
+# marker would hit it, so the two rows stay aligned.
 ",
             header: "client.providers.scanline.macro",
             leaves: vec![
@@ -272,6 +273,10 @@ fn document(colors: &ColorConfig) -> Vec<Table> {
                 leaf(
                     "rate",
                     Text::Template(include_str!("templates/macro.rate.jinja")),
+                ),
+                leaf(
+                    "model",
+                    Text::Template(include_str!("templates/macro.model.jinja")),
                 ),
             ],
         },
@@ -435,7 +440,7 @@ pub fn generated_path() -> Option<PathBuf> {
 
 /// Bumped whenever the drop-in [`generate`] writes changes for the same
 /// inputs, so an upgraded binary rewrites a file an older one left.
-const GENERATOR_VERSION: u32 = 19;
+const GENERATOR_VERSION: u32 = 22;
 
 /// Persisted across renders (`state_path`) so `resync_if_needed` can tell,
 /// in one cheap comparison, whether anything that would change the

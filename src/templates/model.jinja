@@ -1,3 +1,4 @@
+{%- from "scanline:macro.model" import fit, icons_kept -%}
 {%- set w = env.SCANLINE_WIDTH | int -%}
 {%- set th = scanline.theme -%}
 {%- set m = comb.scanline.model -%}
@@ -9,19 +10,25 @@
     {%- set hasmk = q.timed and (q.time_pct > 0) -%}
     {%- set ps = ("%.0f" | format(p)) ~ "%" -%}
     {%- set budget = [0, w - ((ps | width) + 3)] | max -%}
-    {%- set nm = m.short | truncate(budget, end="") -%}
-    {%- set spok = (m.fast or m.thinking) and (((nm | width) + 1) <= budget) -%}
+    {%- set ics = ("⚡" if m.fast else "") ~ ("💭" if m.thinking else "") -%}
+    {%- set tag = fit(m.short, ics, m.effort, budget) -%}
+    {%- set keep = icons_kept(m.short, ics, m.effort, budget) != "" -%}
+    {%- set fast = m.fast and keep -%}
+    {%- set thinking = m.thinking and keep -%}
+    {%- set nm = (m.short ~ tag) | truncate(budget, end="") -%}
+    {%- set spok = (fast or thinking) and (((nm | width) + 1) <= budget) -%}
     {%- set nm = (nm ~ " ") if spok else nm -%}
-    {%- set ff = m.fast and spok and (((nm | width) + 2) <= budget) -%}
+    {%- set ff = fast and spok and (((nm | width) + 2) <= budget) -%}
     {%- set nm = (nm ~ "⚡") if ff else nm -%}
-    {%- set tf = m.thinking and spok and ((not m.fast) or ff) and (((nm | width) + 2) <= budget) -%}
+    {%- set tf = thinking and spok and ((not fast) or ff) and (((nm | width) + 2) <= budget) -%}
     {%- set nm = (nm ~ "💭") if tf else nm -%}
     {%- set mk = [((q.time_pct / 100 * w) | round | int), ([0, w - 1] | max)] | min -%}
     {%- set rstart = [0, w - ((ps | width) + 1)] | max -%}
     {%- set pstart = ([(nm | width) + 2, rstart] | min) if (hasmk and (mk >= rstart) and (mk < (rstart + (ps | width)))) else rstart -%}
     {{- bar(w, {"value": p / 100, "colour": col, "marker": (q.time_pct / 100) if hasmk else none, "text": ((" " ~ nm) | pad(pstart)) ~ ps, "text_fg": th.bar_label_fg}, empty=th.bar_empty, fill_fg=th.bar_dark_fg, bold=true) -}}
 {%- else -%}
-    {%- set name = m.short ~ ((" " ~ ("⚡" if m.fast else "") ~ ("💭" if m.thinking else "")) if (m.fast or m.thinking) else "") -%}
-    {%- set tag = (" ·" ~ m.effort) if (m.effort and (m.effort != "medium")) else "" -%}
-    {{- name ~ (tag | dim) ~ ((" " ~ (sess.agent | truncate(8))) if sess.agent else "") ~ (" " if sess.name else "") ~ (sess.name | bold) -}}
+    {%- set ics = ("⚡" if m.fast else "") ~ ("💭" if m.thinking else "") -%}
+    {%- set tag = fit(m.short, ics, m.effort, w) -%}
+    {%- set icons = (" " ~ ics) if (ics and (icons_kept(m.short, ics, m.effort, w) != "")) else "" -%}
+    {{- m.short ~ (tag | dim) ~ icons ~ ((" " ~ (sess.agent | truncate(8))) if sess.agent else "") ~ (" " if sess.name else "") ~ (sess.name | bold) -}}
 {%- endif -%}

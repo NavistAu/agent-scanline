@@ -1,6 +1,8 @@
 # beachcomber's scanline fixture
 
-Copied unchanged from beachcomber `feat/one-tree` at `efe4754`,
+Copied from beachcomber `feat/one-tree` at `efe4754` (`10-scanline.toml` and the
+`model` rows of `cells.json` re-recorded for the effort tag, as beachcomber's
+README says),
 `libbeachcomber/tests/fixtures/scanline/` — its README there says how each
 file was recorded.
 
@@ -8,7 +10,7 @@ file was recorded.
   `tests/materialise_test.rs` holds `materialise::generate` to it byte for
   byte.
 - `states.json`, `cells.json` — six states, the twelve widgets at three
-  width sets, and the cells each row draws: 216 rows, three pinned to what
+  width sets, and the cells each row draws: 216 rows, two pinned to what
   phase 6 draws on purpose. `tests/one_tree_fixture_test.rs` draws every row
   through scanline's own path.
 

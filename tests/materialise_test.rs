@@ -110,9 +110,13 @@ fn every_generated_line_passes_the_daemons_lint() {
     let providers: Vec<String> = ["scanline", "git", "gitstats", "claude_status"]
         .map(String::from)
         .to_vec();
-    let libraries: Vec<String> = ["scanline:macro.usage", "scanline:macro.rate"]
-        .map(String::from)
-        .to_vec();
+    let libraries: Vec<String> = [
+        "scanline:macro.usage",
+        "scanline:macro.rate",
+        "scanline:macro.model",
+    ]
+    .map(String::from)
+    .to_vec();
     let known = Known {
         providers: &providers,
         libraries: &libraries,

@@ -126,6 +126,15 @@ fn render_cells(cells: &[Cell]) -> String {
         .collect()
 }
 
+/// The cells' characters, the continuation of a wide one left out.
+fn text_of(cells: &[Cell]) -> String {
+    cells
+        .iter()
+        .filter(|c| c.ch != '\0')
+        .map(|c| c.ch)
+        .collect()
+}
+
 fn describe(cell: &Cell) -> String {
     let hex = |c: Option<Rgb>| match c {
         Some(rgb) => rgb.to_hex(),
@@ -459,6 +468,72 @@ fn model_matches_native() {
     check("model", [32, 14]);
 }
 
+/// The effort priority order at every width from 1 to 40, for every level
+/// (and one the table does not know), both forms: plain (busy: both icons)
+/// and quota bar (overage: thinking), with medium among them.
+#[test]
+fn model_effort_matches_native_at_every_width() {
+    for level in ["", "low", "medium", "high", "xhigh", "max", "ultra"] {
+        for (name, base) in [("busy", busy_values()), ("overage", overage_values())] {
+            let mut values = base;
+            values.model.effort = Some(level.to_string()).filter(|l| !l.is_empty());
+            for width in 1..=40 {
+                assert_equivalent("model", &format!("{name}/{level}"), &values, width);
+            }
+        }
+    }
+}
+
+/// The template's own drawing at the boundaries: icons, then the form, then
+/// the effort (`Fable5-200K` is 11 columns, the icons 5, `/Xhigh` 6,
+/// `/Xhi` 4, `/X` 2). The tag is dim; nothing else is.
+#[test]
+fn model_template_gives_up_icons_then_form_then_effort() {
+    let mut values = busy_values();
+    values.model.effort = Some("xhigh".to_string());
+    values.session.name = None;
+    values.session.agent = None;
+    for (width, want) in [
+        (22, "Fable5-200K/Xhigh ⚡💭"),
+        (21, "Fable5-200K/Xhigh"),
+        (17, "Fable5-200K/Xhigh"),
+        (16, "Fable5-200K/Xhi"),
+        (15, "Fable5-200K/Xhi"),
+        (14, "Fable5-200K/X"),
+        (13, "Fable5-200K/X"),
+        (12, "Fable5-200K"),
+    ] {
+        let row = text_of(&generated_row("model", &values, width));
+        assert_eq!(row.trim_end(), want, "plain @{width}");
+    }
+    values.model.quota = Some(QuotaValues {
+        pct: 42.0,
+        resets_at: None,
+    });
+    values.model.short = "Fable5".to_string();
+    values.model.fast = true;
+    values.model.thinking = false;
+    for (width, want) in [
+        (21, " Fable5/Xhigh ⚡"),
+        (20, " Fable5/Xhigh"),
+        (18, " Fable5/Xhigh"),
+        (17, " Fable5/Xhi"),
+        (16, " Fable5/Xhi"),
+        (15, " Fable5/X"),
+        (14, " Fable5/X"),
+        (13, " Fable5"),
+    ] {
+        let row = text_of(&generated_row("model", &values, width));
+        assert!(row.starts_with(want), "bar @{width}: {row:?}");
+        assert!(row.trim_end().ends_with("42%"), "bar @{width}: {row:?}");
+    }
+    // medium shows in both forms; max's letter is S.
+    values.model.effort = Some("medium".to_string());
+    assert!(text_of(&generated_row("model", &values, 40)).contains("/Medium"));
+    values.model.effort = Some("max".to_string());
+    assert!(text_of(&generated_row("model", &values, 14)).contains("/S"));
+}
+
 #[test]
 fn rate_5h_matches_native() {
     check("rate_5h", [34, 20]);
@@ -618,7 +693,7 @@ fn cache_no_usage_renders_nothing_native_and_generated() {
             "native scanline.{field} should paint nothing with no usage seen"
         );
         assert_eq!(
-            render_cells(&generated_row(field, &values, 20)).trim_end(),
+            text_of(&generated_row(field, &values, 20)).trim_end(),
             "",
             "generated scanline.{field} should paint nothing with no usage seen"
         );

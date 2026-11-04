@@ -77,7 +77,6 @@ fn paint_model_row(
     width: usize,
     palette: &ColorConfig,
 ) {
-    let mut name_part = model.short.clone();
     let mut glyphs = String::new();
     if model.fast {
         glyphs.push('⚡');
@@ -85,25 +84,94 @@ fn paint_model_row(
     if model.thinking {
         glyphs.push('💭');
     }
-    if !glyphs.is_empty() {
-        name_part.push(' ');
-        name_part.push_str(&glyphs);
-    }
 
     if let Some(quota) = &model.quota {
         let remaining = quota
             .resets_at
             .map(|r| (r.max(0) as u64).saturating_sub(now));
+        let pct_len = format!("{:.0}%", quota.pct).chars().count();
+        let budget = width.saturating_sub(pct_len + 3);
+        let (tag, icons) = fit_model_name(&model.short, &glyphs, model.effort.as_deref(), budget);
+        let name_part = format!("{}{tag}{icons}", model.short);
         paint_model_quota_bar(canvas, y, &name_part, quota.pct, remaining, width, palette);
     } else {
+        let (tag, icons) = fit_model_name(&model.short, &glyphs, model.effort.as_deref(), width);
         paint_model_line(
             canvas,
             y,
-            &name_part,
+            &model.short,
+            &tag,
+            &icons,
             session.agent.as_deref(),
             session.name.as_deref(),
-            model.effort.as_deref(),
         );
+    }
+}
+
+/// The effort level in each form, longest first (the words capitalised): the
+/// word, a short form, a letter (`S` for max, as M is medium's). An unknown level gets its
+/// first three characters and its first, upper-cased.
+fn effort_forms(level: &str) -> [String; 3] {
+    let cap = |s: &str| {
+        let mut c = s.chars();
+        c.next()
+            .map(|f| f.to_uppercase().chain(c).collect())
+            .unwrap_or_default()
+    };
+    let known = |a: &str, b: &str, c: &str| [cap(a), cap(b), c.to_string()];
+    match level {
+        "low" => known("low", "low", "L"),
+        "medium" => known("medium", "med", "M"),
+        "high" => known("high", "high", "H"),
+        "xhigh" => known("xhigh", "xhi", "X"),
+        "max" => known("max", "max", "S"),
+        other => [
+            cap(other),
+            cap(&other.chars().take(3).collect::<String>()),
+            other.chars().take(1).collect::<String>().to_uppercase(),
+        ],
+    }
+}
+
+/// The longest `/<form>` of `level` that fits `room` columns.
+fn effort_tag(level: &str, room: usize) -> Option<String> {
+    effort_forms(&level.to_lowercase())
+        .into_iter()
+        .map(|f| format!("/{f}"))
+        .find(|t| str_cols(t) <= room)
+}
+
+fn str_cols(s: &str) -> usize {
+    s.chars().map(char_cols).sum()
+}
+
+/// What the model name carries after `short` in `budget` columns: the
+/// effort tag and the icons (` ⚡💭`, or empty), given up in this order when
+/// tight: the icons, then the effort full → short → letter, then the effort
+/// itself. The icons stay only with the full word, or when there is no
+/// effort to show. Mirrored by `macro.model.jinja`; keep them identical.
+fn fit_model_name(
+    short: &str,
+    glyphs: &str,
+    effort: Option<&str>,
+    budget: usize,
+) -> (String, String) {
+    let icons = if glyphs.is_empty() {
+        String::new()
+    } else {
+        format!(" {glyphs}")
+    };
+    let Some(level) = effort else {
+        return (String::new(), icons);
+    };
+    let used = str_cols(short);
+    let full = effort_tag(level, usize::MAX).unwrap_or_default();
+    if used + str_cols(&icons) + str_cols(&full) <= budget {
+        return (full, icons);
+    }
+    match effort_tag(level, budget.saturating_sub(used)) {
+        Some(tag) => (tag, String::new()),
+        None => (String::new(), icons),
     }
 }
 
@@ -347,34 +415,28 @@ fn paint_model_quota_bar(
     );
 }
 
-/// Ported from the legacy `render_model_line`: `model_name` already carries
-/// the fast/thinking glyphs (⚡/💭, appended by the caller) since that name
-/// part is shared with the quota bar. The effort tag (` ·<level>`, dim) is
-/// new (spec §9, no legacy behaviour) and paints right after the glyphs,
-/// before agent/session — the quota bar never gets it, its name field is
-/// already tight.
+/// Ported from the legacy `render_model_line`: the name, the dim effort tag
+/// (`/<level>`, new in spec §9) and the icons, then agent and session.
 fn paint_model_line(
     canvas: &mut Canvas,
     y: usize,
-    model_name: &str,
+    name: &str,
+    tag: &str,
+    icons: &str,
     agent_name: Option<&str>,
     session_name: Option<&str>,
-    effort: Option<&str>,
 ) {
-    let mut x = canvas.put_str(0, y, model_name, CellStyle::default());
-
-    if let Some(level) = effort.filter(|l| *l != "medium") {
-        let tag = format!(" ·{level}");
-        x += canvas.put_str(
-            x,
-            y,
-            &tag,
-            CellStyle {
-                dim: true,
-                ..Default::default()
-            },
-        );
-    }
+    let mut x = canvas.put_str(0, y, name, CellStyle::default());
+    x += canvas.put_str(
+        x,
+        y,
+        tag,
+        CellStyle {
+            dim: true,
+            ..Default::default()
+        },
+    );
+    x += canvas.put_str(x, y, icons, CellStyle::default());
 
     if let Some(agent) = agent_name.filter(|a| !a.is_empty()) {
         // char-based, not byte-slicing: the ported original's `&agent[..7]`
