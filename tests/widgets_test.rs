@@ -2107,13 +2107,16 @@ fn api_status_widget_compact_all_cells_colored_and_trailing_in_the_last_colour()
 }
 
 #[test]
-fn api_status_widget_compact_empty_components_blank() {
+fn api_status_widget_before_the_status_page_answers_draws_every_component() {
     let palette = ColorConfig::default();
     let widget = ApiStatusWidget {
         status: ApiStatusValues::default(),
     };
     let grid = paint_into(&widget, 7, 1, &palette);
-    assert_eq!(row_text(&grid, 0).trim_end(), "");
+    assert_eq!(row_text(&grid, 0), " W A C ");
+    let first = grid.get(1, 0).unwrap();
+    assert_eq!(first.style.bg, Some(palette.bar_empty));
+    assert_eq!(first.style.fg, Some(palette.bar_label_fg));
 }
 
 #[test]

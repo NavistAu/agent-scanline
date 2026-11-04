@@ -64,13 +64,20 @@ impl Widget for ApiStatusWidget {
         let wide = canvas.width() >= 24;
         let mut x = 0;
         let mut last = None;
+        // Before the status page has answered: every component, in no status's colour.
+        let waiting = self.status.status.is_empty();
         for (id, icon, abbr, letter) in COMPONENTS {
-            let Some(status) = self.status.status.get(*id) else {
-                continue;
+            let (bg, fg) = match self.status.status.get(*id) {
+                Some(status) => (
+                    component_status_color(status, ctx.palette),
+                    ctx.palette.bar_dark_fg,
+                ),
+                None if waiting => (ctx.palette.bar_empty, ctx.palette.bar_label_fg),
+                None => continue,
             };
             let style = CellStyle {
-                bg: Some(component_status_color(status, ctx.palette)),
-                fg: Some(ctx.palette.bar_dark_fg),
+                bg: Some(bg),
+                fg: Some(fg),
                 bold: true,
                 ..Default::default()
             };
