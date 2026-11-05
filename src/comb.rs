@@ -48,7 +48,6 @@ pub const EXEC: bool = true;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lookup {
     Hit {
-        stale: bool,
         age_ms: u64,
     },
     Miss,
@@ -61,7 +60,6 @@ impl Lookup {
     pub fn of(answer: &Result<Option<Got>, FetchError>) -> Self {
         match answer {
             Ok(Some(got)) if got.data.is_some() => Lookup::Hit {
-                stale: got.stale.unwrap_or(false),
                 age_ms: got.age_ms.unwrap_or(0) as u64,
             },
             Ok(_) | Err(FetchError::Rejected(_)) => Lookup::Miss,
@@ -324,7 +322,6 @@ impl Fetch for MapDaemon {
             rest,
             memo: None,
             age_ms,
-            stale: age_ms.map(|_| false),
         }))
     }
 

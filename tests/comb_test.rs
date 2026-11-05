@@ -141,16 +141,9 @@ fn a_lookup_names_what_a_read_found() {
     let hit = Ok(Some(Got {
         data: Some(json!(1)),
         age_ms: Some(1500),
-        stale: Some(true),
         ..Got::default()
     }));
-    assert_eq!(
-        Lookup::of(&hit),
-        Lookup::Hit {
-            stale: true,
-            age_ms: 1500
-        }
-    );
+    assert_eq!(Lookup::of(&hit), Lookup::Hit { age_ms: 1500 });
     let template_only = Ok(Some(Got {
         template: Some(json!("{{ 1 }}")),
         ..Got::default()

@@ -322,10 +322,7 @@ fn bind_widget(node: &mut Node, node_index: usize, ctx: &mut BindCtx) -> Result<
 }
 
 /// A widget drawn from its template now: comb's, and as fresh as can be.
-const FRESH: Lookup = Lookup::Hit {
-    stale: false,
-    age_ms: 0,
-};
+const FRESH: Lookup = Lookup::Hit { age_ms: 0 };
 
 // ─── NativeBinder ────────────────────────────────────────────────────────
 

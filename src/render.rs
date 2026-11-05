@@ -304,14 +304,13 @@ fn build_widget_map(tree: &StyledTree, boxes: &mut [Option<Box<dyn Widget>>]) ->
 
 /// `source=` per spec §7: `fallback` for a native (`Origin::Fallback`,
 /// regardless of `fetch` — that's where the value came from, comb or not);
-/// otherwise `comb-{hit,stale,miss}` from `fetch`, or `unavailable` when the
+/// otherwise `comb-{hit,miss}` from `fetch`, or `unavailable` when the
 /// source itself couldn't be reached.
 fn source_field(origin: Origin, lookup: &Lookup) -> &'static str {
     match origin {
         Origin::Fallback => "fallback",
         Origin::Comb => match lookup {
-            Lookup::Hit { stale: false, .. } => "comb-hit",
-            Lookup::Hit { stale: true, .. } => "comb-stale",
+            Lookup::Hit { .. } => "comb-hit",
             Lookup::Miss => "comb-miss",
             Lookup::Unavailable => "unavailable",
         },
@@ -322,8 +321,7 @@ fn source_field(origin: Origin, lookup: &Lookup) -> &'static str {
 /// from `source=` (which stays `fallback` regardless).
 fn probe_field(lookup: &Lookup) -> &'static str {
     match lookup {
-        Lookup::Hit { stale: false, .. } => "hit",
-        Lookup::Hit { stale: true, .. } => "stale",
+        Lookup::Hit { .. } => "hit",
         Lookup::Miss => "miss",
         Lookup::Unavailable => "unavailable",
     }
