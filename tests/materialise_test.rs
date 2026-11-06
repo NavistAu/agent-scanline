@@ -120,6 +120,8 @@ fn every_generated_line_passes_the_daemons_lint() {
     let known = Known {
         providers: &providers,
         libraries: &libraries,
+        // the generated file has no daemon Source reading a template-only value
+        templates: &[],
     };
 
     let mut lines: Vec<(String, Line, String)> = Vec::new();

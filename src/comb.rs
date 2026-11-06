@@ -150,7 +150,7 @@ impl Store for Daemon {
         let Some(session) = self.session.as_mut() else {
             return false;
         };
-        match session.put(key, data, ttl, path) {
+        match session.put(key, data, ttl, path, false) {
             Ok(()) => true,
             Err(e) => {
                 debug_log!("comb: put {key}: {e}");

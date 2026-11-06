@@ -554,7 +554,9 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "libbeachcomber"
-version = "0.9.1"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bf272ce9ae03c3912863c03eed78fb23818b0db58448bbdefa3231ecf4b57d4"
 dependencies = [
  "base64",
  "crc32fast",

@@ -18,7 +18,7 @@ libc = "0.2"
 taffy = { version = "0.14", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 roxmltree = "0.21"
 cssparser = "0.37"
-libbeachcomber = "0.9"
+libbeachcomber = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
@@ -36,6 +36,3 @@ path = "src/main.rs"
 opt-level = "z"
 lto = true
 strip = true
-
-[patch.crates-io]
-libbeachcomber = { path = "beachcomber/libbeachcomber" }
