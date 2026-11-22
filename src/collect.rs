@@ -721,6 +721,48 @@ pub fn publish_scanline(
     (session_ok, global_ok)
 }
 
+/// The statusline-only fields claude-comb reads (`claude_statusline.<sid>`).
+const STATUSLINE_FIELDS: [&str; 9] = [
+    "prompt_cache",
+    "rate_limits",
+    "context_window",
+    "model",
+    "effort",
+    "output_style",
+    "thinking",
+    "fast_mode",
+    "vim",
+];
+
+/// How long a session's statusline facts outlive its last render. Renders come
+/// at least every `refreshInterval` (15s), so this is a few missed ones;
+/// liveness itself is claude-comb's `claude.sessions` check, not this.
+const STATUSLINE_TTL: &str = "5m";
+
+/// Puts the statusline's own facts, verbatim from `raw` (the stdin JSON), to
+/// the global entry `claude_statusline.<session_id>`. Whether it was put;
+/// false for a missing or empty session id, or a failed put (debug-logged).
+pub fn publish_statusline(store: &mut dyn Store, raw: &serde_json::Value) -> bool {
+    let Some(sid) = raw
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let facts: serde_json::Map<_, _> = STATUSLINE_FIELDS
+        .iter()
+        .filter_map(|k| raw.get(*k).map(|v| (k.to_string(), v.clone())))
+        .collect();
+    let key = libbeachcomber::key::push("claude_statusline", sid);
+    store.put(
+        &key,
+        serde_json::Value::Object(facts),
+        Some(STATUSLINE_TTL),
+        None,
+    )
+}
+
 /// The `~` substitution half of [`shorten_path`], split out so
 /// `WorkspaceValues::path_full` (the un-truncated display form) can share it
 /// instead of re-truncating `shorten_path`'s own output.

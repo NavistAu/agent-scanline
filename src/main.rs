@@ -7,7 +7,7 @@ use claude_scanline::{
     comb::{self, Daemon, Memo},
     config, debug_log,
     layout::{statusline_width, terminal_width},
-    materialise, publish,
+    materialise,
     render::{RenderInput, SourceFile, render},
     stdin,
     template::Templates,
@@ -241,11 +241,7 @@ fn main() {
 
     // After the render is printed: best effort, never affects the output.
     if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&input) {
-        publish::publish(
-            &raw,
-            publish::config_dir().as_deref(),
-            publish::claude_pid,
-            values.now,
-        );
+        let ok = collect::publish_statusline(&mut comb, &raw);
+        debug_log!("comb: put claude_statusline ok={ok}");
     }
 }

@@ -148,7 +148,6 @@ dependencies = [
  "cssparser",
  "fd-lock",
  "libbeachcomber",
- "libc",
  "roxmltree",
  "serde",
  "serde_json",

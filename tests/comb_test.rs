@@ -285,3 +285,44 @@ fn daemon_unavailable_on_rejected_socket_path() {
         start.elapsed()
     );
 }
+
+// ─── publish_statusline ─────────────────────────────────────────────────────
+
+#[test]
+fn publish_statusline_puts_the_facts_globally_under_the_session() {
+    let raw = serde_json::json!({
+        "session_id": "abc-1", "cwd": "/x", "model": {"id": "m", "future": [1]},
+        "effort": {"level": "high"}, "vim": {"mode": "NORMAL"}
+    });
+    let mut daemon = MapDaemon::default();
+    assert!(claude_scanline::collect::publish_statusline(
+        &mut daemon,
+        &raw
+    ));
+    assert_eq!(
+        daemon.puts,
+        vec![(
+            "claude_statusline.abc-1".to_string(),
+            serde_json::json!({
+                "model": {"id": "m", "future": [1]},
+                "effort": {"level": "high"}, "vim": {"mode": "NORMAL"}
+            }),
+            None
+        )]
+    );
+}
+
+#[test]
+fn publish_statusline_skips_without_a_session_id() {
+    let mut daemon = MapDaemon::default();
+    for raw in [
+        serde_json::json!({"effort": "x"}),
+        serde_json::json!({"session_id": ""}),
+    ] {
+        assert!(!claude_scanline::collect::publish_statusline(
+            &mut daemon,
+            &raw
+        ));
+    }
+    assert!(daemon.puts.is_empty());
+}
