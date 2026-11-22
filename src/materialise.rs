@@ -442,7 +442,7 @@ pub fn generated_path() -> Option<PathBuf> {
 
 /// Bumped whenever the drop-in [`generate`] writes changes for the same
 /// inputs, so an upgraded binary rewrites a file an older one left.
-const GENERATOR_VERSION: u32 = 23;
+const GENERATOR_VERSION: u32 = 24;
 
 /// Persisted across renders (`state_path`) so `resync_if_needed` can tell,
 /// in one cheap comparison, whether anything that would change the
