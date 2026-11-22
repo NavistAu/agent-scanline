@@ -24,7 +24,7 @@ use claude_scanline::comb::Memo;
 use claude_scanline::config::ColorConfig;
 use claude_scanline::template::Templates;
 use claude_scanline::values::ScanlineValues;
-use libbeachcomber::engine::{EngineCtx, build_engine_env};
+use libbeachcomber::engine::{EngineCtx, engine_env, with_ctx};
 use libbeachcomber::eval::eval_line;
 use serde_json::{Map, Value, json};
 
@@ -58,12 +58,14 @@ fn daemon_line(path: &str) -> String {
 
 /// One daemon line over `data`, evaluated as a Source evaluates it.
 fn source_line(path: &str, data: &Value, now: SystemTime) -> Option<Value> {
-    let env = build_engine_env(Arc::new(EngineCtx {
+    let env = engine_env();
+    let src = daemon_line(path);
+    let ctx = Arc::new(EngineCtx {
         now,
         ..EngineCtx::default()
-    }));
-    let src = daemon_line(path);
-    eval_line(&env, &src, &json!({ "data": data })).unwrap_or_else(|e| panic!("{path}: {e}"))
+    });
+    with_ctx(ctx, || eval_line(&env, &src, &json!({ "data": data })))
+        .unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
 /// Every recorded row of `state` drawn through scanline's own path.

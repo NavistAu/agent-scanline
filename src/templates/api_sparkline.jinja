@@ -1,7 +1,7 @@
 {%- set w = env.SCANLINE_WIDTH | int -%}
 {%- set th = scanline.theme -%}
 {%- set k = scanline.status_page -%}
-{%- set t = now() -%}
+{%- set t = _.now() -%}
 {%- set start = t - (w * 3600) -%}
 {%- set ns = namespace(ev=[]) -%}
 {%- if w > 0 -%}

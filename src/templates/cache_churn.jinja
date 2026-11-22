@@ -3,5 +3,5 @@
 {%- set p = c.prompt -%}
 {%- set chn = (c.churn | int) if (c.churn is number) else 0 -%}
 {%- set abbr = (("%.1f" | format(chn / 1000000.0)) ~ "M") if (chn >= 1000000) else ((("%.1f" | format(chn / 1000.0)) ~ "k") if (chn >= 1000) else (chn ~ "")) -%}
-{%- set missed = (c.churn is number) and p and (p.misses > 0) and (p.last_miss_at is number) and ((now() - (p.last_miss_at | int)) <= 600) -%}
+{%- set missed = (c.churn is number) and p and (p.misses > 0) and (p.last_miss_at is number) and ((_.now() - (p.last_miss_at | int)) <= 600) -%}
 {{- ((("+" ~ abbr) if (c.churn is number) else "") | fg(th.muted)) ~ ((" ✗ " ~ (p.miss_label | default("miss"))) | fg(th.orange) if missed else "") -}}

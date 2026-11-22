@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use claude_scanline::color::Rgb;
 use claude_scanline::comb_config;
@@ -8,7 +7,7 @@ use claude_scanline::config::ColorConfig;
 use claude_scanline::materialise::{
     WIDGETS, generate, generated_path, load_state, resync_if_needed, state_path, write_if_changed,
 };
-use libbeachcomber::engine::{EngineCtx, build_engine_env};
+use libbeachcomber::engine::engine_env;
 use libbeachcomber::eval::{Known, Line, Probe, lint};
 use tempfile::TempDir;
 
@@ -91,8 +90,12 @@ fn the_vendored_fixture_is_beachcombers() {
         return;
     }
     for name in ["10-scanline.toml", "states.json", "cells.json"] {
+        // The vendored drop-in carries `schema.version = 2` as its first
+        // line, which beachcomber's fixture (stamped by comb, not written) lacks.
+        let vendored = fs::read_to_string(fixtures().join(name)).unwrap();
+        let vendored = vendored.strip_prefix("schema.version = 2\n").unwrap_or(&vendored);
         assert_eq!(
-            fs::read(fixtures().join(name)).unwrap(),
+            vendored.as_bytes(),
             fs::read(upstream.join(name)).unwrap(),
             "tests/fixtures/one-tree/{name} differs from beachcomber's"
         );
@@ -106,7 +109,7 @@ fn the_vendored_fixture_is_beachcombers() {
 #[test]
 fn every_generated_line_passes_the_daemons_lint() {
     let doc = parsed(&default_drop_in());
-    let probe = Probe::new(build_engine_env(Arc::new(EngineCtx::default())));
+    let probe = Probe::new(engine_env());
     let providers: Vec<String> = ["scanline", "git", "gitstats", "claude_status"]
         .map(String::from)
         .to_vec();
@@ -177,7 +180,7 @@ fn every_generated_line_passes_the_daemons_lint() {
 fn the_drop_in_has_only_one_tree_roots() {
     let doc = parsed(&default_drop_in());
     let roots: Vec<&String> = doc.keys().collect();
-    assert_eq!(roots, ["client", "daemon"]);
+    assert_eq!(roots, ["client", "daemon", "schema"]); // schema.version, the stamp
     let template = at(&doc, "client.providers.scanline.template").unwrap();
     for widget in WIDGETS {
         assert!(template[widget].is_str(), "a template for {widget}");

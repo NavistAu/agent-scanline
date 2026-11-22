@@ -8,4 +8,4 @@
 {%- set collides = (mcol >= right_start) and (mcol < w) -%}
 {%- set pstart = ([mcol - (label | width), 0] | max) if collides else right_start -%}
 {%- set pend = mcol if collides else w -%}
-{{- bar(w, {"value": p / 100, "colour": col, "marker": 0.65, "marker_round": "floor", "marker_char": "!", "marker_fg": th.red, "text": label[0:(pend - pstart)] | pad(pend, "right"), "text_fg": col}, empty=th.bar_empty, fill_fg=th.bar_dark_fg, bold=true) -}}
+{{- _.bar(w, {"value": p / 100, "colour": col, "marker": 0.65, "marker_round": "floor", "marker_char": "!", "marker_fg": th.red, "text": label[0:(pend - pstart)] | pad(pend, "right"), "text_fg": col}, empty=th.bar_empty, fill_fg=th.bar_dark_fg, bold=true) -}}

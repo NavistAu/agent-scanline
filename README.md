@@ -139,7 +139,7 @@ mix as needed:
   <provider>.<field>` prints, drawn with its colours kept. scanline resolves
   it with libbeachcomber's resolver, the one `comb get` uses, so `comb get`
   from a shell shows exactly what the widget draws. Typically pure jinja
-  over comb's providers, or `exec([...])` of a small script.
+  over comb's providers, or `_.exec([...])` of a small script.
 - **A provider's data** — a Source or a `put` of a provider's own facts,
   placed as text: a string draws as plain text, and an object with
   `"kind": "renderable"` and a `fragment` (or `"kind": "template"` and a
@@ -171,7 +171,7 @@ printf '\033[2m %s\033[0m' "$(date +%H:%M)"
 
 ```toml
 [client.providers.chronoclaude]
-template.last_activity = "{{ exec(['/absolute/path/to/chronoclaude-last-activity'], stdin=scanline.stdin, timeout='1s') }}"
+template.last_activity = "{{ _.exec(['/absolute/path/to/chronoclaude-last-activity'], stdin=scanline.stdin, timeout='1s') }}"
 ```
 
 `layout.html`:
@@ -206,7 +206,7 @@ template.theme.green = "#9ece6a"
 ```
 
 The template is beachcomber's usual `{{ }}` syntax, with its library:
-`fg`/`bg`/`bold`/`dim` style text, `bar()` draws a fill bar, `pad`,
+`fg`/`bg`/`bold`/`dim` style text, `_.bar()` draws a fill bar, `pad`,
 `width`, `ramp`, `duration` and the rest are beachcomber's documentation.
 The generated file's own templates are the worked examples, and its
 `[client.providers.scanline.macro]` libraries (`usage`, `rate`) can be
@@ -216,7 +216,7 @@ this render, never a daemon round trip; `git.*` (git isn't published under
 provider's refs are daemon reads. A template reads its own solved width as
 `env.SCANLINE_WIDTH`, and the rest of `env` is scanline's environment —
 `TERM` and `COLORTERM` set the colour depth, as they do for `comb get` —
-which is also what an `exec()` child runs with. A built-in widget's
+which is also what an `_.exec()` child runs with. A built-in widget's
 template is drawn at its solved width and laid out as its native measures;
 another provider's widget is drawn at its own content's size, unless its
 template names `SCANLINE_WIDTH` (or imports a macro library), in which case

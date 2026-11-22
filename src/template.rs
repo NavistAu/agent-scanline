@@ -289,6 +289,7 @@ impl Fetch for Local<'_> {
             rest,
             memo: None,
             age_ms,
+            ..Default::default()
         }))
     }
 

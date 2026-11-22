@@ -140,7 +140,7 @@ fn text_is_one_row_with_no_control_characters() {
     let daemon = MapDaemon::with("x", json!({"a": 1, "b": 2}));
     assert_eq!(
         text(daemon, json!({}), "{{ x }}").unwrap(),
-        "a=1 b=2",
+        "a  1 b  2",
         "a container prints as comb get prints it, one line per leaf, joined"
     );
 }
@@ -340,4 +340,16 @@ fn an_absent_widget_draws_nothing() {
         Some(json!("")),
         "no cache stats: nothing to draw"
     );
+}
+
+#[test]
+fn a_widget_calls_comb_functions_through_underscore() {
+    // Schema-2 templates spell `_.now()`; a libbeachcomber without `_` bound
+    // (the published 0.10.x) fails every one and the binder falls back.
+    let mut daemon = MapDaemon::default();
+    daemon
+        .templates
+        .insert("scanline".into(), json!({"w": "{{ _.now() }}"}));
+    let (drawn, _) = with_templates(daemon, json!({}), &[], |t| t.widget("scanline.w", None));
+    assert_eq!(drawn.unwrap(), Some(json!(0)));
 }

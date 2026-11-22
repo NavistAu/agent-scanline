@@ -17,7 +17,7 @@
     {%- set mk = [((q.time_pct / 100 * w) | round | int), ([0, w - 1] | max)] | min -%}
     {%- set rstart = [0, w - ((ps | width) + 1)] | max -%}
     {%- set pstart = ([(nm | width) + 2, rstart] | min) if (hasmk and (mk >= rstart) and (mk < (rstart + (ps | width)))) else rstart -%}
-    {{- bar(w, {"value": p / 100, "colour": col, "marker": (q.time_pct / 100) if hasmk else none, "text": ((" " ~ nm) | pad(pstart)) ~ ps, "text_fg": th.bar_label_fg}, empty=th.bar_empty, fill_fg=th.bar_dark_fg, bold=true) -}}
+    {{- _.bar(w, {"value": p / 100, "colour": col, "marker": (q.time_pct / 100) if hasmk else none, "text": ((" " ~ nm) | pad(pstart)) ~ ps, "text_fg": th.bar_label_fg}, empty=th.bar_empty, fill_fg=th.bar_dark_fg, bold=true) -}}
 {%- else -%}
     {%- set c = step(m.short, m.thinking, m.fast, m.effort, w) | int -%}
     {%- set eff = (effort_form(m.effort, 0) if (c <= 1) else (effort_form(m.effort, 1) if (c == 2) else "")) if m.effort else "" -%}

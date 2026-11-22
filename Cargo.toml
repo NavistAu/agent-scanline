@@ -36,3 +36,8 @@ path = "src/main.rs"
 opt-level = "z"
 lto = true
 strip = true
+
+# Schema-2 templates (`_.lup()`) need a libbeachcomber newer than the published
+# 0.10.1; drop this patch (and the symlink note in .gitignore) when one ships.
+[patch.crates-io]
+libbeachcomber = { path = "beachcomber/libbeachcomber" }

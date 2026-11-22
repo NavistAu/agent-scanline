@@ -322,6 +322,7 @@ impl Fetch for MapDaemon {
             rest,
             memo: None,
             age_ms,
+            ..Default::default()
         }))
     }
 

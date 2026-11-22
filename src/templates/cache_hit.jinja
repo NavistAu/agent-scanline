@@ -3,7 +3,7 @@
 {%- set hp = (c.hit_pct | float) if (c.hit_pct is number) else 0.0 -%}
 {%- set col = hp | ramp([50, 80], [th.red, th.orange, th.green]) -%}
 {%- set p = c.prompt -%}
-{%- set left = ((p.expires_at | int) - now()) if (p and (p.expires_at is number)) else 0 -%}
+{%- set left = ((p.expires_at | int) - _.now()) if (p and (p.expires_at is number)) else 0 -%}
 {%- set warm = (c.hit_pct is number) and p and p.warm and (left > 0) -%}
 {%- set cold = (c.hit_pct is number) and p and (not warm) and p.caching_observed and (p.cold_tokens is number) -%}
 {%- set ct = p.cold_tokens | int if cold else 0 -%}

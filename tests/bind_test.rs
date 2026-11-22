@@ -601,7 +601,7 @@ fn any_providers_template_draws_and_reads_its_node_once() {
 
 #[test]
 fn a_widget_template_may_exec() {
-    let daemon = templated("p", json!({"w": "{{ exec(['printf', 'ran']) }}"}));
+    let daemon = templated("p", json!({"w": "{{ _.exec(['printf', 'ran']) }}"}));
     let out = render_with(
         daemon,
         &ScanlineValues::default(),
@@ -769,7 +769,7 @@ fn a_text_templates_ref_renders_empty_when_the_daemon_is_down() {
 
 #[test]
 fn a_text_template_may_not_exec() {
-    let layout = r#"<statusline><text>{{ exec(['printf', 'ran']) }}</text></statusline>"#;
+    let layout = r#"<statusline><text>{{ _.exec(['printf', 'ran']) }}</text></statusline>"#;
     let err = with_binder(MapDaemon::default(), &ScanlineValues::default(), |binder| {
         render(&mut RenderInput {
             layout_src: layout,
