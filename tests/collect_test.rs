@@ -233,6 +233,7 @@ fn values_round_trip_serde() {
             fast: false,
             thinking: false,
             effort: None,
+            output_style: None,
         },
         session: SessionValues {
             id: "sess-1".to_string(),

@@ -311,8 +311,8 @@ fn model_line_shows_fast_and_thinking_glyphs() {
     let grid = paint_into(&widget, 40, 1, &palette);
     let row1 = row_text(&grid, 0);
     assert!(
-        row1.starts_with("Sonnet4.6-200K ⚡💭"),
-        "expected name + space + glyphs, got {row1:?}"
+        row1.starts_with("💭 Sonnet4.6-200K ⚡"),
+        "expected thinking, name, fast, got {row1:?}"
     );
 }
 
@@ -336,11 +336,11 @@ fn model_line_shows_every_level_dim() {
     let palette = ColorConfig::default();
     for (level, word) in [
         ("low", "Low"),
-        ("medium", "Medium"),
+        ("medium", "Med"),
         ("high", "High"),
-        ("xhigh", "Xhigh"),
+        ("xhigh", "Xhi"),
         ("max", "Max"),
-        ("ultra", "Ultra"),
+        ("ultra", "Ult"),
     ] {
         let grid = paint_into(
             &plain_model("Sonnet4.6", level, false, false),
@@ -355,47 +355,86 @@ fn model_line_shows_every_level_dim() {
     }
 }
 
-/// The priority order at its boundaries: icons go first, then the effort
-/// shrinks full -> short -> letter, then it goes. "Sonnet4.6" is 9 columns,
-/// "/Xhigh" 6, "/Xhi" 4, "/X" 2, the icons " ⚡💭" 5.
+/// A plain model line with an output style.
+fn styled_model(style: &str, fast: bool, thinking: bool) -> ModelWidget {
+    let mut m = plain_model("Sonnet4.6", "xhigh", fast, thinking);
+    m.model.output_style = Some(style.to_string());
+    m
+}
+
+fn plain_row(m: &ModelWidget, width: usize) -> String {
+    row_text(&paint_into(m, width, 1, &ColorConfig::default()), 0)
+        .trim_end()
+        .to_string()
+}
+
+/// The sacrifice order at its boundaries: the output style (truncated to no
+/// fewer than 3 visible characters, then dropped), then `⚡`, then the effort
+/// (`/Xhi` -> `/X` -> gone), then `💭`, and last the name truncates.
+/// "Sonnet4.6" is 9 columns, "💭 " 3, "/Xhi" 4, " ⚡" 3, "/Explanatory" 12.
 #[test]
-fn model_line_gives_up_icons_then_effort_form_then_effort() {
-    let palette = ColorConfig::default();
-    let m = plain_model("Sonnet4.6", "xhigh", true, true);
+fn model_line_gives_up_style_fast_effort_thinking_name_in_order() {
+    let m = styled_model("Explanatory", true, true);
     for (width, want) in [
-        (20, "Sonnet4.6/Xhigh ⚡💭"),
-        (19, "Sonnet4.6/Xhigh"),
-        (15, "Sonnet4.6/Xhigh"),
-        (14, "Sonnet4.6/Xhi"),
-        (13, "Sonnet4.6/Xhi"),
-        (12, "Sonnet4.6/X"),
-        (11, "Sonnet4.6/X"),
-        (10, "Sonnet4.6"),
+        (31, "💭 Sonnet4.6/Xhi/Explanatory ⚡"),
+        (30, "💭 Sonnet4.6/Xhi/Explanato… ⚡"),
+        (24, "💭 Sonnet4.6/Xhi/Exp… ⚡"),
+        (23, "💭 Sonnet4.6/Xhi/Ex… ⚡"),
+        (22, "💭 Sonnet4.6/Xhi ⚡"),
+        (19, "💭 Sonnet4.6/Xhi ⚡"),
+        (18, "💭 Sonnet4.6/Xhi"),
+        (16, "💭 Sonnet4.6/Xhi"),
+        (15, "💭 Sonnet4.6/X"),
+        (14, "💭 Sonnet4.6/X"),
+        (13, "💭 Sonnet4.6"),
+        (12, "💭 Sonnet4.6"),
+        (11, "Sonnet4.6"),
+        (9, "Sonnet4.6"),
+        (8, "Sonnet4."),
     ] {
-        let row = row_text(&paint_into(&m, width, 1, &palette), 0);
-        assert_eq!(row.trim_end(), want, "width {width}");
+        assert_eq!(plain_row(&m, width), want, "width {width}");
     }
+}
+
+#[test]
+fn model_line_hides_the_default_output_style_and_dims_a_custom_one() {
+    // `collect` drops "default"; a style that reaches the widget is shown.
+    let none = plain_model("Sonnet4.6", "high", false, false);
+    assert_eq!(plain_row(&none, 40), "Sonnet4.6/High");
+    let m = styled_model("Learning", false, false);
+    let grid = paint_into(&m, 40, 1, &ColorConfig::default());
+    assert_eq!(row_text(&grid, 0).trim_end(), "Sonnet4.6/Xhi/Learning");
+    assert!(grid.get(13, 0).unwrap().style.dim, "the style is dim");
+    assert!(!grid.get(0, 0).unwrap().style.dim);
+}
+
+#[test]
+fn model_line_puts_thinking_before_the_name_and_fast_at_the_end() {
+    let m = styled_model("Learning", true, true);
+    let row = plain_row(&m, 40);
+    assert!(row.starts_with("💭 Sonnet4.6"), "{row:?}");
+    assert!(row.ends_with(" ⚡"), "{row:?}");
 }
 
 #[test]
 fn model_line_effort_forms_per_level() {
     let palette = ColorConfig::default();
-    // (level, full, short, letter) as "/form" widths from "M" (1 column).
-    for (level, full, short, letter) in [
-        ("low", "Low", "Low", "L"),
-        ("medium", "Medium", "Med", "M"),
-        ("high", "High", "High", "H"),
-        ("xhigh", "Xhigh", "Xhi", "X"),
-        ("max", "Max", "Max", "S"),
-        ("ultra", "Ultra", "Ult", "U"),
+    // (level, mid, letter): the full word is never shown.
+    for (level, short, letter) in [
+        ("low", "Low", "L"),
+        ("medium", "Med", "M"),
+        ("high", "High", "H"),
+        ("xhigh", "Xhi", "X"),
+        ("max", "Max", "S"),
+        ("ultra", "Ult", "U"),
     ] {
-        for form in [full, short, letter] {
+        for form in [short, letter] {
             let width = 2 + form.len();
             let row = row_text(
                 &paint_into(&plain_model("M", level, false, false), width, 1, &palette),
                 0,
             );
-            let longest = [full, short, letter]
+            let longest = [short, letter]
                 .into_iter()
                 .find(|f| 2 + f.len() <= width)
                 .unwrap();
@@ -445,20 +484,16 @@ fn quota_bar_keeps_fast_and_thinking_glyphs() {
         "pct text dropped or mangled: {row1:?}"
     );
 
-    // used=50% of width 28 -> filled THRESHOLD is column 14, but a wide
-    // glyph's whole 2-column span counts as filled whenever its start
-    // column is under that threshold: leading space + name + the
-    // name/glyph separator space fill columns 0-12 (13 cols), ⚡ starts at
-    // column 13 (< 14, so its 2-column span at 13-14 is also filled) —
-    // 15 filled columns total — and the boundary falls before 💭 (columns
-    // 15-16).
+    // used=50% of width 28 -> filled THRESHOLD is column 14. Row: leading
+    // space (0), 💭 (1-2), space (3), name (4-14), space (15), ⚡ (16-17):
+    // every cell starting under column 14 is filled, so 14 columns.
     let fill_color = palette.threshold(50.0);
     let filled_cols = (0..28)
         .filter(|&x| grid.get(x, 0).unwrap().style.bg == Some(fill_color))
         .count();
     assert_eq!(
-        filled_cols, 15,
-        "expected exactly 15 filled columns, row: {row1:?}"
+        filled_cols, 14,
+        "expected exactly 14 filled columns, row: {row1:?}"
     );
 }
 
@@ -496,7 +531,7 @@ fn quota_bar_marker_after_wide_glyph_lands_at_correct_column() {
 }
 
 /// The quota bar: the same order inside the name budget (`width - 6` for a
-/// two-digit percentage). "Fable5" is 6 columns, the icons " ⚡" 3.
+/// two-digit percentage). "Fable5" is 6 columns, " ⚡" 3.
 #[test]
 fn quota_bar_gives_up_icons_then_effort_form_then_effort() {
     let palette = ColorConfig::default();
@@ -515,10 +550,8 @@ fn quota_bar_gives_up_icons_then_effort_form_then_effort() {
         now: 0,
     };
     for (width, name) in [
-        (21, " Fable5/Xhigh ⚡"),
-        (20, " Fable5/Xhigh"),
-        (18, " Fable5/Xhigh"),
-        (17, " Fable5/Xhi"),
+        (19, " Fable5/Xhi ⚡"),
+        (18, " Fable5/Xhi"),
         (16, " Fable5/Xhi"),
         (15, " Fable5/X"),
         (14, " Fable5/X"),

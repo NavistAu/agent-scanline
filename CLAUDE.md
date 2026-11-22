@@ -138,7 +138,7 @@ overridable primitives — one Rust struct per row, no more 2-row fused
 paints:
 - `scanline.session_bar` — full-height session-colour accent bar (`align-self: stretch`; not a 1-row primitive like the rest). With vim mode on it is two columns and its shape is the mode: INSERT a thick right chevron (`◥◣` over `◢◤`), VISUAL a left one, NORMAL a 7/8-cell bar (`▐▍`)
 - `scanline.context_bar` — context window usage bar
-- `scanline.model` — model name/quota bar (fast/thinking glyphs, effort tag, agent/session name)
+- `scanline.model` — model name/quota bar: `💭 ` (thinking) + name + `/<effort>` (mid or letter form only) + `/<output style>` (stdin `output_style.name`, unless `default`) + ` ⚡` (fast), then agent/session name. Fit order in `fit_model_name` / `macro.model.jinja` (keep identical): style (ellipsised to ≥3 chars, then dropped), `⚡`, effort mid → letter → dropped, `💭`, name truncates. The style shows only while everything else fits.
 - `scanline.rate_5h` / `scanline.rate_7d` — 5-hour / 7-day rate-limit bars, or the overage countdown bar (5H slot only)
 - `scanline.cwd` — project path + subdir
 - `scanline.git_branch` — branch name + ahead/behind + worktree indicator, plus a trailing `(parent)` parenthetical naming the branch's resolved parent (2026-09-03 glyph-alignment revision) when it differs from the current branch

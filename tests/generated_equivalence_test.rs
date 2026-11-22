@@ -225,6 +225,7 @@ fn busy_values() -> ScanlineValues {
             fast: true,
             thinking: true,
             effort: Some("high".to_string()),
+            output_style: Some("Explanatory".to_string()),
         },
         session: SessionValues {
             id: "equiv-session-0001".to_string(),
@@ -326,6 +327,7 @@ fn overage_values() -> ScanlineValues {
             fast: false,
             thinking: true,
             effort: Some("medium".to_string()),
+            output_style: Some("Learning".to_string()),
         },
         session: SessionValues {
             id: "equiv-session-0002".to_string(),
@@ -486,24 +488,32 @@ fn model_effort_matches_native_at_every_width() {
     }
 }
 
-/// The template's own drawing at the boundaries: icons, then the form, then
-/// the effort (`Fable5-200K` is 11 columns, the icons 5, `/Xhigh` 6,
-/// `/Xhi` 4, `/X` 2). The tag is dim; nothing else is.
+/// The template's own drawing at the boundaries, in the sacrifice order:
+/// the output style, `⚡`, the effort (`/Xhi` -> `/X` -> gone), `💭`, the
+/// name (`Fable5-200K` is 11 columns, `💭 ` 3, `/Xhi` 4, ` ⚡` 3).
 #[test]
-fn model_template_gives_up_icons_then_form_then_effort() {
+fn model_template_gives_up_style_fast_effort_thinking_in_order() {
     let mut values = busy_values();
     values.model.effort = Some("xhigh".to_string());
+    values.model.output_style = Some("Learning".to_string());
     values.session.name = None;
     values.session.agent = None;
     for (width, want) in [
-        (22, "Fable5-200K/Xhigh ⚡💭"),
-        (21, "Fable5-200K/Xhigh"),
-        (17, "Fable5-200K/Xhigh"),
-        (16, "Fable5-200K/Xhi"),
-        (15, "Fable5-200K/Xhi"),
-        (14, "Fable5-200K/X"),
-        (13, "Fable5-200K/X"),
-        (12, "Fable5-200K"),
+        (30, "💭 Fable5-200K/Xhi/Learning ⚡"),
+        (29, "💭 Fable5-200K/Xhi/Learni… ⚡"),
+        (27, "💭 Fable5-200K/Xhi/Lear… ⚡"),
+        (25, "💭 Fable5-200K/Xhi/Le… ⚡"),
+        (24, "💭 Fable5-200K/Xhi ⚡"),
+        (21, "💭 Fable5-200K/Xhi ⚡"),
+        (20, "💭 Fable5-200K/Xhi"),
+        (18, "💭 Fable5-200K/Xhi"),
+        (17, "💭 Fable5-200K/X"),
+        (16, "💭 Fable5-200K/X"),
+        (15, "💭 Fable5-200K"),
+        (14, "💭 Fable5-200K"),
+        (13, "Fable5-200K"),
+        (11, "Fable5-200K"),
+        (10, "Fable5-200"),
     ] {
         let row = text_of(&generated_row("model", &values, width));
         assert_eq!(row.trim_end(), want, "plain @{width}");
@@ -516,10 +526,9 @@ fn model_template_gives_up_icons_then_form_then_effort() {
     values.model.fast = true;
     values.model.thinking = false;
     for (width, want) in [
-        (21, " Fable5/Xhigh ⚡"),
-        (20, " Fable5/Xhigh"),
-        (18, " Fable5/Xhigh"),
-        (17, " Fable5/Xhi"),
+        (28, " Fable5/Xhi/Learning ⚡"),
+        (19, " Fable5/Xhi ⚡"),
+        (18, " Fable5/Xhi"),
         (16, " Fable5/Xhi"),
         (15, " Fable5/X"),
         (14, " Fable5/X"),
@@ -529,9 +538,9 @@ fn model_template_gives_up_icons_then_form_then_effort() {
         assert!(row.starts_with(want), "bar @{width}: {row:?}");
         assert!(row.trim_end().ends_with("42%"), "bar @{width}: {row:?}");
     }
-    // medium shows in both forms; max's letter is S.
+    // medium shows its mid form; max's letter is S.
     values.model.effort = Some("medium".to_string());
-    assert!(text_of(&generated_row("model", &values, 40)).contains("/Medium"));
+    assert!(text_of(&generated_row("model", &values, 40)).contains("/Med"));
     values.model.effort = Some("max".to_string());
     assert!(text_of(&generated_row("model", &values, 14)).contains("/S"));
 }

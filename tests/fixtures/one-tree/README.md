@@ -2,7 +2,10 @@
 
 Copied from beachcomber `feat/one-tree` at `efe4754` (`10-scanline.toml` and the
 `model` rows of `cells.json` re-recorded for the effort tag, as beachcomber's
-README says),
+README says; scanline later re-recorded `cache_hit`/`cache_churn` (now in the
+`muted` colour, not dim) in
+`10-scanline.toml`, those rows of `cells.json` and the two quota-bar `model` rows `A/W/model/22` and
+`R/W/model/22` for the new model layout),
 `libbeachcomber/tests/fixtures/scanline/` — its README there says how each
 file was recorded.
 

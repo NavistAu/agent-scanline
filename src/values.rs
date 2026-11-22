@@ -58,6 +58,9 @@ pub struct ModelValues {
     /// Reasoning effort level, lowercased at collect time (e.g. `"high"`).
     #[serde(default)]
     pub effort: Option<String>,
+    /// stdin's `output_style.name`; `None` when absent or `"default"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_style: Option<String>,
 }
 
 /// The pull/merge request associated with the current branch, if any.

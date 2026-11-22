@@ -293,9 +293,10 @@ Every fact a render gathers before painting (`collect::collect`'s `ScanlineValue
 | `scanline.context.exceeds_200k` | The fixed 200k-token ceiling has been crossed, independent of the model's actual context window size — the context bar shows a `⚠` warning and forces red when true. |
 | `scanline.model.id` / `.display_name` / `.short` | Model identity; `short` is the display form the context widget uses. |
 | `scanline.model.quota` | Per-model weekly quota (`pct`, `resets_at`), when the model has one. |
-| `scanline.model.fast` | Fast/turbo mode is on — renders as a `⚡` glyph on the model line. |
-| `scanline.model.thinking` | Extended thinking is on — renders as a `💭` glyph on the model line. |
-| `scanline.model.effort` | Reasoning effort level (e.g. `"high"`) — renders as a dim `·<level>` suffix, suppressed for `"medium"`. |
+| `scanline.model.fast` | Fast/turbo mode is on — renders as a trailing ` ⚡` on the model line. |
+| `scanline.model.thinking` | Extended thinking is on — renders as a leading `💭 ` on the model line. |
+| `scanline.model.effort` | Reasoning effort level (e.g. `"high"`) — a dim `/<form>` after the name, in its mid (`Med`, `Xhi`) or letter (`M`, `X`) form, never the full word. |
+| `scanline.model.output_style` | stdin's `output_style.name`, absent when it is `"default"` — a dim `/<style>` after the effort. The model line reads `💭 Sonnet4.6/Med/Learning ⚡`; under width pressure it gives up, in order, the style (ellipsised to 3 characters, then dropped), `⚡`, the effort (mid, letter, dropped), `💭`, and last the name truncates. The quota bar draws the same text over the bar. |
 | `scanline.session.id` / `.name` / `.agent` | Session identity. |
 | `scanline.session.color` | The resolved session border color (also injected as `--session-color`/`--session-color-dim`, above). |
 | `scanline.session.color_name` | The `/color` name when known (e.g. `"purple"`), regardless of whether it was actually used — see `[color] session` above. |

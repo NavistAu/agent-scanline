@@ -77,31 +77,28 @@ fn paint_model_row(
     width: usize,
     palette: &ColorConfig,
 ) {
-    let mut glyphs = String::new();
-    if model.fast {
-        glyphs.push('⚡');
-    }
-    if model.thinking {
-        glyphs.push('💭');
-    }
-
     if let Some(quota) = &model.quota {
         let remaining = quota
             .resets_at
             .map(|r| (r.max(0) as u64).saturating_sub(now));
         let pct_len = format!("{:.0}%", quota.pct).chars().count();
         let budget = width.saturating_sub(pct_len + 3);
-        let (tag, icons) = fit_model_name(&model.short, &glyphs, model.effort.as_deref(), budget);
-        let name_part = format!("{}{tag}{icons}", model.short);
-        paint_model_quota_bar(canvas, y, &name_part, quota.pct, remaining, width, palette);
+        let name = fit_model_name(model, budget);
+        paint_model_quota_bar(
+            canvas,
+            y,
+            &name.text(),
+            quota.pct,
+            remaining,
+            width,
+            palette,
+        );
     } else {
-        let (tag, icons) = fit_model_name(&model.short, &glyphs, model.effort.as_deref(), width);
+        let name = fit_model_name(model, width);
         paint_model_line(
             canvas,
             y,
-            &model.short,
-            &tag,
-            &icons,
+            &name,
             session.agent.as_deref(),
             session.name.as_deref(),
         );
@@ -133,45 +130,99 @@ fn effort_forms(level: &str) -> [String; 3] {
     }
 }
 
-/// The longest `/<form>` of `level` that fits `room` columns.
-fn effort_tag(level: &str, room: usize) -> Option<String> {
-    effort_forms(&level.to_lowercase())
-        .into_iter()
-        .map(|f| format!("/{f}"))
-        .find(|t| str_cols(t) <= room)
-}
-
 fn str_cols(s: &str) -> usize {
     s.chars().map(char_cols).sum()
 }
 
-/// What the model name carries after `short` in `budget` columns: the
-/// effort tag and the icons (` ⚡💭`, or empty), given up in this order when
-/// tight: the icons, then the effort full → short → letter, then the effort
-/// itself. The icons stay only with the full word, or when there is no
-/// effort to show. Mirrored by `macro.model.jinja`; keep them identical.
-fn fit_model_name(
-    short: &str,
-    glyphs: &str,
-    effort: Option<&str>,
-    budget: usize,
-) -> (String, String) {
-    let icons = if glyphs.is_empty() {
-        String::new()
-    } else {
-        format!(" {glyphs}")
-    };
-    let Some(level) = effort else {
-        return (String::new(), icons);
-    };
-    let used = str_cols(short);
-    let full = effort_tag(level, usize::MAX).unwrap_or_default();
-    if used + str_cols(&icons) + str_cols(&full) <= budget {
-        return (full, icons);
+/// The model name's parts after fitting, in paint order: `💭 `, `name`,
+/// dim `/effort` and `/style`, ` ⚡`.
+struct ModelName {
+    think: bool,
+    name: String,
+    effort: String,
+    style: String,
+    fast: bool,
+}
+
+impl ModelName {
+    fn text(&self) -> String {
+        format!(
+            "{}{}{}{}{}",
+            if self.think { "💭 " } else { "" },
+            self.name,
+            self.effort,
+            self.style,
+            if self.fast { " ⚡" } else { "" }
+        )
     }
-    match effort_tag(level, budget.saturating_sub(used)) {
-        Some(tag) => (tag, String::new()),
-        None => (String::new(), icons),
+}
+
+/// Fits the name into `budget` columns. Given up in this order: the output
+/// style (truncated with `…` to no fewer than 3 visible characters, then
+/// dropped), `⚡`, the effort (mid form → letter → dropped), `💭`, and last
+/// the name itself truncates. The style shows only while everything else
+/// does. Mirrored by `macro.model.jinja`; keep them identical.
+fn fit_model_name(model: &ModelValues, budget: usize) -> ModelName {
+    let forms = model
+        .effort
+        .as_deref()
+        .map(|l| effort_forms(&l.to_lowercase()));
+    let tag = |i: usize| {
+        forms
+            .as_ref()
+            .map_or(String::new(), |f| format!("/{}", f[i]))
+    };
+    let (mid, letter) = (tag(1), tag(2));
+    let name_w = str_cols(&model.short);
+    // (thinking, effort, fast), most to least.
+    let steps = [
+        (model.thinking, &mid, model.fast),
+        (model.thinking, &mid, false),
+        (model.thinking, &letter, false),
+        (model.thinking, &String::new(), false),
+        (false, &String::new(), false),
+    ];
+    let width = |(think, effort, fast): &(bool, &String, bool)| {
+        name_w + str_cols(effort) + if *think { 3 } else { 0 } + if *fast { 3 } else { 0 }
+    };
+    let Some((i, &(think, effort, fast))) =
+        steps.iter().enumerate().find(|(_, s)| width(s) <= budget)
+    else {
+        let mut name = String::new();
+        for ch in model.short.chars() {
+            if str_cols(&name) + char_cols(ch) > budget {
+                break;
+            }
+            name.push(ch);
+        }
+        return ModelName {
+            think: false,
+            name,
+            effort: String::new(),
+            style: String::new(),
+            fast: false,
+        };
+    };
+    // Only the first, complete step has room to spare for the style.
+    let style = match model.output_style.as_deref() {
+        Some(st) if i == 0 && !st.is_empty() => {
+            let room = budget - width(&steps[0]);
+            if str_cols(st) < room {
+                format!("/{st}")
+            } else if room >= 4 {
+                format!("/{}…", st.chars().take(room - 2).collect::<String>())
+            } else {
+                String::new()
+            }
+        }
+        _ => String::new(),
+    };
+    ModelName {
+        think,
+        name: model.short.clone(),
+        effort: effort.clone(),
+        style,
+        fast,
     }
 }
 
@@ -415,28 +466,30 @@ fn paint_model_quota_bar(
     );
 }
 
-/// Ported from the legacy `render_model_line`: the name, the dim effort tag
-/// (`/<level>`, new in spec §9) and the icons, then agent and session.
+/// Ported from the legacy `render_model_line`: `💭 `, the name, the dim
+/// effort and output-style tags and ` ⚡`, then agent and session.
 fn paint_model_line(
     canvas: &mut Canvas,
     y: usize,
-    name: &str,
-    tag: &str,
-    icons: &str,
+    name: &ModelName,
     agent_name: Option<&str>,
     session_name: Option<&str>,
 ) {
-    let mut x = canvas.put_str(0, y, name, CellStyle::default());
-    x += canvas.put_str(
-        x,
-        y,
-        tag,
-        CellStyle {
-            dim: true,
-            ..Default::default()
-        },
-    );
-    x += canvas.put_str(x, y, icons, CellStyle::default());
+    let plain = CellStyle::default();
+    let dim = CellStyle {
+        dim: true,
+        ..Default::default()
+    };
+    let mut x = 0;
+    if name.think {
+        x += canvas.put_str(x, y, "💭 ", plain);
+    }
+    x += canvas.put_str(x, y, &name.name, plain);
+    x += canvas.put_str(x, y, &name.effort, dim);
+    x += canvas.put_str(x, y, &name.style, dim);
+    if name.fast {
+        x += canvas.put_str(x, y, " ⚡", plain);
+    }
 
     if let Some(agent) = agent_name.filter(|a| !a.is_empty()) {
         // char-based, not byte-slicing: the ported original's `&agent[..7]`

@@ -295,6 +295,11 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
         .as_ref()
         .and_then(|e| e.level.as_deref())
         .map(str::to_lowercase);
+    let output_style = data
+        .output_style
+        .as_ref()
+        .and_then(|o| o.name.clone())
+        .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("default"));
     let exceeds_200k = data.exceeds_200k_tokens.unwrap_or(false);
     let pr = data.pr.as_ref().map(|p| PrValues {
         number: p.number,
@@ -450,6 +455,7 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
             fast,
             thinking,
             effort,
+            output_style,
         },
         session: SessionValues {
             id: data.session_id.clone(),
