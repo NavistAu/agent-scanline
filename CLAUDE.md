@@ -136,7 +136,7 @@ registry, which clones the slice of `ScanlineValues` it needs. The revision
 five aggregate widgets into eleven independently placeable, styleable,
 overridable primitives — one Rust struct per row, no more 2-row fused
 paints:
-- `scanline.session_bar` — full-height session-colour accent bar (`align-self: stretch`; not a 1-row primitive like the rest)
+- `scanline.session_bar` — full-height session-colour accent bar (`align-self: stretch`; not a 1-row primitive like the rest). With vim mode on it is two columns and its shape is the mode: INSERT a thick right chevron (`◥◣` over `◢◤`), VISUAL a left one, NORMAL a 7/8-cell bar (`▐▍`)
 - `scanline.context_bar` — context window usage bar
 - `scanline.model` — model name/quota bar (fast/thinking glyphs, effort tag, agent/session name)
 - `scanline.rate_5h` / `scanline.rate_7d` — 5-hour / 7-day rate-limit bars, or the overage countdown bar (5H slot only)

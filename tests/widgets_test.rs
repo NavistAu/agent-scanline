@@ -2190,6 +2190,7 @@ fn api_status_is_compact_below_24() {
 fn session_bar_measure_is_always_1x1() {
     let widget = SessionBarWidget {
         color: Rgb(0x12, 0x34, 0x56),
+        vim_mode: None,
     };
     for avail in [
         Avail {
@@ -2209,7 +2210,10 @@ fn session_bar_measure_is_always_1x1() {
 fn session_bar_fills_every_row_in_session_color() {
     let palette = ColorConfig::default();
     let color = Rgb(0x12, 0x34, 0x56);
-    let widget = SessionBarWidget { color };
+    let widget = SessionBarWidget {
+        color,
+        vim_mode: None,
+    };
     for height in [1usize, 2, 5] {
         let grid = paint_into(&widget, 1, height, &palette);
         for y in 0..height {
@@ -2220,6 +2224,43 @@ fn session_bar_fills_every_row_in_session_color() {
                 Some(color),
                 "row {y} color at height {height}"
             );
+        }
+    }
+}
+
+#[test]
+fn session_bar_shape_carries_the_vim_mode() {
+    let palette = ColorConfig::default();
+    let color = Rgb(0x12, 0x34, 0x56);
+    // Rows joined by '/'; each row is the bar's two cells.
+    for (mode, two_rows, one_row) in [
+        (Some("INSERT"), "◥◣/◢◤", "▐▍"),
+        (Some("NORMAL"), "▐▍/▐▍", "▐▍"),
+        (Some("VISUAL"), "◢◤/◥◣", "▐▍"),
+        (Some("VISUAL LINE"), "◢◤/◥◣", "▐▍"),
+    ] {
+        let widget = SessionBarWidget {
+            color,
+            vim_mode: mode.map(String::from),
+        };
+        assert_eq!(
+            widget.measure(Avail {
+                width: None,
+                height: None
+            }),
+            Size2 { w: 2, h: 1 }
+        );
+        for (height, want) in [(2usize, two_rows), (1, one_row)] {
+            let grid = paint_into(&widget, 2, height, &palette);
+            let got: Vec<String> = (0..height)
+                .map(|y| (0..2).map(|x| grid.get(x, y).unwrap().ch).collect())
+                .collect();
+            assert_eq!(got.join("/"), want, "{mode:?} at height {height}");
+            for y in 0..height {
+                for x in 0..2 {
+                    assert_eq!(grid.get(x, y).unwrap().style.fg, Some(color));
+                }
+            }
         }
     }
 }
