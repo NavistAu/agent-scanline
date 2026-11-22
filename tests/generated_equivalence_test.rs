@@ -296,6 +296,7 @@ fn busy_values() -> ScanlineValues {
         cache: CacheValues {
             hit_pct: Some(93.0),
             churn: Some(1834),
+            ..Default::default()
         },
         pr: None,
         remote_session_id: None,
@@ -389,6 +390,7 @@ fn overage_values() -> ScanlineValues {
         cache: CacheValues {
             hit_pct: Some(42.0),
             churn: Some(950),
+            ..Default::default()
         },
         pr: None,
         remote_session_id: None,
@@ -698,6 +700,110 @@ fn cache_no_usage_renders_nothing_native_and_generated() {
             "generated scanline.{field} should paint nothing with no usage seen"
         );
     }
+}
+
+/// Prompt-cache health, native == generated: warm green, warm yellow, cold,
+/// cold-without-observation, a recent miss (with and without a cause), an
+/// old miss. `now` is `NOW`, so every time here is deterministic.
+#[test]
+fn cache_health_matches_native() {
+    use claude_scanline::values::PromptCacheValues;
+    let case = |f: &dyn Fn(&mut PromptCacheValues)| {
+        let mut p = PromptCacheValues {
+            warm: true,
+            caching_observed: true,
+            ttl_secs: 3600,
+            ..Default::default()
+        };
+        f(&mut p);
+        let mut v = quiet_values();
+        v.cache = CacheValues {
+            hit_pct: Some(99.0),
+            churn: Some(1113),
+            prompt: Some(p),
+        };
+        v
+    };
+    let cases: Vec<(&str, ScanlineValues)> = vec![
+        ("warm_green", case(&|p| p.expires_at = Some(NOW + 47 * 60))),
+        ("warm_yellow", case(&|p| p.expires_at = Some(NOW + 5 * 60))),
+        ("warm_under_1m", case(&|p| p.expires_at = Some(NOW + 20))),
+        (
+            "warm_5m_yellow",
+            case(&|p| {
+                p.ttl_secs = 300;
+                p.expires_at = Some(NOW + 50);
+            }),
+        ),
+        (
+            "cold_k",
+            case(&|p| {
+                p.warm = false;
+                p.cold_tokens = Some(219_976);
+            }),
+        ),
+        (
+            "cold_m",
+            case(&|p| {
+                p.expires_at = Some(NOW - 1);
+                p.cold_tokens = Some(2_500_000);
+            }),
+        ),
+        (
+            "cold_small",
+            case(&|p| {
+                p.warm = false;
+                p.cold_tokens = Some(950);
+            }),
+        ),
+        (
+            "cold_unobserved",
+            case(&|p| {
+                p.warm = false;
+                p.caching_observed = false;
+                p.cold_tokens = Some(950);
+            }),
+        ),
+        (
+            "miss_recent",
+            case(&|p| {
+                p.misses = 1;
+                p.last_miss_at = Some(NOW - 600);
+                p.miss_label = Some("tools".into());
+            }),
+        ),
+        (
+            "miss_null_cause",
+            case(&|p| {
+                p.misses = 1;
+                p.last_miss_at = Some(NOW - 5);
+            }),
+        ),
+        (
+            "miss_old",
+            case(&|p| {
+                p.misses = 1;
+                p.last_miss_at = Some(NOW - 601);
+                p.miss_label = Some("sys".into());
+            }),
+        ),
+    ];
+    for (name, values) in &cases {
+        for field in ["cache_hit", "cache_churn"] {
+            for width in [20, 8] {
+                assert_equivalent(field, name, values, width);
+            }
+        }
+    }
+    // Spot-check the generated text itself, not just parity.
+    assert_eq!(
+        text_of(&generated_row("cache_hit", &cases[0].1, 20)).trim_end(),
+        "▹99% ⏲ 47m"
+    );
+    assert_eq!(
+        text_of(&generated_row("cache_churn", &cases[8].1, 20)).trim_end(),
+        "+1.1k ✗ tools"
+    );
 }
 
 #[test]

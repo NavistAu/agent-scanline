@@ -65,9 +65,10 @@ dir = "#a0a090"
 bar_empty = "#3e3d32"
 bar_dark_fg = "#1a1a14"
 bar_label_fg = "#ffffff"
+muted = "#b4b4a4"   # quiet text (cache gauge, churn): 7:1+ on a dark terminal, unlike dim
 ```
 
-`[colors]` doubles as the starting point for the eleven `--green`/`--bar-empty`/... custom properties available in `style.css` — see below. Two more custom properties are injected the same way but aren't configurable from `[colors]`: `--session-color` and `--session-color-dim` (half-brightness), the resolved session border color — the built-in `style.css` uses them for `border-color` on the root and (commented out) on widgets. `[color] session`, below, controls how that color is resolved.
+`[colors]` doubles as the starting point for the twelve `--green`/`--bar-empty`/... custom properties available in `style.css` — see below. Two more custom properties are injected the same way but aren't configurable from `[colors]`: `--session-color` and `--session-color-dim` (half-brightness), the resolved session border color — the built-in `style.css` uses them for `border-color` on the root and (commented out) on widgets. `[color] session`, below, controls how that color is resolved.
 
 ```toml
 [color]
@@ -304,10 +305,11 @@ Every fact a render gathers before painting (`collect::collect`'s `ScanlineValue
 | *(no `scanline.git.*`)* | Git data isn't published under `scanline.*` at all — comb's own built-in `git` provider owns it (`git.branch`, `git.ahead`, `git.lines_added`, ...); a `gitstats` Source scanline generates supplies the one thing comb still lacks, `gitstats.worktree`. See [Overriding a widget's rendering](#overriding-a-widgets-rendering) for how the built-in `git_changes`/`git_branch` widgets reference them. |
 | `scanline.workspace.*` | Project root, display path, subdir, lines changed, active tool, running-agent count. |
 | *(no `scanline.api_status`)* | The Claude status page is the daemon's: `claude_status.status` (each component's status, by status-page id) and `claude_status.incidents` (`impact`, `start`, `end` in epoch seconds), fetched by a `claude_status` Source scanline generates. |
-| `scanline.theme.*` | The palette (`green`, `bar_empty`, ...: the generated drop-in's, from `[colors]`) merged with the session colour pair (`session_color`, `session_color_dim`: the put's). |
+| `scanline.theme.*` | The palette (`green`, `bar_empty`, `muted`, ...: the generated drop-in's, from `[colors]`) merged with the session colour pair (`session_color`, `session_color_dim`: the put's). |
 | `scanline.vim_mode` | Vim mode indicator, when known. |
 | `scanline.messages` | Pending notification messages. |
-| `scanline.cache.hit_pct` / `.churn` | Prompt-cache hit percentage and the last call's cache-write churn, from the transcript's most recent usage block; both `null` until a usage block has been seen for this session. |
+| `scanline.cache.hit_pct` / `.churn` | Prompt-cache hit percentage (session-wide `prompt_cache.hit_ratio` when Claude Code sends it, else the last call's) and the last call's cache-write churn, from stdin's `context_window.current_usage` (the transcript's last usage block when that is null or all zeros); both `null` until something has been seen for this session. |
+| `scanline.cache.prompt` | stdin's `prompt_cache`, reduced (`warm`, `caching_observed`, `ttl_secs`, `expires_at`, `cold_tokens`, `misses`, `last_miss_at`, `miss_label`); absent until the first API response. `cache_hit` appends `⏲ 47m` (time left, green; yellow in the last fifth of the TTL) while warm, else `❄ 220.0k` (tokens a cold start would rewrite, blue); `cache_churn` appends `✗ tools` (orange) for a miss in the last 10 minutes. |
 | `scanline.pr.number` / `.url` / `.review_state` / `.kind` | The current branch's pull/merge request, when known (`kind` is GitLab-only, `"mr"`; absent for GitHub). No default widget. |
 | `scanline.remote_session_id` | Remote session id, when Claude Code reports one. No default widget. |
 

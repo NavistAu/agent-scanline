@@ -129,6 +129,8 @@ hex_field!(dir, default_dir, "#a0a090");
 hex_field!(bar_empty, default_bar_empty, "#3e3d32");
 hex_field!(bar_dark_fg, default_bar_dark_fg, "#1a1a14");
 hex_field!(bar_label_fg, default_bar_label_fg, "#ffffff");
+// Quiet text that still clears 7:1 on a #1a1a1a terminal (≈8:1); `dim` does not.
+hex_field!(muted, default_muted, "#b4b4a4");
 
 #[derive(Debug, Deserialize)]
 pub struct ColorConfig {
@@ -163,6 +165,8 @@ pub struct ColorConfig {
         deserialize_with = "deserialize_hex_color"
     )]
     pub bar_label_fg: Rgb,
+    #[serde(default = "default_muted", deserialize_with = "deserialize_hex_color")]
+    pub muted: Rgb,
 }
 
 impl Default for ColorConfig {
@@ -179,6 +183,7 @@ impl Default for ColorConfig {
             bar_empty: default_bar_empty(),
             bar_dark_fg: default_bar_dark_fg(),
             bar_label_fg: default_bar_label_fg(),
+            muted: default_muted(),
         }
     }
 }
@@ -233,7 +238,7 @@ impl ColorConfig {
     }
 
     /// Builds a palette from a node's resolved custom properties (cascade
-    /// Task 6, spec §4). The eleven [`PALETTE_VAR_NAMES`] are looked up
+    /// Task 6, spec §4). The twelve [`PALETTE_VAR_NAMES`] are looked up
     /// with their leading `--`; a missing or unparsable one falls back to
     /// that field's `ColorConfig::default()` value. A `transparent`-valued
     /// entry (never produced by `parse_color`, but `ColorSpec` has the
@@ -261,6 +266,7 @@ impl ColorConfig {
             bar_empty,
             bar_dark_fg,
             bar_label_fg,
+            muted,
         ] = PALETTE_VAR_NAMES;
         Self {
             green: get(green, default.green),
@@ -274,14 +280,15 @@ impl ColorConfig {
             bar_empty: get(bar_empty, default.bar_empty),
             bar_dark_fg: get(bar_dark_fg, default.bar_dark_fg),
             bar_label_fg: get(bar_label_fg, default.bar_label_fg),
+            muted: get(muted, default.muted),
         }
     }
 }
 
-/// The eleven palette custom-property names, with their leading `--` —
+/// The twelve palette custom-property names, with their leading `--` —
 /// shared between `ColorConfig::from_vars` (read) and
 /// `AppConfig::custom_defaults` (write) so the two lists can't drift apart.
-const PALETTE_VAR_NAMES: [&str; 11] = [
+const PALETTE_VAR_NAMES: [&str; 12] = [
     "--green",
     "--yellow",
     "--orange",
@@ -293,10 +300,11 @@ const PALETTE_VAR_NAMES: [&str; 11] = [
     "--bar-empty",
     "--bar-dark-fg",
     "--bar-label-fg",
+    "--muted",
 ];
 
 impl AppConfig {
-    /// The eleven palette custom properties (spec §4's `config.toml`:
+    /// The twelve palette custom properties (spec §4's `config.toml`:
     /// "`[colors]` is read and becomes the default values of the matching
     /// CSS custom properties"), as `("--name", "#rrggbb")` pairs — the
     /// cascade's `defaults` argument for the root node.
@@ -314,6 +322,7 @@ impl AppConfig {
             c.bar_empty,
             c.bar_dark_fg,
             c.bar_label_fg,
+            c.muted,
         ];
         PALETTE_VAR_NAMES
             .iter()

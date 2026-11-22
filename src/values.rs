@@ -219,17 +219,56 @@ pub struct Incident {
     pub end: Option<i64>,
 }
 
-/// Prompt-cache hit rate + churn (comb-model-correction plan Task 4),
-/// derived in `collect::collect` from `transcript::UsageStats`. Both fields
-/// are `None` together — never one without the other — when no usage has
-/// been seen for this session yet; `scanline.cache_hit`/`scanline.cache_churn`
-/// (the column pair `scanline.cache` split into) render nothing in that case
-/// (mirrors the git-widget blank-collapse convention).
+/// Prompt-cache health, derived in `collect::collect` from the statusline
+/// stdin (`prompt_cache`, `context_window.current_usage`) with the
+/// transcript's last usage block as fallback. `hit_pct`/`churn` are `None`
+/// together — never one without the other — when nothing has been seen for
+/// this session yet; `scanline.cache_hit`/`scanline.cache_churn` render
+/// nothing in that case (mirrors the git-widget blank-collapse convention).
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CacheValues {
-    /// `cache_read / (cache_read + cache_creation + input) * 100`, from the
-    /// most recent assistant usage block seen in the transcript.
+    /// Session-wide `prompt_cache.hit_ratio * 100` when stdin carries it,
+    /// else `cache_read / (cache_read + cache_creation + input) * 100` of
+    /// the last call.
     pub hit_pct: Option<f64>,
     /// The last call's `cache_creation_input_tokens` (prompt-cache churn).
     pub churn: Option<u64>,
+    /// stdin's `prompt_cache`, when present (absent until the first API
+    /// response).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<PromptCacheValues>,
+}
+
+/// The `prompt_cache` object, reduced to what `cache_hit`/`cache_churn` draw.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PromptCacheValues {
+    pub warm: bool,
+    pub caching_observed: bool,
+    /// `"5m"` -> 300, anything else (`"1h"`) -> 3600.
+    pub ttl_secs: u64,
+    /// Epoch seconds the cache goes cold.
+    pub expires_at: Option<u64>,
+    /// What rebuilding the cache would cost now (`recache_tokens_if_cold`).
+    pub cold_tokens: Option<u64>,
+    pub misses: u64,
+    /// Epoch seconds of the last miss.
+    pub last_miss_at: Option<u64>,
+    /// The last miss's cause as a short label ([`miss_label`]); `None` when
+    /// stdin had no `last_miss_cause`.
+    pub miss_label: Option<String>,
+}
+
+/// Maps a `last_miss_cause.causes[0]` to its short label: `tools_changed` ->
+/// `tools`, `system_prompt_changed` -> `sys`, `ttl_expired*` -> `ttl`,
+/// `likely_server_side` -> `server`, anything else the text before its first
+/// `_`. `None` (no cause listed) -> `miss`.
+pub fn miss_label(cause: Option<&str>) -> String {
+    match cause {
+        None | Some("") => "miss".to_string(),
+        Some("tools_changed") => "tools".to_string(),
+        Some("system_prompt_changed") => "sys".to_string(),
+        Some(c) if c.starts_with("ttl_expired") => "ttl".to_string(),
+        Some("likely_server_side") => "server".to_string(),
+        Some(c) => c.split('_').next().unwrap_or(c).to_string(),
+    }
 }

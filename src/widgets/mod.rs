@@ -129,9 +129,11 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
         })),
         "scanline.cache_hit" => Some(Box::new(cache_stats::CacheHitWidget {
             cache: values.cache.clone(),
+            now: values.now,
         })),
         "scanline.cache_churn" => Some(Box::new(cache_stats::CacheChurnWidget {
             cache: values.cache.clone(),
+            now: values.now,
         })),
         _ => None,
     }

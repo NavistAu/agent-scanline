@@ -49,6 +49,10 @@ pub struct StdinData {
     /// https://code.claude.com/docs/en/statusline.md.
     #[serde(default, deserialize_with = "lenient")]
     pub pr: Option<PrInfo>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub prompt_cache: Option<PromptCache>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub output_style: Option<OutputStyle>,
     /// NOT in the documented schema (open feature request, claude-code
     /// issue #54981). Kept as a lenient placeholder that is always None
     /// today.
@@ -149,6 +153,57 @@ pub struct ContextWindow {
     pub total_output_tokens: Option<u64>,
     #[serde(default)]
     pub used_percentage: Option<f64>,
+    /// Null before the first call, null-or-all-zeros after `/compact`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub current_usage: Option<CurrentUsage>,
+}
+
+/// The last API call's token usage.
+#[derive(Debug, Deserialize)]
+pub struct CurrentUsage {
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
+    #[serde(default)]
+    pub cache_read_input_tokens: u64,
+}
+
+/// Session-wide prompt-cache health; absent until the first API response.
+#[derive(Debug, Deserialize)]
+pub struct PromptCache {
+    #[serde(default)]
+    pub warm: bool,
+    #[serde(default)]
+    pub caching_observed: bool,
+    /// `"5m"` or `"1h"`.
+    #[serde(default)]
+    pub ttl: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub misses: u64,
+    #[serde(default)]
+    pub hit_ratio: Option<f64>,
+    #[serde(default)]
+    pub last_miss_at: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub last_miss_cause: Option<MissCause>,
+    #[serde(default)]
+    pub recache_tokens_if_cold: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MissCause {
+    #[serde(default)]
+    pub causes: Vec<String>,
+}
+
+/// `{ "name": "default" | ... }`.
+#[derive(Debug, Deserialize)]
+pub struct OutputStyle {
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

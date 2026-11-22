@@ -85,9 +85,9 @@ column_borders = true
 }
 
 #[test]
-fn custom_defaults_emit_eleven_palette_names() {
+fn custom_defaults_emit_twelve_palette_names() {
     let defaults = AppConfig::default().custom_defaults();
-    assert_eq!(defaults.len(), 11);
+    assert_eq!(defaults.len(), 12);
     for (name, value) in &defaults {
         assert!(
             name.starts_with("--"),

@@ -60,6 +60,7 @@ dir = "#a0a090"
 bar_empty = "#3e3d32"
 bar_dark_fg = "#1a1a14"
 bar_label_fg = "#ffffff"
+muted = "#b4b4a4"
 
 # ─── Client: status-page constants ───────────────────────────────────────────
 # Which components show, in order, and how; how an incident's impact ranks;
@@ -366,12 +367,23 @@ cache_hit = '''
 {%- set c = scanline.cache -%}
 {%- set hp = (c.hit_pct | float) if (c.hit_pct is number) else 0.0 -%}
 {%- set col = hp | ramp([50, 80], [th.red, th.orange, th.green]) -%}
-{{- (("▹" if (c.hit_pct is number) else "") | dim) ~ (((("%.0f" | format(hp)) ~ "%") if (c.hit_pct is number) else "") | fg(col)) -}}
+{%- set p = c.prompt -%}
+{%- set left = ((p.expires_at | int) - now()) if (p and (p.expires_at is number)) else 0 -%}
+{%- set warm = (c.hit_pct is number) and p and p.warm and (left > 0) -%}
+{%- set cold = (c.hit_pct is number) and p and (not warm) and p.caching_observed and (p.cold_tokens is number) -%}
+{%- set ct = p.cold_tokens | int if cold else 0 -%}
+{%- set abbr = (("%.1f" | format(ct / 1000000.0)) ~ "M") if (ct >= 1000000) else ((("%.1f" | format(ct / 1000.0)) ~ "k") if (ct >= 1000) else (ct ~ "")) -%}
+{%- set fifth = ((p.ttl_secs | int) // 5) if warm else 0 -%}
+{%- set tcol = th.yellow if (left < fifth) else th.green -%}
+{{- (("▹" if (c.hit_pct is number) else "") | fg(th.muted)) ~ (((("%.0f" | format(hp)) ~ "%") if (c.hit_pct is number) else "") | fg(col)) ~ ((" ⏲ " ~ (("<1m") if (left < 60) else ((left // 60) ~ "m"))) | fg(tcol) if warm else "") ~ ((" ❄ " ~ abbr) | fg(th.blue) if cold else "") -}}
 '''
 
 cache_churn = '''
+{%- set th = scanline.theme -%}
 {%- set c = scanline.cache -%}
+{%- set p = c.prompt -%}
 {%- set chn = (c.churn | int) if (c.churn is number) else 0 -%}
 {%- set abbr = (("%.1f" | format(chn / 1000000.0)) ~ "M") if (chn >= 1000000) else ((("%.1f" | format(chn / 1000.0)) ~ "k") if (chn >= 1000) else (chn ~ "")) -%}
-{{- ((("+" ~ abbr) if (c.churn is number) else "") | dim) -}}
+{%- set missed = (c.churn is number) and p and (p.misses > 0) and (p.last_miss_at is number) and ((now() - (p.last_miss_at | int)) <= 600) -%}
+{{- ((("+" ~ abbr) if (c.churn is number) else "") | fg(th.muted)) ~ ((" ✗ " ~ (p.miss_label | default("miss"))) | fg(th.orange) if missed else "") -}}
 '''

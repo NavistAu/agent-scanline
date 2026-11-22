@@ -19,8 +19,8 @@ use libbeachcomber::resolve::Fetch;
 
 use crate::values::{
     ApiStatusValues, CacheValues, ContextValues, GitValues, ModelValues, OverageValues, PrValues,
-    QuotaValues, RateValues, ScanlineValues, SessionColorSource, SessionValues, WindowValues,
-    WorkspaceValues,
+    PromptCacheValues, QuotaValues, RateValues, ScanlineValues, SessionColorSource, SessionValues,
+    WindowValues, WorkspaceValues,
 };
 
 /// Everything one render knows. `daemon` is the render's memo: comb's `git`
@@ -507,10 +507,7 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
         api_status,
         vim_mode: data.vim.as_ref().map(|v| v.mode.clone()),
         messages: Vec::new(),
-        cache: CacheValues {
-            hit_pct: cache_usage.map(|u| u.hit_pct),
-            churn: cache_usage.map(|u| u.churn),
-        },
+        cache: cache_values(data, cache_usage),
         pr,
         remote_session_id,
     }
@@ -761,5 +758,50 @@ pub fn shorten_path(path: &str, home: &str) -> String {
     } else {
         let last_two = &parts[parts.len() - 2..];
         format!("{root}{sep}\u{2026}/{}", last_two.join("/"))
+    }
+}
+
+/// Prompt-cache values from stdin, the transcript's last usage block as
+/// fallback. `current_usage` (null, or all zeros after `/compact`, counts as
+/// empty) feeds churn and the per-call hit %; `prompt_cache.hit_ratio`
+/// (session-wide) overrides the hit %.
+pub fn cache_values(data: &StdinData, transcript: Option<transcript::UsageStats>) -> CacheValues {
+    let per_call = data
+        .context_window
+        .as_ref()
+        .and_then(|c| c.current_usage.as_ref())
+        .filter(|u| u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens > 0)
+        .map(|u| {
+            let total = u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens;
+            transcript::UsageStats {
+                hit_pct: u.cache_read_input_tokens as f64 / total as f64 * 100.0,
+                churn: u.cache_creation_input_tokens,
+            }
+        })
+        .or(transcript);
+    let pc = data.prompt_cache.as_ref();
+    CacheValues {
+        hit_pct: pc
+            .and_then(|p| p.hit_ratio)
+            .map(|r| r * 100.0)
+            .or(per_call.map(|u| u.hit_pct)),
+        churn: per_call.map(|u| u.churn),
+        prompt: pc.map(|p| PromptCacheValues {
+            warm: p.warm,
+            caching_observed: p.caching_observed,
+            ttl_secs: if p.ttl.as_deref() == Some("5m") {
+                300
+            } else {
+                3600
+            },
+            expires_at: p.expires_at,
+            cold_tokens: p.recache_tokens_if_cold,
+            misses: p.misses,
+            last_miss_at: p.last_miss_at,
+            miss_label: p
+                .last_miss_cause
+                .as_ref()
+                .map(|c| crate::values::miss_label(c.causes.first().map(String::as_str))),
+        }),
     }
 }

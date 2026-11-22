@@ -1353,6 +1353,7 @@ fn workspace_widget_bottom_survives_narrow_clip() {
 fn cache_hit_widget_no_usage_is_blank() {
     let palette = ColorConfig::default();
     let widget = CacheHitWidget {
+        now: 0,
         cache: CacheValues::default(),
     };
     assert_eq!(
@@ -1370,6 +1371,7 @@ fn cache_hit_widget_no_usage_is_blank() {
 fn cache_churn_widget_no_usage_is_blank() {
     let palette = ColorConfig::default();
     let widget = CacheChurnWidget {
+        now: 0,
         cache: CacheValues::default(),
     };
     assert_eq!(
@@ -1387,9 +1389,11 @@ fn cache_churn_widget_no_usage_is_blank() {
 fn cache_hit_widget_high_hit_rate_is_green() {
     let palette = ColorConfig::default();
     let widget = CacheHitWidget {
+        now: 0,
         cache: CacheValues {
             hit_pct: Some(93.0),
             churn: Some(1834),
+            ..Default::default()
         },
     };
     let grid = paint_into(&widget, 20, 1, &palette);
@@ -1403,9 +1407,11 @@ fn cache_hit_widget_high_hit_rate_is_green() {
 fn cache_hit_widget_low_hit_rate_is_red() {
     let palette = ColorConfig::default();
     let widget = CacheHitWidget {
+        now: 0,
         cache: CacheValues {
             hit_pct: Some(42.0),
             churn: Some(950),
+            ..Default::default()
         },
     };
     let grid = paint_into(&widget, 20, 1, &palette);
@@ -1417,9 +1423,11 @@ fn cache_hit_widget_low_hit_rate_is_red() {
 fn cache_hit_widget_mid_hit_rate_is_orange() {
     let palette = ColorConfig::default();
     let widget = CacheHitWidget {
+        now: 0,
         cache: CacheValues {
             hit_pct: Some(65.0),
             churn: Some(10),
+            ..Default::default()
         },
     };
     let grid = paint_into(&widget, 20, 1, &palette);
@@ -1430,9 +1438,11 @@ fn cache_hit_widget_mid_hit_rate_is_orange() {
 fn cache_churn_widget_abbreviates_k() {
     let palette = ColorConfig::default();
     let widget = CacheChurnWidget {
+        now: 0,
         cache: CacheValues {
             hit_pct: Some(93.0),
             churn: Some(1834),
+            ..Default::default()
         },
     };
     let grid = paint_into(&widget, 20, 1, &palette);
@@ -1443,9 +1453,11 @@ fn cache_churn_widget_abbreviates_k() {
 fn cache_churn_widget_plain_below_1000() {
     let palette = ColorConfig::default();
     let widget = CacheChurnWidget {
+        now: 0,
         cache: CacheValues {
             hit_pct: Some(42.0),
             churn: Some(950),
+            ..Default::default()
         },
     };
     let grid = paint_into(&widget, 20, 1, &palette);
@@ -1456,9 +1468,11 @@ fn cache_churn_widget_plain_below_1000() {
 fn cache_churn_widget_abbreviates_millions() {
     let palette = ColorConfig::default();
     let widget = CacheChurnWidget {
+        now: 0,
         cache: CacheValues {
             hit_pct: Some(80.0),
             churn: Some(2_500_000),
+            ..Default::default()
         },
     };
     let grid = paint_into(&widget, 20, 1, &palette);
@@ -1483,26 +1497,245 @@ fn cache_hit_and_cache_churn_measure_agree() {
     let hit_heavy = CacheValues {
         hit_pct: Some(100.0),
         churn: Some(5),
+        ..Default::default()
     };
     let expected_hit_heavy = visible_width("▹100%");
     let hit = CacheHitWidget {
+        now: 0,
         cache: hit_heavy.clone(),
     };
-    let churn = CacheChurnWidget { cache: hit_heavy };
+    let churn = CacheChurnWidget {
+        now: 0,
+        cache: hit_heavy,
+    };
     assert_eq!(hit.measure(avail).w, expected_hit_heavy);
     assert_eq!(churn.measure(avail).w, expected_hit_heavy);
 
     let churn_heavy = CacheValues {
         hit_pct: Some(9.0),
         churn: Some(2_500_000),
+        ..Default::default()
     };
     let expected_churn_heavy = visible_width("+2.5M");
     let hit = CacheHitWidget {
+        now: 0,
         cache: churn_heavy.clone(),
     };
-    let churn = CacheChurnWidget { cache: churn_heavy };
+    let churn = CacheChurnWidget {
+        now: 0,
+        cache: churn_heavy,
+    };
     assert_eq!(hit.measure(avail).w, expected_churn_heavy);
     assert_eq!(churn.measure(avail).w, expected_churn_heavy);
+}
+
+// ─── prompt-cache health (cache_hit ⏲/❄, cache_churn ✗) ────────────────────
+
+const CNOW: u64 = 1_795_000_000;
+
+fn prompt(f: impl FnOnce(&mut PromptCacheValues)) -> CacheValues {
+    let mut p = PromptCacheValues {
+        warm: true,
+        caching_observed: true,
+        ttl_secs: 3600,
+        ..Default::default()
+    };
+    f(&mut p);
+    CacheValues {
+        hit_pct: Some(99.0),
+        churn: Some(1113),
+        prompt: Some(p),
+    }
+}
+
+fn hit_row(cache: CacheValues) -> (String, CellGrid) {
+    let palette = ColorConfig::default();
+    let w = CacheHitWidget { cache, now: CNOW };
+    let grid = paint_into(&w, 30, 1, &palette);
+    (row_text(&grid, 0).trim_end().to_string(), grid)
+}
+
+fn churn_row(cache: CacheValues, now: u64) -> (String, CellGrid) {
+    let palette = ColorConfig::default();
+    let w = CacheChurnWidget { cache, now };
+    let grid = paint_into(&w, 30, 1, &palette);
+    (row_text(&grid, 0).trim_end().to_string(), grid)
+}
+
+#[test]
+fn cache_hit_warm_shows_minutes_left_in_green() {
+    let (text, grid) = hit_row(prompt(|p| p.expires_at = Some(CNOW + 47 * 60 + 30)));
+    assert_eq!(text, "▹99% ⏲ 47m");
+    assert_eq!(
+        grid.get(5, 0).unwrap().style.fg,
+        Some(ColorConfig::default().green)
+    );
+}
+
+#[test]
+fn cache_hit_warm_goes_yellow_below_a_fifth_of_the_ttl() {
+    let yellow = Some(ColorConfig::default().yellow);
+    // 1h TTL: 12m is not below the threshold, 11m59s is.
+    let (_, g) = hit_row(prompt(|p| p.expires_at = Some(CNOW + 12 * 60)));
+    assert_ne!(g.get(5, 0).unwrap().style.fg, yellow);
+    let (text, g) = hit_row(prompt(|p| p.expires_at = Some(CNOW + 12 * 60 - 1)));
+    assert_eq!(text, "▹99% ⏲ 11m");
+    assert_eq!(g.get(5, 0).unwrap().style.fg, yellow);
+    // 5m TTL: threshold is 1m; under a minute reads `<1m`.
+    let (text, g) = hit_row(prompt(|p| {
+        p.ttl_secs = 300;
+        p.expires_at = Some(CNOW + 59);
+    }));
+    assert_eq!(text, "▹99% ⏲ <1m");
+    assert_eq!(g.get(5, 0).unwrap().style.fg, yellow);
+}
+
+#[test]
+fn cache_hit_cold_shows_recache_cost_in_blue() {
+    for (tokens, want) in [
+        (219_976, "▹99% ❄ 220.0k"),
+        (2_500_000, "▹99% ❄ 2.5M"),
+        (950, "▹99% ❄ 950"),
+    ] {
+        // Expired, and not warm at all, both read as cold.
+        for (warm, exp) in [
+            (true, Some(CNOW - 1)),
+            (false, Some(CNOW + 600)),
+            (false, None),
+        ] {
+            let (text, g) = hit_row(prompt(|p| {
+                p.warm = warm;
+                p.expires_at = exp;
+                p.cold_tokens = Some(tokens);
+            }));
+            assert_eq!(text, want);
+            assert_eq!(
+                g.get(5, 0).unwrap().style.fg,
+                Some(ColorConfig::default().blue)
+            );
+        }
+    }
+}
+
+/// Luminance contrast of `c` on #1a1a1a.
+fn contrast_on_dark(c: Rgb) -> f64 {
+    let lin = |v: u8| {
+        let v = v as f64 / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let l = |c: Rgb| 0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2);
+    (l(c) + 0.05) / (l(Rgb(0x1a, 0x1a, 0x1a)) + 0.05)
+}
+
+#[test]
+fn cache_gauge_and_churn_use_the_muted_colour_not_dim() {
+    let muted = ColorConfig::default().muted;
+    assert!(contrast_on_dark(muted) >= 7.0);
+    let (_, g) = hit_row(prompt(|_| {}));
+    let glyph = g.get(0, 0).unwrap().style;
+    assert_eq!((glyph.fg, glyph.dim), (Some(muted), false));
+    let (_, g) = churn_row(prompt(|_| {}), CNOW);
+    let plus = g.get(0, 0).unwrap().style;
+    assert_eq!((plus.fg, plus.dim), (Some(muted), false));
+}
+
+#[test]
+fn cache_hit_cold_needs_observed_caching_and_a_number() {
+    let (text, _) = hit_row(prompt(|p| {
+        p.warm = false;
+        p.caching_observed = false;
+        p.cold_tokens = Some(5000);
+    }));
+    assert_eq!(text, "▹99%");
+    let (text, _) = hit_row(prompt(|p| p.warm = false));
+    assert_eq!(text, "▹99%");
+}
+
+#[test]
+fn cache_without_prompt_cache_is_unchanged() {
+    let cache = CacheValues {
+        hit_pct: Some(93.0),
+        churn: Some(1834),
+        prompt: None,
+    };
+    assert_eq!(hit_row(cache.clone()).0, "▹93%");
+    assert_eq!(churn_row(cache, CNOW).0, "+1.8k");
+}
+
+#[test]
+fn cache_churn_shows_a_recent_miss_in_orange() {
+    let miss = |at| {
+        prompt(|p| {
+            p.misses = 1;
+            p.last_miss_at = Some(at);
+            p.miss_label = Some("tools".into());
+        })
+    };
+    let (text, g) = churn_row(miss(CNOW - 600), CNOW);
+    assert_eq!(text, "+1.1k ✗ tools");
+    assert_eq!(
+        g.get(6, 0).unwrap().style.fg,
+        Some(ColorConfig::default().orange)
+    );
+    assert_eq!(churn_row(miss(CNOW - 601), CNOW).0, "+1.1k");
+    // No miss counted, or none timed: nothing.
+    assert_eq!(
+        churn_row(prompt(|p| p.last_miss_at = Some(CNOW)), CNOW).0,
+        "+1.1k"
+    );
+    assert_eq!(churn_row(prompt(|p| p.misses = 2), CNOW).0, "+1.1k");
+    // A null cause reads `miss`.
+    let c = prompt(|p| {
+        p.misses = 1;
+        p.last_miss_at = Some(CNOW);
+    });
+    assert_eq!(churn_row(c, CNOW).0, "+1.1k ✗ miss");
+}
+
+#[test]
+fn cache_miss_cause_labels() {
+    for (cause, want) in [
+        (Some("tools_changed"), "tools"),
+        (Some("system_prompt_changed"), "sys"),
+        (Some("ttl_expired_5m"), "ttl"),
+        (Some("ttl_expired_1h"), "ttl"),
+        (Some("likely_server_side"), "server"),
+        (Some("model_switched"), "model"),
+        (Some("weird"), "weird"),
+        (None, "miss"),
+    ] {
+        assert_eq!(
+            claude_scanline::values::miss_label(cause),
+            want,
+            "{cause:?}"
+        );
+    }
+}
+
+#[test]
+fn cache_pair_measures_agree_with_extras() {
+    let cache = prompt(|p| {
+        p.expires_at = Some(CNOW + 3000);
+        p.misses = 1;
+        p.last_miss_at = Some(CNOW);
+        p.miss_label = Some("server".into());
+    });
+    let avail = Avail {
+        width: None,
+        height: None,
+    };
+    let hit = CacheHitWidget {
+        cache: cache.clone(),
+        now: CNOW,
+    };
+    let churn = CacheChurnWidget { cache, now: CNOW };
+    // "+1.1k ✗ server" is the wider half.
+    assert_eq!(hit.measure(avail).w, visible_width("+1.1k ✗ server"));
+    assert_eq!(churn.measure(avail).w, hit.measure(avail).w);
 }
 
 // ─── messages ───────────────────────────────────────────────────────────────

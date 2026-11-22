@@ -214,6 +214,7 @@ fn document(colors: &ColorConfig) -> Vec<Table> {
                 leaf("bar_empty", colour(colors.bar_empty)),
                 leaf("bar_dark_fg", colour(colors.bar_dark_fg)),
                 leaf("bar_label_fg", colour(colors.bar_label_fg)),
+                leaf("muted", colour(colors.muted)),
             ],
         },
         Table {
@@ -525,6 +526,7 @@ pub fn palette_fingerprint(colors: &ColorConfig) -> u64 {
         colors.bar_empty,
         colors.bar_dark_fg,
         colors.bar_label_fg,
+        colors.muted,
     ]
     .iter()
     .map(|c| c.to_hex())

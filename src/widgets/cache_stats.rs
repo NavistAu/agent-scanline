@@ -1,5 +1,8 @@
 //! `scanline.cache_hit`/`scanline.cache_churn`: prompt-cache hit rate and
-//! churn from the transcript's most recent usage block. Originally one
+//! churn (stdin's `current_usage`/`prompt_cache`, the transcript's last usage
+//! block as fallback; see `collect::cache_values`). `cache_hit` appends the
+//! warm time left (`⏲ 47m`) or the cold recache cost (`❄ 220.0k`); `cache_churn`
+//! appends a recent miss's cause (`✗ tools`). Originally one
 //! combined primitive (`scanline.cache`, comb-model-correction plan Task 4:
 //! `▹99% +1.2k`), split into a two-widget column pair so a layout can place
 //! them in separate rows and align them like any other coupled column.
@@ -35,13 +38,14 @@ type Run = (String, CellStyle);
 /// `scanline.cache_hit`: the dim gauge glyph + coloured hit percentage.
 pub struct CacheHitWidget {
     pub cache: CacheValues,
+    pub now: u64,
 }
 
 impl Widget for CacheHitWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
         let palette = ColorConfig::default();
-        let own = runs_width(&hit_runs(&self.cache, &palette));
-        let sibling = churn_width(&self.cache);
+        let own = runs_width(&hit_runs(&self.cache, &palette, self.now));
+        let sibling = churn_width(&self.cache, self.now);
         Size2 {
             w: own.max(sibling),
             h: 1,
@@ -49,28 +53,29 @@ impl Widget for CacheHitWidget {
     }
 
     fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
-        paint_runs(canvas, &hit_runs(&self.cache, ctx.palette));
+        paint_runs(canvas, &hit_runs(&self.cache, ctx.palette, self.now));
     }
 }
 
 /// `scanline.cache_churn`: the dim, k/M-abbreviated cache-creation churn.
 pub struct CacheChurnWidget {
     pub cache: CacheValues,
+    pub now: u64,
 }
 
 impl Widget for CacheChurnWidget {
     fn measure(&self, _avail: Avail) -> Size2 {
         let palette = ColorConfig::default();
-        let own = runs_width(&churn_runs(&self.cache));
-        let sibling = hit_width(&self.cache, &palette);
+        let own = runs_width(&churn_runs(&self.cache, &palette, self.now));
+        let sibling = hit_width(&self.cache, &palette, self.now);
         Size2 {
             w: own.max(sibling),
             h: 1,
         }
     }
 
-    fn paint(&self, canvas: &mut Canvas, _ctx: &PaintCtx) {
-        paint_runs(canvas, &churn_runs(&self.cache));
+    fn paint(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        paint_runs(canvas, &churn_runs(&self.cache, ctx.palette, self.now));
     }
 }
 
@@ -87,14 +92,14 @@ fn paint_runs(canvas: &mut Canvas, runs: &[Run]) {
 
 /// `cache_hit`'s own content width, independent of its `cache_churn`
 /// sibling — the other half of the cross-widget coupling.
-fn hit_width(cache: &CacheValues, palette: &ColorConfig) -> usize {
-    runs_width(&hit_runs(cache, palette))
+fn hit_width(cache: &CacheValues, palette: &ColorConfig, now: u64) -> usize {
+    runs_width(&hit_runs(cache, palette, now))
 }
 
 /// `cache_churn`'s own content width, independent of its `cache_hit`
 /// sibling.
-fn churn_width(cache: &CacheValues) -> usize {
-    runs_width(&churn_runs(cache))
+fn churn_width(cache: &CacheValues, now: u64) -> usize {
+    runs_width(&churn_runs(cache, &ColorConfig::default(), now))
 }
 
 /// Colour for the hit-rate percentage — the OPPOSITE sense from
@@ -125,33 +130,76 @@ fn abbreviate(n: u64) -> String {
     }
 }
 
-fn hit_runs(cache: &CacheValues, palette: &ColorConfig) -> Vec<Run> {
+fn hit_runs(cache: &CacheValues, palette: &ColorConfig, now: u64) -> Vec<Run> {
     let Some(hit_pct) = cache.hit_pct else {
         return Vec::new();
     };
-    let dim = CellStyle {
-        dim: true,
+    let fg = |c: Rgb| CellStyle {
+        fg: Some(c),
         ..Default::default()
     };
-    vec![
-        ("\u{25b9}".to_string(), dim),
-        (
-            format!("{:.0}%", hit_pct),
-            CellStyle {
-                fg: Some(hit_color(hit_pct, palette)),
-                ..Default::default()
-            },
-        ),
-    ]
+    let mut runs = vec![
+        ("\u{25b9}".to_string(), fg(palette.muted)),
+        (format!("{:.0}%", hit_pct), fg(hit_color(hit_pct, palette))),
+    ];
+    if let Some(p) = &cache.prompt {
+        match p.expires_at {
+            // Warm: the time left; yellow in the last fifth of the TTL.
+            Some(exp) if p.warm && exp > now => {
+                let left = exp - now;
+                let t = if left < 60 {
+                    "<1m".to_string()
+                } else {
+                    format!("{}m", left / 60)
+                };
+                let c = if left < p.ttl_secs / 5 {
+                    palette.yellow
+                } else {
+                    palette.green
+                };
+                runs.push((format!(" \u{23f2} {t}"), fg(c)));
+            }
+            // Cold: what rebuilding would cost.
+            _ => {
+                if let (true, Some(tokens)) = (p.caching_observed, p.cold_tokens) {
+                    runs.push((
+                        format!(" \u{2744} {}", abbreviate(tokens)),
+                        fg(palette.blue),
+                    ));
+                }
+            }
+        }
+    }
+    runs
 }
 
-fn churn_runs(cache: &CacheValues) -> Vec<Run> {
+/// A miss counts as recent for this many seconds.
+const MISS_RECENT_SECS: u64 = 600;
+
+fn churn_runs(cache: &CacheValues, palette: &ColorConfig, now: u64) -> Vec<Run> {
     let Some(churn) = cache.churn else {
         return Vec::new();
     };
-    let dim = CellStyle {
-        dim: true,
-        ..Default::default()
-    };
-    vec![(format!("+{}", abbreviate(churn)), dim)]
+    let mut runs = vec![(
+        format!("+{}", abbreviate(churn)),
+        CellStyle {
+            fg: Some(palette.muted),
+            ..Default::default()
+        },
+    )];
+    if let Some(p) = &cache.prompt
+        && p.misses > 0
+        && p.last_miss_at
+            .is_some_and(|at| now.saturating_sub(at) <= MISS_RECENT_SECS)
+    {
+        let cause = p.miss_label.as_deref().unwrap_or("miss");
+        runs.push((
+            format!(" \u{2717} {cause}"),
+            CellStyle {
+                fg: Some(palette.orange),
+                ..Default::default()
+            },
+        ));
+    }
+    runs
 }
