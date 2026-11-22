@@ -315,3 +315,17 @@ Every fact a render gathers before painting (`collect::collect`'s `ScanlineValue
 | `scanline.remote_session_id` | Remote session id, when Claude Code reports one. No default widget. |
 
 Run `claude-scanline eject`, uncomment that block in the ejected `style.css`, and every widget gets a bordered frame in the session's dimmed accent color.
+
+## Publishing session facts for claude-comb
+
+On every render scanline writes a small JSON file,
+`<claude config dir>/state/claude-comb/<session_id>.json` (`$CLAUDE_CONFIG_DIR`,
+else `~/.claude`), for the claude-comb plugin's `claude.statusline` Source.
+It holds `pid` (the Claude Code process, found by walking up at most three
+parents to the first process named like a version, e.g. `2.1.330`),
+`written_at` (epoch seconds) and, verbatim when present in the statusline
+input, `prompt_cache`, `rate_limits`, `context_window`, `model`, `effort`,
+`output_style`, `thinking`, `fast_mode` and `vim`. The file is rewritten
+(atomically, via rename) only when something other than `written_at`
+changed, and nothing is written if the Claude Code pid can't be found. Any
+failure is only debug-logged; it never affects the rendered line.
