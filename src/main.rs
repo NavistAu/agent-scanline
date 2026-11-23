@@ -154,6 +154,13 @@ fn main() {
         Some(e) => debug_log!("comb: connect unavailable ({e})"),
     }
 
+    // Feed claude-comb before anything can fail: a render bug must not cost the
+    // other consumers the session's facts. Best effort, never affects the output.
+    if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&input) {
+        let ok = collect::publish_statusline(&mut comb, &raw);
+        debug_log!("comb: put claude_statusline ok={ok}");
+    }
+
     let values = collect::collect(&data, &config, &mut comb);
 
     // Step 3: publish scanline.* — the session's facts at the locus root,
@@ -239,9 +246,4 @@ fn main() {
         }
     }
 
-    // After the render is printed: best effort, never affects the output.
-    if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&input) {
-        let ok = collect::publish_statusline(&mut comb, &raw);
-        debug_log!("comb: put claude_statusline ok={ok}");
-    }
 }
