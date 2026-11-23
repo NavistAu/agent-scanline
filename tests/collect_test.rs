@@ -29,6 +29,13 @@ fn seed_cache(cache_home: &Path, name: &str, data: serde_json::Value) {
 /// throwaway directory. Env vars are process-global, so `temp_env`
 /// serializes this against other tests in the binary.
 fn with_collect_env<R>(oauth_usage: serde_json::Value, f: impl FnOnce() -> R) -> R {
+    // Take the env lock before creating the dir: TempDir::new reads TMPDIR, and
+    // outside the lock it can land inside a sibling test's TMPDIR and be deleted
+    // when that test ends. The lock is reentrant, so the inner with_vars nests.
+    temp_env::with_vars_unset(["TMPDIR"], || with_collect_env_locked(oauth_usage, f))
+}
+
+fn with_collect_env_locked<R>(oauth_usage: serde_json::Value, f: impl FnOnce() -> R) -> R {
     let dir = TempDir::new().unwrap();
     let cache_home = dir.path().join("cache");
 
