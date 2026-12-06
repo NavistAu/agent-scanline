@@ -3,10 +3,10 @@
 //! mode resolution `collect::resolve_session_color` performs before
 //! `collect()` writes `SessionValues`.
 
-use claude_scanline::collect::resolve_session_color;
-use claude_scanline::color::{Rgb, named_session_color, session_color};
-use claude_scanline::config::SessionColorMode;
-use claude_scanline::values::SessionColorSource;
+use agent_scanline::collect::resolve_session_color;
+use agent_scanline::color::{Rgb, named_session_color, session_color};
+use agent_scanline::config::SessionColorMode;
+use agent_scanline::values::SessionColorSource;
 
 // ── named_session_color ──────────────────────────────────────────────────────
 

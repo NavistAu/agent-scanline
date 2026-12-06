@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 
-use claude_scanline::color::Rgb;
-use claude_scanline::config::AppConfig;
-use claude_scanline::markup::parse_layout;
-use claude_scanline::style::cascade::{ContainerWidths, StyledNode, StyledTree, compute};
-use claude_scanline::style::parse::{DeclTarget, Declaration, StyleSource, parse_stylesheet};
-use claude_scanline::style::value::{
+use agent_scanline::color::Rgb;
+use agent_scanline::config::AppConfig;
+use agent_scanline::markup::parse_layout;
+use agent_scanline::style::cascade::{ContainerWidths, StyledNode, StyledTree, compute};
+use agent_scanline::style::parse::{DeclTarget, Declaration, StyleSource, parse_stylesheet};
+use agent_scanline::style::value::{
     Align, BorderStyle, Display, FlexDirection, Length, LengthAuto, Property, TextAlign,
 };
 

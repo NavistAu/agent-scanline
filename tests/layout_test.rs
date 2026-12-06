@@ -1,4 +1,4 @@
-use claude_scanline::layout::{CC_STATUSLINE_INSET, statusline_width};
+use agent_scanline::layout::{CC_STATUSLINE_INSET, statusline_width};
 
 // ─── Claude Code statusline budget ────────────────────────────────────────────
 

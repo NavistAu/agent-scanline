@@ -1,4 +1,4 @@
-//! `claude-scanline render bar|spark|span` — three generic,
+//! `agent-scanline render bar|spark|span` — three generic,
 //! scanline-agnostic SGR fragment renderers. Pure argv → stdout: no stdin
 //! read, no config/cache/`ScanlineValues` involvement. They are for a widget
 //! written as a shell script (one a template runs with `exec()`), where
@@ -21,18 +21,18 @@ use crate::widgets::api_status::spark_glyph;
 use crate::widgets::bar::{BarSpec, paint_bar};
 
 const RENDER_USAGE: &str = "\
-Usage: claude-scanline render bar --width N --filled N --fill #rrggbb [flags]
-       claude-scanline render spark --width N [--color #rrggbb] V [V ...]
-       claude-scanline render span [--fg #rrggbb] [--bg #rrggbb] [--bold] [--dim] TEXT ...
+Usage: agent-scanline render bar --width N --filled N --fill #rrggbb [flags]
+       agent-scanline render spark --width N [--color #rrggbb] V [V ...]
+       agent-scanline render span [--fg #rrggbb] [--bg #rrggbb] [--bold] [--dim] TEXT ...
 
 Each prints one line of SGR-styled text to stdout, painted through the same
 cell painter the statusline widgets use — no scanline-specific inputs (no
-stdin, config, or cache). Run `claude-scanline render <cmd> --help` for a
+stdin, config, or cache). Run `agent-scanline render <cmd> --help` for a
 command's full flag reference.
 ";
 
 const BAR_USAGE: &str = "\
-Usage: claude-scanline render bar --width N --filled N --fill #rrggbb [flags]
+Usage: agent-scanline render bar --width N --filled N --fill #rrggbb [flags]
 
 Paints one fill-bar row — the primitive src/widgets/bar.rs's paint_bar uses
 for the context/rate/quota bars — and prints it as one line of SGR-styled
@@ -64,8 +64,8 @@ Optional:
 ";
 
 const SPARK_USAGE: &str = "\
-Usage: claude-scanline render spark --width N [--color #rrggbb] V [V ...]
-       claude-scanline render spark --width N -        # values on stdin
+Usage: agent-scanline render spark --width N [--color #rrggbb] V [V ...]
+       agent-scanline render spark --width N -        # values on stdin
 
 Paints one row of the 4-level sparkline glyph ramp (▁ ▃ ▅ █) api_sparkline
 uses, one glyph per value. Each V is an integer 0-3 selecting the glyph
@@ -84,7 +84,7 @@ uses, one glyph per value. Each V is an integer 0-3 selecting the glyph
 ";
 
 const SPAN_USAGE: &str = "\
-Usage: claude-scanline render span [--fg #rrggbb] [--bg #rrggbb] [--bold] [--dim] TEXT ...
+Usage: agent-scanline render span [--fg #rrggbb] [--bg #rrggbb] [--bold] [--dim] TEXT ...
 
 Paints styled text segments concatenated on one row. Each flag styles the
 single TEXT immediately following it; style resets after each TEXT, so
@@ -96,7 +96,7 @@ repeat the flags you want before every segment that needs them.
   --dim          dim the next TEXT
 ";
 
-/// Entry point for `claude-scanline render <cmd> [flags]`; `args` is
+/// Entry point for `agent-scanline render <cmd> [flags]`; `args` is
 /// everything after `render`. Returns the process exit code — the caller
 /// (`main.rs`) passes it straight to `std::process::exit`.
 pub fn run(args: &[String]) -> i32 {

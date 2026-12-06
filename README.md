@@ -1,4 +1,4 @@
-# claude-scanline
+# agent-scanline
 
 A statusline binary and plugin for **Claude Code** and **Antigravity CLI (`agy`)** that renders a rich, configurable ANSI statusline: context window usage, git status, rate/quota limits, workspace path, execution mode, and API/activity status — refreshed in the background so the statusline itself never blocks on the network.
 
@@ -18,30 +18,30 @@ All of this is driven by two editable files (`layout.html`, `style.css`) rather 
 
 Install the plugin via the marketplace, then point Claude Code's statusline at the binary it installs:
 
-1. Add the plugin (see the workspace's marketplace setup) and start a session — the `SessionStart` hook (`plugin/hooks/ensure-binary.sh`) downloads the `claude-scanline` binary from GitHub Releases into `${CLAUDE_PLUGIN_DATA}/bin/claude-scanline`.
+1. Add the plugin (see the workspace's marketplace setup) and start a session — the `SessionStart` hook (`plugin/hooks/ensure-binary.sh`) downloads the `agent-scanline` binary from GitHub Releases into `${CLAUDE_PLUGIN_DATA}/bin/agent-scanline`.
 2. Set `statusLine.command` in Claude Code's `settings.json` to that path:
 
    ```json
    {
      "statusLine": {
-       "command": "~/.claude/plugins/data/claude-scanline/bin/claude-scanline"
+       "command": "~/.claude/plugins/data/agent-scanline/bin/agent-scanline"
      }
    }
    ```
 
    (The exact `${CLAUDE_PLUGIN_DATA}` path is printed by the install hook on first run.)
 
-Building from source instead: `cargo build --release`, then point `statusLine.command` at `target/release/claude-scanline`. Requires `beachcomber` (`comb` ≥ 0.11) for template resolution; without a running `comb` daemon, scanline still draws every built-in widget natively.
+Building from source instead: `cargo build --release`, then point `statusLine.command` at `target/release/agent-scanline`. Requires `beachcomber` (`comb` ≥ 0.11) for template resolution; without a running `comb` daemon, scanline still draws every built-in widget natively.
 
 ### Antigravity CLI (`agy`)
 
-Point `statusLine.command` in `~/.gemini/antigravity-cli/settings.json` at the same `claude-scanline` binary. Host detection is automatic (`"product": "antigravity"`): scanline selects its built-in `agy` layout (`scanline.agy_activity` + `scanline.agy_meta`), maps `agy`'s quota buckets onto the 5h/7d rate bars, and publishes live telemetry to `agy_statusline.<conversation_id>` in comb.
+Point `statusLine.command` in `~/.gemini/antigravity-cli/settings.json` at the same `agent-scanline` binary. Host detection is automatic (`"product": "antigravity"`): scanline selects its built-in `agy` layout (`scanline.agy_activity` + `scanline.agy_meta`), maps `agy`'s quota buckets onto the 5h/7d rate bars, and publishes live telemetry to `agy_statusline.<conversation_id>` in comb.
 
 Unix-targeted (macOS/Linux). It builds and mostly runs elsewhere, but a couple of `terminal_width()`'s fallback probes (`/dev/tty`, borrowed-fd `stderr`) are `#[cfg(unix)]`-gated and silently skipped on other platforms, falling back further down the detection order (`$COLUMNS`, then the `terminal_size` crate, then a hardcoded 80).
 
 ## `config.toml`
 
-Optional, at `$XDG_CONFIG_HOME/claude-scanline/config.toml` (usually `~/.config/claude-scanline/config.toml`). Every field has a default — the file (and every section in it) can be partial or absent entirely:
+Optional, at `$XDG_CONFIG_HOME/agent-scanline/config.toml` (usually `~/.config/agent-scanline/config.toml`). Every field has a default — the file (and every section in it) can be partial or absent entirely:
 
 ```toml
 debug = false
@@ -81,17 +81,17 @@ session = "follow"   # or "hash"
 
 `[color] session` picks how the session border color (`--session-color`/`--session-color-dim`, above) is chosen: `"follow"` (the default) uses the name from Claude Code's `/color` slash command when it's a known name (`red`, `green`, `yellow`, `blue`, `purple`, `cyan`, `orange`, `pink`), falling back to a hash of the session id otherwise; `"hash"` always uses the hash, ignoring `/color`. This is read-only — scanline reads the `/color` record left in the session transcript and never writes one or drives Claude Code's own colour state; it has no way to change what `/color` shows in the input box, only what its own border renders.
 
-`debug = true` (or `claude-scanline --verbose` for a one-off run) turns on debug logging. Output is intentionally loud: a line per widget plus render timing, on **every** render — sent to both stderr (which Claude Code captures) and `$XDG_CACHE_HOME/claude-scanline/debug.log`. Leave it off unless you're actively diagnosing something.
+`debug = true` (or `agent-scanline --verbose` for a one-off run) turns on debug logging. Output is intentionally loud: a line per widget plus render timing, on **every** render — sent to both stderr (which Claude Code captures) and `$XDG_CACHE_HOME/agent-scanline/debug.log`. Leave it off unless you're actively diagnosing something.
 
 ## Customising the layout
 
 The statusline is two files, both optional:
 
 ```
-claude-scanline eject
+agent-scanline eject
 ```
 
-writes the built-in defaults to `$XDG_CONFIG_HOME/claude-scanline/{layout.html,style.css}` (`--force` to overwrite existing ones). Either file missing falls back to its built-in default independently, so you can customize just one. Edit them, save, and the next render picks up the change — no restart needed.
+writes the built-in defaults to `$XDG_CONFIG_HOME/agent-scanline/{layout.html,style.css}` (`--force` to overwrite existing ones). Either file missing falls back to its built-in default independently, so you can customize just one. Edit them, save, and the next render picks up the change — no restart needed.
 
 ### The five tags
 
@@ -158,7 +158,7 @@ Either way, place the widget by name yourself —
 [chronoclaude](https://github.com/navistau/claude-chronoclaude)'s clock is
 one script, one drop-in and one line in `layout.html`.
 
-`~/.config/claude-scanline/examples/chronoclaude-last-activity` (`chmod +x`):
+`~/.config/agent-scanline/examples/chronoclaude-last-activity` (`chmod +x`):
 
 ```sh
 #!/bin/sh
@@ -236,23 +236,23 @@ is left out of the generated file, so it isn't overridden back.
 
 ## Render commands
 
-`claude-scanline render bar|spark|span` are three generic SGR fragment
+`agent-scanline render bar|spark|span` are three generic SGR fragment
 renderers, usable standalone (no scanline config/stdin/cache involved) —
 for a widget written as a shell script, where there is no jinja to compose
 in:
 
 ```sh
 # a 20-cell usage bar, 65% filled, green
-claude-scanline render bar --width 20 --filled 13 --fill '#a6e22e' --text ' 65% '
+agent-scanline render bar --width 20 --filled 13 --fill '#a6e22e' --text ' 65% '
 
 # a 4-glyph severity sparkline (quiet, minor, major, critical)
-claude-scanline render spark --width 4 --color '#a6e22e' 0 --color '#e6db74' 1 --color '#fd971f' 2 --color '#f92672' 3
+agent-scanline render spark --width 4 --color '#a6e22e' 0 --color '#e6db74' 1 --color '#fd971f' 2 --color '#f92672' 3
 
 # styled text segments
-claude-scanline render span --fg '#66d9ef' --bold 'main' ' ' --fg '#a0a090' '(clean)'
+agent-scanline render span --fg '#66d9ef' --bold 'main' ' ' --fg '#a0a090' '(clean)'
 ```
 
-Run `claude-scanline render <cmd> --help` for each command's full flag
+Run `agent-scanline render <cmd> --help` for each command's full flag
 reference.
 
 ## Session keying
@@ -319,7 +319,7 @@ Every fact a render gathers before painting (`collect::collect`'s `ScanlineValue
 | `scanline.remote_session_id` | Remote session id, when Claude Code reports one. No default widget. |
 | `scanline.agy.*` | Antigravity CLI telemetry (`agent_state`, `cycle_mode`, `sandbox_enabled`, `tool_confirmation_pending`, `task_count`, `artifact_count`, `pending_input_count`, `subagents_running`, `cost_usd`, `subagent_cost_usd`, `plan_tier`, `vcs_type`), rendered by `scanline.agy_activity` and `scanline.agy_meta`. |
 
-Run `claude-scanline eject`, uncomment that block in the ejected `style.css`, and every widget gets a bordered frame in the session's dimmed accent color.
+Run `agent-scanline eject`, uncomment that block in the ejected `style.css`, and every widget gets a bordered frame in the session's dimmed accent color.
 
 ## Publishing session facts for comb consumers
 

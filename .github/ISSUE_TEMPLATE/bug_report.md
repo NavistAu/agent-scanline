@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a rendering, parsing, or crash issue in claude-scanline
+about: Report a rendering, parsing, or crash issue in agent-scanline
 labels: bug
 ---
 
@@ -11,7 +11,7 @@ labels: bug
 ## Environment
 - Host CLI: Claude Code / Antigravity CLI (`agy`)
 - OS & terminal:
-- `claude-scanline` version:
+- `agent-scanline` version:
 - `comb` version (if running):
 
 ## Reproduction / sample stdin payload (scrubbed)

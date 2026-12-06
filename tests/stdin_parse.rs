@@ -1,4 +1,4 @@
-use claude_scanline::stdin::StdinData;
+use agent_scanline::stdin::StdinData;
 
 #[test]
 fn parse_minimal_stdin() {

@@ -72,7 +72,7 @@ pub fn try_acquire_lock(path: &Path) -> Option<RwLock<File>> {
 
 /// Returns the XDG cache directory for this application.
 pub fn cache_dir() -> Option<PathBuf> {
-    xdg::BaseDirectories::with_prefix("claude-scanline").get_cache_home()
+    xdg::BaseDirectories::with_prefix("agent-scanline").get_cache_home()
 }
 
 /// Re-invokes the current binary with `refresh <source>` as a detached subprocess.

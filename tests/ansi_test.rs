@@ -1,6 +1,6 @@
-use claude_scanline::ansi::{parse_fragment, parse_rows, sanitize_text};
-use claude_scanline::color::Rgb;
-use claude_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
+use agent_scanline::ansi::{parse_fragment, parse_rows, sanitize_text};
+use agent_scanline::color::Rgb;
+use agent_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
 
 // ─── Test: sanitize_text strips C0, C1, and DEL but keeps emoji ─────────────
 

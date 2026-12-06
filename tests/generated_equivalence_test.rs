@@ -17,18 +17,18 @@ mod support;
 use std::collections::HashMap;
 use std::time::{Duration, UNIX_EPOCH};
 
-use claude_scanline::ansi::parse_fragment;
-use claude_scanline::bind::{CombBinder, NativeBinder};
-use claude_scanline::collect;
-use claude_scanline::color::Rgb;
-use claude_scanline::comb::{MapDaemon, Memo};
-use claude_scanline::config::{AppConfig, ColorConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
-use claude_scanline::grid::{Cell, CellGrid};
-use claude_scanline::render::{RenderInput, render};
-use claude_scanline::template::{Templates, as_text};
-use claude_scanline::values::*;
-use claude_scanline::widgets::native;
-use claude_scanline::widgets::renderable::RenderableWidget;
+use agent_scanline::ansi::parse_fragment;
+use agent_scanline::bind::{CombBinder, NativeBinder};
+use agent_scanline::collect;
+use agent_scanline::color::Rgb;
+use agent_scanline::comb::{MapDaemon, Memo};
+use agent_scanline::config::{AppConfig, ColorConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
+use agent_scanline::grid::{Cell, CellGrid};
+use agent_scanline::render::{RenderInput, render};
+use agent_scanline::template::{Templates, as_text};
+use agent_scanline::values::*;
+use agent_scanline::widgets::native;
+use agent_scanline::widgets::renderable::RenderableWidget;
 
 // ─── the daemon ─────────────────────────────────────────────────────────────
 
@@ -722,7 +722,7 @@ fn cache_no_usage_renders_nothing_native_and_generated() {
 /// old miss. `now` is `NOW`, so every time here is deterministic.
 #[test]
 fn cache_health_matches_native() {
-    use claude_scanline::values::PromptCacheValues;
+    use agent_scanline::values::PromptCacheValues;
     let case = |f: &dyn Fn(&mut PromptCacheValues)| {
         let mut p = PromptCacheValues {
             warm: true,
@@ -838,7 +838,7 @@ fn api_status_matches_native() {
 #[test]
 fn every_template_draws_content_for_a_populated_fixture() {
     let values = busy_values();
-    for field in claude_scanline::materialise::WIDGETS {
+    for field in agent_scanline::materialise::WIDGETS {
         assert!(
             !generated_text(field, &values, 24).is_empty(),
             "scanline.{field} drew nothing for a populated fixture"
@@ -899,7 +899,7 @@ fn layout_rows_native(values: &ScanlineValues, width: usize) -> CellGrid {
 
 fn default_defaults(session_color: Rgb) -> Vec<(String, String)> {
     let mut defaults = AppConfig::default().custom_defaults();
-    defaults.extend(claude_scanline::config::session_color_defaults(
+    defaults.extend(agent_scanline::config::session_color_defaults(
         session_color,
     ));
     defaults

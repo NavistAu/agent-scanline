@@ -1,5 +1,5 @@
-use claude_scanline::color::{self, Rgb};
-use claude_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
+use agent_scanline::color::{self, Rgb};
+use agent_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
 
 // ─── Test: Rect::inset saturates instead of underflowing ─────────────────────
 

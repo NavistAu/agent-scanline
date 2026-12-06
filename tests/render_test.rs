@@ -2,23 +2,23 @@
 
 use std::collections::HashMap;
 
-use claude_scanline::bind::{
+use agent_scanline::bind::{
     Binder, DeferredOutcome, NativeBinder, Origin, Resolution, ResolvedWidget, WidgetKind,
 };
-use claude_scanline::color::{Rgb, visible_width};
-use claude_scanline::comb::Lookup;
-use claude_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
-use claude_scanline::grid::{Canvas, CellGrid, CellStyle};
-use claude_scanline::layout::solve;
-use claude_scanline::markup::{MarkupError, NodeKind, parse_layout};
-use claude_scanline::paint::paint;
-use claude_scanline::render::{LoadError, RenderInput, render};
-use claude_scanline::style::cascade::{ContainerWidths, StyledTree, compute};
-use claude_scanline::style::parse::parse_stylesheet;
-use claude_scanline::style::value::Display;
-use claude_scanline::values::{GitValues, ScanlineValues, WorkspaceValues};
-use claude_scanline::widgets::deferred::DeferredWidget;
-use claude_scanline::widgets::{Avail, PaintCtx, Size2, Widget, WidgetMap, native};
+use agent_scanline::color::{Rgb, visible_width};
+use agent_scanline::comb::Lookup;
+use agent_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
+use agent_scanline::grid::{Canvas, CellGrid, CellStyle};
+use agent_scanline::layout::solve;
+use agent_scanline::markup::{MarkupError, NodeKind, parse_layout};
+use agent_scanline::paint::paint;
+use agent_scanline::render::{LoadError, RenderInput, render};
+use agent_scanline::style::cascade::{ContainerWidths, StyledTree, compute};
+use agent_scanline::style::parse::parse_stylesheet;
+use agent_scanline::style::value::Display;
+use agent_scanline::values::{GitValues, ScanlineValues, WorkspaceValues};
+use agent_scanline::widgets::deferred::DeferredWidget;
+use agent_scanline::widgets::{Avail, PaintCtx, Size2, Widget, WidgetMap, native};
 
 /// Wraps a plain `src -> Option<Box<dyn Widget>>` lookup (plan 1's test
 /// registries) as a [`Binder`]: every hit is a native/fallback resolution,

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Captures the legacy (pre-layout-engine) claude-scanline renderer's 2-line
+# Captures the legacy (pre-layout-engine) agent-scanline renderer's 2-line
 # ANSI statusline output at a range of terminal widths, from a deterministic
 # fixture. Ground truth for the layout-engine port's legacy-equality test.
 #
-# Usage: capture.sh <path-to-claude-scanline-binary>
+# Usage: capture.sh <path-to-agent-scanline-binary>
 set -euo pipefail
 
 if [ "$#" -ne 1 ]; then
-  echo "usage: $0 <path-to-claude-scanline-binary>" >&2
+  echo "usage: $0 <path-to-agent-scanline-binary>" >&2
   exit 1
 fi
 

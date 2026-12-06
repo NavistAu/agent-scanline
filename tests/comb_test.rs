@@ -1,6 +1,6 @@
-use claude_scanline::collect::{global_payload, publish_scanline, put_payload, session_payload};
-use claude_scanline::comb::{Daemon, Lookup, MapDaemon, Memo, NoDaemon, Store, read};
-use claude_scanline::values::ScanlineValues;
+use agent_scanline::collect::{global_payload, publish_scanline, put_payload, session_payload};
+use agent_scanline::comb::{Daemon, Lookup, MapDaemon, Memo, NoDaemon, Store, read};
+use agent_scanline::values::ScanlineValues;
 use libbeachcomber::CombError;
 use libbeachcomber::resolve::{Fetch, FetchError, Got};
 use serde_json::json;
@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 fn get(fetch: &mut dyn Fetch, key: &str) -> Result<Option<Got>, FetchError> {
-    fetch.get(key, Some("/repo"), false, claude_scanline::comb::WAIT)
+    fetch.get(key, Some("/repo"), false, agent_scanline::comb::WAIT)
 }
 
 // ─── MapDaemon ──────────────────────────────────────────────────────────────
@@ -196,7 +196,7 @@ fn put_payload_leaves_out_git_now_status_and_root() {
 #[test]
 fn put_payload_theme_is_the_session_colour_pair() {
     let mut values = ScanlineValues::default();
-    values.session.color = claude_scanline::color::Rgb(0x10, 0x20, 0x30);
+    values.session.color = agent_scanline::color::Rgb(0x10, 0x20, 0x30);
 
     let payload = put_payload(&values, "{}");
 
@@ -295,7 +295,7 @@ fn publish_statusline_puts_the_facts_globally_under_the_session() {
         "effort": {"level": "high"}, "vim": {"mode": "NORMAL"}
     });
     let mut daemon = MapDaemon::default();
-    assert!(claude_scanline::collect::publish_statusline(
+    assert!(agent_scanline::collect::publish_statusline(
         &mut daemon,
         &raw
     ));
@@ -319,7 +319,7 @@ fn publish_statusline_skips_without_a_session_id() {
         serde_json::json!({"effort": "x"}),
         serde_json::json!({"session_id": ""}),
     ] {
-        assert!(!claude_scanline::collect::publish_statusline(
+        assert!(!agent_scanline::collect::publish_statusline(
             &mut daemon,
             &raw
         ));

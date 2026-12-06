@@ -45,14 +45,14 @@ jobs:
       - name: Package binary
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/claude-scanline dist/
+          cp target/${{ matrix.target }}/release/agent-scanline dist/
           cd dist
-          tar czf claude-scanline-${{ matrix.target }}.tar.gz claude-scanline
+          tar czf agent-scanline-${{ matrix.target }}.tar.gz agent-scanline
 
       - name: Upload release asset
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/claude-scanline-${{ matrix.target }}.tar.gz
+          files: dist/agent-scanline-${{ matrix.target }}.tar.gz
 
   verify-version:
     needs: build

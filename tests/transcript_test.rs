@@ -1,4 +1,4 @@
-use claude_scanline::transcript::parse_transcript_lines;
+use agent_scanline::transcript::parse_transcript_lines;
 
 fn lines(raw: &[&str]) -> Vec<String> {
     raw.iter().map(|s| s.to_string()).collect()
@@ -129,7 +129,7 @@ fn touched_files_dedupe_consecutive() {
 
 // --- scan_agent_touches tests ---
 
-use claude_scanline::transcript::scan_agent_touches;
+use agent_scanline::transcript::scan_agent_touches;
 use std::collections::HashMap;
 
 #[test]
@@ -188,7 +188,7 @@ fn scan_agents_ignores_non_jsonl() {
 
 // --- agent-color (/color) tests ---
 
-use claude_scanline::transcript::read_transcript;
+use agent_scanline::transcript::read_transcript;
 
 #[test]
 fn agent_color_record_parsed_last_wins() {

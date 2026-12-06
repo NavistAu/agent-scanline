@@ -7,21 +7,21 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use claude_scanline::bind::{
+use agent_scanline::bind::{
     Binder, CombBinder, DeferredOutcome, NativeBinder, Origin, Resolution, WidgetKind, bind,
 };
-use claude_scanline::collect;
-use claude_scanline::color::Rgb;
-use claude_scanline::comb::{self, Lookup, MapDaemon, Memo, NoDaemon};
-use claude_scanline::config::ColorConfig;
-use claude_scanline::markup::{MarkupError, parse_layout};
-use claude_scanline::render::{RenderInput, RenderOutput, render};
-use claude_scanline::style::cascade::{StyledTree, compute};
-use claude_scanline::style::parse::parse_stylesheet;
-use claude_scanline::style::value::Display;
-use claude_scanline::template::Templates;
-use claude_scanline::values::ScanlineValues;
-use claude_scanline::widgets::{Avail, Size2};
+use agent_scanline::collect;
+use agent_scanline::color::Rgb;
+use agent_scanline::comb::{self, Lookup, MapDaemon, Memo, NoDaemon};
+use agent_scanline::config::ColorConfig;
+use agent_scanline::markup::{MarkupError, parse_layout};
+use agent_scanline::render::{RenderInput, RenderOutput, render};
+use agent_scanline::style::cascade::{StyledTree, compute};
+use agent_scanline::style::parse::parse_stylesheet;
+use agent_scanline::style::value::Display;
+use agent_scanline::template::Templates;
+use agent_scanline::values::ScanlineValues;
+use agent_scanline::widgets::{Avail, Size2};
 use libbeachcomber::CombError;
 use libbeachcomber::resolve::{Fetch, FetchError, Got};
 
@@ -303,7 +303,7 @@ fn resolve_value_decision_table() {
 /// have something to draw.
 fn values_with_branch() -> ScanlineValues {
     ScanlineValues {
-        git: claude_scanline::values::GitValues {
+        git: agent_scanline::values::GitValues {
             branch: Some("main".to_string()),
             ..Default::default()
         },
@@ -344,7 +344,7 @@ impl Fetch for FacetsThenDown {
     }
 }
 
-fn expect_fallback(outcome: DeferredOutcome) -> Box<dyn claude_scanline::widgets::Widget> {
+fn expect_fallback(outcome: DeferredOutcome) -> Box<dyn agent_scanline::widgets::Widget> {
     match outcome {
         DeferredOutcome::Fallback(Some(native)) => native,
         DeferredOutcome::Fallback(None) => {
@@ -379,7 +379,7 @@ fn a_template_overrides_the_native_as_a_coloured_renderable() {
 fn every_widget_with_a_template_defers() {
     let values = ScanlineValues::default();
     with_binder(support::drop_in_daemon(), &values, |binder| {
-        for widget in claude_scanline::materialise::WIDGETS {
+        for widget in agent_scanline::materialise::WIDGETS {
             let src = format!("scanline.{widget}");
             match binder.resolve(&src, 1, 1).unwrap() {
                 Resolution::Deferred { src: deferred, .. } => assert_eq!(deferred, src),
@@ -462,7 +462,7 @@ fn a_daemon_gone_after_the_drop_in_falls_back_to_the_native_not_blank() {
 fn no_daemon_at_all_draws_every_native() {
     let values = values_with_branch();
     with_binder(NoDaemon, &values, |binder| {
-        for widget in claude_scanline::materialise::WIDGETS {
+        for widget in agent_scanline::materialise::WIDGETS {
             match binder.resolve(&format!("scanline.{widget}"), 1, 1).unwrap() {
                 Resolution::Found(w) => assert_eq!(w.kind, WidgetKind::Native, "{widget}"),
                 _ => panic!("{widget}: with no templates read, the native draws"),
@@ -789,7 +789,7 @@ fn a_text_template_may_not_exec() {
 #[test]
 fn the_colour_depth_is_the_environments() {
     let values = ScanlineValues {
-        context: claude_scanline::values::ContextValues {
+        context: agent_scanline::values::ContextValues {
             used_pct: 10.0,
             ..Default::default()
         },

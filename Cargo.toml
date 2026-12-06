@@ -1,5 +1,5 @@
 [package]
-name = "claude-scanline"
+name = "agent-scanline"
 version = "0.1.0"
 edition = "2024"
 
@@ -24,11 +24,11 @@ tempfile = "3"
 temp-env = "0.3"
 
 [lib]
-name = "claude_scanline"
+name = "agent_scanline"
 path = "src/lib.rs"
 
 [[bin]]
-name = "claude-scanline"
+name = "agent-scanline"
 path = "src/main.rs"
 
 [profile.release]

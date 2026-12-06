@@ -112,7 +112,7 @@ paint.
   fresh temp git repo path. No `rate_limits`, no `transcript_path`, no
   `agent`, no `worktree` — these are the wall-clock- and filesystem-state
   sensitive inputs, deliberately absent so the render is deterministic.
-- `cache/claude-scanline/{status,incidents,exchange}.json` — `CacheEntry`
+- `cache/agent-scanline/{status,incidents,exchange}.json` — `CacheEntry`
   fixtures (`ttl_secs: 4000000000`, so they never go stale) copied into a
   fresh `XDG_CACHE_HOME` by `capture.sh` for each capture. `status.json`
   reports all three known status-page components
@@ -220,7 +220,7 @@ capture's own `stdin.json`/fixture-repo setup changes.
 
 ```
 cargo build --release
-tests/golden/legacy/capture.sh target/release/claude-scanline
+tests/golden/legacy/capture.sh target/release/agent-scanline
 ```
 
 Writes `wN.ans` for `N` in `60 80 100 120 135 160 200 250` (`$COLUMNS`; the

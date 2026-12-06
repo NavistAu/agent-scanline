@@ -1,5 +1,5 @@
-use claude_scanline::color::{Rgb, fg_rgb, reset, session_color, strip_ansi, visible_width};
-use claude_scanline::config::ColorConfig;
+use agent_scanline::color::{Rgb, fg_rgb, reset, session_color, strip_ansi, visible_width};
+use agent_scanline::config::ColorConfig;
 
 #[test]
 fn session_color_deterministic() {

@@ -378,7 +378,7 @@ pub fn load_config_from_str(s: &str) -> Result<AppConfig, toml::de::Error> {
 }
 
 pub fn config_path() -> Option<PathBuf> {
-    let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-scanline");
+    let xdg_dirs = xdg::BaseDirectories::with_prefix("agent-scanline");
     Some(xdg_dirs.get_config_home()?.join("config.toml"))
 }
 
@@ -406,17 +406,17 @@ pub const DEFAULT_AGY_LAYOUT: &str = include_str!("defaults/agy_layout.html");
 pub const DEFAULT_STYLE: &str = include_str!("defaults/style.css");
 
 pub fn layout_path() -> Option<PathBuf> {
-    let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-scanline");
+    let xdg_dirs = xdg::BaseDirectories::with_prefix("agent-scanline");
     Some(xdg_dirs.get_config_home()?.join("layout.html"))
 }
 
 pub fn agy_layout_path() -> Option<PathBuf> {
-    let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-scanline");
+    let xdg_dirs = xdg::BaseDirectories::with_prefix("agent-scanline");
     Some(xdg_dirs.get_config_home()?.join("agy-layout.html"))
 }
 
 pub fn style_path() -> Option<PathBuf> {
-    let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-scanline");
+    let xdg_dirs = xdg::BaseDirectories::with_prefix("agent-scanline");
     Some(xdg_dirs.get_config_home()?.join("style.css"))
 }
 
@@ -466,7 +466,7 @@ pub fn load_layout_sources_for(host: crate::stdin::Host) -> LayoutSources {
                 Some(Ok(contents)) => contents,
                 Some(Err(e)) => {
                     eprintln!(
-                        "claude-scanline: couldn't read agy-layout.html ({e}); falling back"
+                        "agent-scanline: couldn't read agy-layout.html ({e}); falling back"
                     );
                     None
                 }
@@ -476,7 +476,7 @@ pub fn load_layout_sources_for(host: crate::stdin::Host) -> LayoutSources {
                 Some(Ok(contents)) => contents,
                 Some(Err(e)) => {
                     eprintln!(
-                        "claude-scanline: using built-in default (couldn't read layout.html: {e})"
+                        "agent-scanline: using built-in default (couldn't read layout.html: {e})"
                     );
                     None
                 }
@@ -487,7 +487,7 @@ pub fn load_layout_sources_for(host: crate::stdin::Host) -> LayoutSources {
             Some(Ok(contents)) => contents,
             Some(Err(e)) => {
                 eprintln!(
-                    "claude-scanline: using built-in default (couldn't read layout.html: {e})"
+                    "agent-scanline: using built-in default (couldn't read layout.html: {e})"
                 );
                 None
             }
@@ -498,7 +498,7 @@ pub fn load_layout_sources_for(host: crate::stdin::Host) -> LayoutSources {
     let style_file = match style_result {
         Some(Ok(contents)) => contents,
         Some(Err(e)) => {
-            eprintln!("claude-scanline: using built-in default (couldn't read style.css: {e})");
+            eprintln!("agent-scanline: using built-in default (couldn't read style.css: {e})");
             None
         }
         None => None,

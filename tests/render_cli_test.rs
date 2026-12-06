@@ -1,6 +1,6 @@
-//! Integration tests for `claude-scanline render bar|spark|span` (Task 6).
+//! Integration tests for `agent-scanline render bar|spark|span` (Task 6).
 //!
-//! These spawn the real binary (`env!("CARGO_BIN_EXE_claude-scanline")`) —
+//! These spawn the real binary (`env!("CARGO_BIN_EXE_agent-scanline")`) —
 //! never call `render_cli::run` in-process — so what's asserted is exactly
 //! what a third party invoking `exec()` would see: real stdout/stderr bytes
 //! and a real process exit code.
@@ -14,20 +14,20 @@
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
-use claude_scanline::color::{Rgb, visible_width};
-use claude_scanline::config::ColorConfig;
-use claude_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
-use claude_scanline::widgets::bar::{BarSpec, paint_bar};
+use agent_scanline::color::{Rgb, visible_width};
+use agent_scanline::config::ColorConfig;
+use agent_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
+use agent_scanline::widgets::bar::{BarSpec, paint_bar};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_claude-scanline")
+    env!("CARGO_BIN_EXE_agent-scanline")
 }
 
 fn run(args: &[&str]) -> Output {
     Command::new(bin())
         .args(args)
         .output()
-        .expect("failed to exec claude-scanline")
+        .expect("failed to exec agent-scanline")
 }
 
 /// [`run`], with `input` written to the child's stdin and the pipe then
@@ -39,7 +39,7 @@ fn run_with_stdin(args: &[&str], input: &str) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("failed to spawn claude-scanline");
+        .expect("failed to spawn agent-scanline");
     child
         .stdin
         .take()

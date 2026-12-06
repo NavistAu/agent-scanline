@@ -4,12 +4,12 @@ use serde_json::json;
 
 // ─── cache_values: stdin first, transcript as fallback ──────────────────────
 
-fn stdin_json(v: serde_json::Value) -> claude_scanline::stdin::StdinData {
+fn stdin_json(v: serde_json::Value) -> agent_scanline::stdin::StdinData {
     serde_json::from_value(v).unwrap()
 }
 
-fn transcript_usage() -> claude_scanline::transcript::UsageStats {
-    claude_scanline::transcript::UsageStats {
+fn transcript_usage() -> agent_scanline::transcript::UsageStats {
+    agent_scanline::transcript::UsageStats {
         hit_pct: 50.0,
         churn: 7,
     }
@@ -27,7 +27,7 @@ fn cache_values_prefer_current_usage_and_session_hit_ratio() {
             "last_miss_cause": {"causes": ["ttl_expired_5m", "tools_changed"]},
             "recache_tokens_if_cold": 219976}
     }));
-    let c = claude_scanline::collect::cache_values(&data, Some(transcript_usage()));
+    let c = agent_scanline::collect::cache_values(&data, Some(transcript_usage()));
     assert_eq!(c.churn, Some(1113));
     assert!((c.hit_pct.unwrap() - 99.34).abs() < 1e-9);
     let p = c.prompt.unwrap();
@@ -43,7 +43,7 @@ fn cache_values_per_call_hit_without_prompt_cache() {
             "input_tokens": 100, "cache_creation_input_tokens": 100,
             "cache_read_input_tokens": 800}}
     }));
-    let c = claude_scanline::collect::cache_values(&data, None);
+    let c = agent_scanline::collect::cache_values(&data, None);
     assert_eq!(c.churn, Some(100));
     assert!((c.hit_pct.unwrap() - 80.0).abs() < 1e-9);
     assert!(c.prompt.is_none());
@@ -58,11 +58,11 @@ fn cache_values_fall_back_to_transcript_on_null_or_zero_usage() {
         let data = stdin_json(json!({
             "context_window": {"context_window_size": 1000, "current_usage": usage}
         }));
-        let c = claude_scanline::collect::cache_values(&data, Some(transcript_usage()));
+        let c = agent_scanline::collect::cache_values(&data, Some(transcript_usage()));
         assert_eq!(c.churn, Some(7));
         assert_eq!(c.hit_pct, Some(50.0));
         // ...and with no transcript either, nothing seen yet.
-        let c = claude_scanline::collect::cache_values(&data, None);
+        let c = agent_scanline::collect::cache_values(&data, None);
         assert_eq!((c.churn, c.hit_pct), (None, None));
     }
 }
@@ -72,7 +72,7 @@ fn cache_values_null_miss_cause_reads_miss() {
     let data = stdin_json(json!({
         "prompt_cache": {"misses": 1, "last_miss_at": 5, "last_miss_cause": null}
     }));
-    let p = claude_scanline::collect::cache_values(&data, None)
+    let p = agent_scanline::collect::cache_values(&data, None)
         .prompt
         .unwrap();
     assert_eq!(p.miss_label, None);

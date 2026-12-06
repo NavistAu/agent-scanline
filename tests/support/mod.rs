@@ -5,13 +5,13 @@
 
 use std::collections::HashMap;
 
-use claude_scanline::comb::MapDaemon;
-use claude_scanline::config::ColorConfig;
-use claude_scanline::grid::{Canvas, Cell, CellGrid, Rect};
-use claude_scanline::materialise;
-use claude_scanline::style::cascade::PaintProps;
-use claude_scanline::style::value::{BorderStyle, TextAlign};
-use claude_scanline::widgets::{PaintCtx, Widget};
+use agent_scanline::comb::MapDaemon;
+use agent_scanline::config::ColorConfig;
+use agent_scanline::grid::{Canvas, Cell, CellGrid, Rect};
+use agent_scanline::materialise;
+use agent_scanline::style::cascade::PaintProps;
+use agent_scanline::style::value::{BorderStyle, TextAlign};
+use agent_scanline::widgets::{PaintCtx, Widget};
 
 /// A daemon holding what the generated drop-in (default `[colors]`) gives
 /// the client: `scanline`'s template tree and macro libraries.

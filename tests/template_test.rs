@@ -5,8 +5,8 @@ mod support;
 
 use std::time::UNIX_EPOCH;
 
-use claude_scanline::comb::{MapDaemon, Memo, NoDaemon};
-use claude_scanline::template::{SHARED, Templates, is_template};
+use agent_scanline::comb::{MapDaemon, Memo, NoDaemon};
+use agent_scanline::template::{SHARED, Templates, is_template};
 use libbeachcomber::resolve::{Fetch, FetchError, ResolveError};
 use serde_json::{Value, json};
 
@@ -275,7 +275,7 @@ fn a_widget_imports_the_drop_ins_macros() {
         },
     );
     for row in [drawn.0, drawn.1] {
-        let text = claude_scanline::color::strip_ansi(row.unwrap().as_str().unwrap());
+        let text = agent_scanline::color::strip_ansi(row.unwrap().as_str().unwrap());
         assert_eq!(text.chars().count(), 26, "{text:?}");
     }
     assert_eq!(gets(&comb), ["scanline:template", "scanline:macro"]);

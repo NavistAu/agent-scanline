@@ -1,11 +1,11 @@
-use claude_scanline::cache::{CacheEntry, now_secs, write_cache_atomic};
-use claude_scanline::collect::{
+use agent_scanline::cache::{CacheEntry, now_secs, write_cache_atomic};
+use agent_scanline::collect::{
     autocompact_adjusted_usage, collect, find_model_meter, format_model_name, shorten_path,
     substitute_home,
 };
-use claude_scanline::comb::{MapDaemon, Memo, NoDaemon};
-use claude_scanline::config::AppConfig;
-use claude_scanline::stdin::StdinData;
+use agent_scanline::comb::{MapDaemon, Memo, NoDaemon};
+use agent_scanline::config::AppConfig;
+use agent_scanline::stdin::StdinData;
 use serde_json::json;
 use std::path::Path;
 use tempfile::TempDir;
@@ -13,7 +13,7 @@ use tempfile::TempDir;
 /// Writes a fresh (non-stale) cache entry so `collect()`'s `read_or_refresh`
 /// calls never spawn a background refresh subprocess during the test.
 fn seed_cache(cache_home: &Path, name: &str, data: serde_json::Value) {
-    let path = cache_home.join("claude-scanline").join(name);
+    let path = cache_home.join("agent-scanline").join(name);
     let entry = CacheEntry {
         fetched_at: now_secs(),
         ttl_secs: 4_000_000_000,
@@ -218,8 +218,8 @@ fn collect_quota_from_oauth_usage_cache() {
 
 #[test]
 fn values_round_trip_serde() {
-    use claude_scanline::color::Rgb;
-    use claude_scanline::values::*;
+    use agent_scanline::color::Rgb;
+    use agent_scanline::values::*;
 
     let values = ScanlineValues {
         now: 1_700_000_000,
@@ -281,7 +281,7 @@ fn values_round_trip_serde() {
     // The documented Rgb serde contract is "#rrggbb" — bare hex without the
     // leading `#` must be rejected, not silently accepted.
     let bare_hex = r#""33aaff""#;
-    assert!(serde_json::from_str::<claude_scanline::color::Rgb>(bare_hex).is_err());
+    assert!(serde_json::from_str::<agent_scanline::color::Rgb>(bare_hex).is_err());
 }
 
 // ─── pure collect-phase helpers ─────────────────────────────────────────────
@@ -460,7 +460,7 @@ fn collect_persists_color_across_renders() {
 
         let cache_home = std::env::var("XDG_CACHE_HOME").unwrap();
         let color_path = Path::new(&cache_home)
-            .join("claude-scanline")
+            .join("agent-scanline")
             .join(format!("session-color-{session_id}.json"));
 
         let _ = collect(&data, &config, &mut NoDaemon);
@@ -495,7 +495,7 @@ fn collect_seeds_color_without_touching_activity() {
         let offset_past_color = (color_line.len() + 1) as u64;
 
         let cache_home = std::env::var("XDG_CACHE_HOME").unwrap();
-        let cache_dir = Path::new(&cache_home).join("claude-scanline");
+        let cache_dir = Path::new(&cache_home).join("agent-scanline");
 
         seed_cache(
             Path::new(&cache_home),
@@ -570,7 +570,7 @@ fn collect_persists_cache_usage_across_renders() {
 
         let cache_home = std::env::var("XDG_CACHE_HOME").unwrap();
         let usage_path = Path::new(&cache_home)
-            .join("claude-scanline")
+            .join("agent-scanline")
             .join(format!("cache-usage-{session_id}.json"));
         assert!(usage_path.exists());
 

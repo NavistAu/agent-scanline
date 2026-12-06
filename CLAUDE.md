@@ -15,17 +15,17 @@ Run `mise install` if a required tool version is missing.
 - `cargo test <test_name>` — run a single test (e.g. `cargo test statusline_width_reserves_claude_code_inset`)
 - `scripts/fmt-templates.sh` — reformat `src/templates/*.jinja` (djlint, pinned, via `uvx`); `--check` to verify only. `tests/templates_fmt_test.rs` runs the check when `uvx` is reachable and skips otherwise.
 
-Tests live in `tests/` as integration tests against the `claude_scanline` library crate.
+Tests live in `tests/` as integration tests against the `agent_scanline` library crate.
 
 ## Architecture
 
-Single Rust binary (`claude-scanline`) with a companion library crate (`claude_scanline`).
+Single Rust binary (`agent-scanline`) with a companion library crate (`agent_scanline`).
 
 ### Execution modes
 
 1. **Statusline mode** (default, no args): reads Claude Code's JSON status blob from stdin, renders an ANSI statusline (2 rows with the default layout, but the layout is configurable) to stdout. This path is **synchronous only** — no network calls, aside from a local beachcomber socket round trip (bounded worst-case latency, paid only on a cold connect — no daemon listening, or one mid-restart; see `comb.rs`'s module doc). `--verbose` turns on debug logging for this one run without touching `config.toml`. `CLAUDE_STATUSLINE_DUMP_STDIN` (any non-empty value) appends the raw stdin payload to `<cache dir>/stdin-dump.jsonl`, captured before parsing so an unparseable payload is still recorded — a debug affordance for seeing what Claude Code actually sent, independent of `debug`/`--verbose`.
-2. **Refresh mode** (`claude-scanline refresh <source>`): fetches one external data source and writes it to the XDG cache. Spawned as a detached background subprocess by the statusline path when cached data is stale.
-3. **Eject** (`claude-scanline eject [--force]`): writes the built-in default `layout.html`/`style.css` to the XDG config dir as a starting point for customization; skips a file that already exists unless `--force` is given.
+2. **Refresh mode** (`agent-scanline refresh <source>`): fetches one external data source and writes it to the XDG cache. Spawned as a detached background subprocess by the statusline path when cached data is stale.
+3. **Eject** (`agent-scanline eject [--force]`): writes the built-in default `layout.html`/`style.css` to the XDG config dir as a starting point for customization; skips a file that already exists unless `--force` is given.
 
 `main.rs`'s usage guard runs before any of the above: `--help`/`-h`/`help` prints usage and exits 0; any other unrecognized flag or subcommand prints usage to stderr and exits 2 — otherwise a typo'd invocation would fall through to statusline mode and block forever reading stdin.
 
@@ -200,7 +200,7 @@ virtual field `exec()`-ing a small script) and is placed by name in
 discovery or registration left to hook into. README's "Writing a widget"
 section documents the pattern, built around the
 `chronoclaude.last_activity` worked example
-(`~/.config/claude-scanline/examples/chronoclaude-last-activity` +
+(`~/.config/agent-scanline/examples/chronoclaude-last-activity` +
 `~/.config/beachcomber/conf.d/20-chronoclaude.toml`) — the reference
 example the decommissioned discovery shim became.
 
@@ -507,7 +507,7 @@ fixture, and **186ms → 94ms** live against the operator's real config at
 `COLUMNS=200`, with output byte-identical to the exec-based binary's at
 the same instant.
 
-**Render CLI (`render_cli.rs`, `claude-scanline render bar|spark|span`)**:
+**Render CLI (`render_cli.rs`, `agent-scanline render bar|spark|span`)**:
 three generic, scanline-agnostic SGR fragment renderers, dispatched
 before config/stdin are ever read (same tier as `--help`) — pure
 argv→stdout, no stdin/config/cache involvement, routed through the same
@@ -601,11 +601,11 @@ would fail on the unknown filter — the same 0.10.0 gate.
 
 ### Config surface
 
-Three optional files under `$XDG_CONFIG_HOME/claude-scanline/`:
+Three optional files under `$XDG_CONFIG_HOME/agent-scanline/`:
 `config.toml` (colors, currency, credits, auth — `config::AppConfig`),
 `layout.html`, and `style.css`. The latter two default independently to the
 built-in `src/defaults/layout.html` and `src/defaults/style.css` when
-absent; `claude-scanline eject` writes both built-in defaults to disk as a
+absent; `agent-scanline eject` writes both built-in defaults to disk as a
 starting point for customization (`--force` to overwrite existing files).
 `[colors]` in `config.toml` seeds
 the eleven palette custom properties (`--green`, `--bar-empty`, ...) as
@@ -626,5 +626,5 @@ Background-refreshed via `cache.rs` read-or-refresh pattern. Each source writes 
 
 - The render path (stdin → stdout) must never block on network I/O — a local beachcomber socket round trip is the one deliberate exception (bounded worst-case latency, paid only on a cold connect; see `comb.rs`'s module doc). Every other external data source comes from the cache, and stale-while-revalidate is the pattern.
 - ANSI color output uses raw truecolor escapes (`\x1b[38;2;r;g;bm`). `color::visible_width()` is the width API — correct cell-width calculation in the presence of escape sequences and wide characters. `color::strip_ansi()` is a separate helper (mainly for tests) that strips escapes down to the plain text; it doesn't itself measure width.
-- Config is TOML loaded from `$XDG_CONFIG_HOME/claude-scanline/config.toml`.
-- Cache files live in `$XDG_CACHE_HOME/claude-scanline/`.
+- Config is TOML loaded from `$XDG_CONFIG_HOME/agent-scanline/config.toml`.
+- Cache files live in `$XDG_CACHE_HOME/agent-scanline/`.

@@ -1,10 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use claude_scanline::color::Rgb;
-use claude_scanline::comb_config;
-use claude_scanline::config::ColorConfig;
-use claude_scanline::materialise::{
+use agent_scanline::color::Rgb;
+use agent_scanline::comb_config;
+use agent_scanline::config::ColorConfig;
+use agent_scanline::materialise::{
     WIDGETS, generate, generated_path, load_state, resync_if_needed, state_path, write_if_changed,
 };
 use libbeachcomber::engine::engine_env;

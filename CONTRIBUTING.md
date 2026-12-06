@@ -1,12 +1,12 @@
-# Contributing to claude-scanline
+# Contributing to agent-scanline
 
 Thanks for your interest in contributing!
 
 ## Getting started
 
 ```sh
-git clone https://github.com/navistau/claude-scanline.git
-cd claude-scanline
+git clone https://github.com/navistau/agent-scanline.git
+cd agent-scanline
 cargo test
 cargo build --release
 ```

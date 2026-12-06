@@ -1,11 +1,11 @@
-use claude_scanline::bind::NativeBinder;
-use claude_scanline::collect::{self, format_model_name, map_agy_quotas_to_windows, normalize_agy_quotas};
-use claude_scanline::comb::{Memo, NoDaemon, Store};
-use claude_scanline::config::{AppConfig, DEFAULT_AGY_LAYOUT, DEFAULT_STYLE};
-use claude_scanline::layout::{AGY_STATUSLINE_INSET, CC_STATUSLINE_INSET, statusline_width_for};
-use claude_scanline::render::{RenderInput, render};
-use claude_scanline::stdin::{Host, StdinData};
-use claude_scanline::transcript::parse_transcript_lines;
+use agent_scanline::bind::NativeBinder;
+use agent_scanline::collect::{self, format_model_name, map_agy_quotas_to_windows, normalize_agy_quotas};
+use agent_scanline::comb::{Memo, NoDaemon, Store};
+use agent_scanline::config::{AppConfig, DEFAULT_AGY_LAYOUT, DEFAULT_STYLE};
+use agent_scanline::layout::{AGY_STATUSLINE_INSET, CC_STATUSLINE_INSET, statusline_width_for};
+use agent_scanline::render::{RenderInput, render};
+use agent_scanline::stdin::{Host, StdinData};
+use agent_scanline::transcript::parse_transcript_lines;
 
 #[derive(Default)]
 struct MemoryStore {

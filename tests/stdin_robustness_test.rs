@@ -69,7 +69,7 @@ fn remove(v: &mut Value, pointer: &str) {
 }
 
 fn run(dir: &std::path::Path, stdin: &str) -> (bool, String, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_claude-scanline"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-scanline"))
         .env_clear()
         .env("HOME", dir)
         .env("XDG_CONFIG_HOME", dir.join("config"))

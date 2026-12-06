@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use claude_scanline::{
+use agent_scanline::{
     bind::CombBinder,
     collect,
     comb::{self, Daemon, Memo},
@@ -14,11 +14,11 @@ use claude_scanline::{
 };
 
 const USAGE: &str = "\
-Usage: claude-scanline [--verbose]
-       claude-scanline refresh <source>
-       claude-scanline eject [--force]
-       claude-scanline render bar|spark|span [flags]
-       claude-scanline --help
+Usage: agent-scanline [--verbose]
+       agent-scanline refresh <source>
+       agent-scanline eject [--force]
+       agent-scanline render bar|spark|span [flags]
+       agent-scanline --help
 
 With no arguments, reads a Claude Code statusline JSON blob from stdin and
 renders an ANSI statusline to stdout. --verbose enables debug logging to
@@ -26,7 +26,7 @@ stderr for a one-off run, without touching config.toml's debug setting.
 
 `render bar`/`render spark`/`render span` are generic SGR fragment
 renderers with no scanline-specific inputs (no stdin/config/cache) — run
-`claude-scanline render <cmd> --help` for a command's flags.
+`agent-scanline render <cmd> --help` for a command's flags.
 ";
 
 /// Resyncs materialise's generated `10-scanline.toml` when anything it is
@@ -70,7 +70,7 @@ fn main() {
         // stdin/config/cache — dispatched immediately, before config load,
         // same as --help above.
         Some("render") => {
-            let code = claude_scanline::render_cli::run(&args[2..]);
+            let code = agent_scanline::render_cli::run(&args[2..]);
             std::process::exit(code);
         }
         Some("refresh") | Some("eject") | Some("--verbose") | None => {}
@@ -84,12 +84,12 @@ fn main() {
     // is where a failing background fetch trace matters most, so it gets
     // debug behaviour exactly like statusline and eject do.
     let config = config::load_config();
-    claude_scanline::debug::init(config.debug, verbose);
+    agent_scanline::debug::init(config.debug, verbose);
 
     // Dispatch to refresh subcommand
     if args.get(1).map(String::as_str) == Some("refresh") {
         let source = args.get(2).map(String::as_str).unwrap_or("");
-        claude_scanline::sources::run_refresh(source, &config);
+        agent_scanline::sources::run_refresh(source, &config);
         return;
     }
 
@@ -108,7 +108,7 @@ fn main() {
                             path.display()
                         ),
                         Err(e) => {
-                            eprintln!("claude-scanline: {e}");
+                            eprintln!("agent-scanline: {e}");
                             failed = true;
                         }
                     }
@@ -118,7 +118,7 @@ fn main() {
                 }
             }
             Err(e) => {
-                eprintln!("claude-scanline: eject failed: {e}");
+                eprintln!("agent-scanline: eject failed: {e}");
                 std::process::exit(1);
             }
         }
@@ -130,13 +130,13 @@ fn main() {
     if std::io::stdin().read_to_string(&mut input).is_err() {
         return;
     }
-    claude_scanline::debug::dump_stdin(&input);
+    agent_scanline::debug::dump_stdin(&input);
     let data: stdin::StdinData = match serde_json::from_str(&input) {
         Ok(d) => d,
         // Printing nothing makes Claude Code drop the statusline with no clue why.
         Err(e) => {
             debug_log!("stdin: parse failed: {e}");
-            println!("claude-scanline: unreadable status input: {e}");
+            println!("agent-scanline: unreadable status input: {e}");
             return;
         }
     };
@@ -245,8 +245,8 @@ fn main() {
                 _ => None,
             };
             match named_user_file {
-                Some(file) => println!("claude-scanline (your {file}): {e}"),
-                None => println!("claude-scanline: {e}"),
+                Some(file) => println!("agent-scanline (your {file}): {e}"),
+                None => println!("agent-scanline: {e}"),
             }
         }
     }

@@ -1,5 +1,5 @@
-use claude_scanline::color::Rgb;
-use claude_scanline::config::{
+use agent_scanline::color::Rgb;
+use agent_scanline::config::{
     self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE, EjectStatus, SessionColorMode,
     load_config_from_str,
 };
@@ -137,12 +137,12 @@ fn config_color_session_hash_parses() {
 
 /// Points `XDG_CONFIG_HOME` at a fresh temp dir for the duration of `f`, so
 /// `layout_path`/`style_path`/`load_layout_sources`/`eject` all operate
-/// against an isolated `claude-scanline/` directory instead of the real
+/// against an isolated `agent-scanline/` directory instead of the real
 /// user config.
 fn with_config_home<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
     let dir = TempDir::new().unwrap();
     let config_home = dir.path().join("config");
-    let scanline_dir = config_home.join("claude-scanline");
+    let scanline_dir = config_home.join("agent-scanline");
     temp_env::with_var(
         "XDG_CONFIG_HOME",
         Some(config_home.to_str().unwrap()),

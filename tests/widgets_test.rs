@@ -12,26 +12,26 @@
 
 use std::collections::HashMap;
 
-use claude_scanline::ansi::parse_fragment;
-use claude_scanline::color::{Rgb, visible_width};
-use claude_scanline::config::ColorConfig;
-use claude_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
-use claude_scanline::style::cascade::PaintProps;
-use claude_scanline::style::value::{BorderStyle, TextAlign};
-use claude_scanline::values::*;
-use claude_scanline::widgets::api_status::{ApiSparklineWidget, ApiStatusWidget};
-use claude_scanline::widgets::bar::{BarSpec, paint_bar};
-use claude_scanline::widgets::cache_stats::{CacheChurnWidget, CacheHitWidget};
-use claude_scanline::widgets::context::{ContextBarWidget, ModelWidget};
-use claude_scanline::widgets::git::{GitBranchWidget, GitChangesWidget};
-use claude_scanline::widgets::messages::MessagesWidget;
-use claude_scanline::widgets::rate::{Rate5hWidget, Rate7dWidget};
-use claude_scanline::widgets::renderable::RenderableWidget;
-use claude_scanline::widgets::session_bar::SessionBarWidget;
-use claude_scanline::widgets::template::TemplateWidget;
-use claude_scanline::widgets::vim_mode::VimModeWidget;
-use claude_scanline::widgets::workspace::{ClaudeChangesWidget, CwdWidget};
-use claude_scanline::widgets::{Avail, PaintCtx, Size2, Widget, native};
+use agent_scanline::ansi::parse_fragment;
+use agent_scanline::color::{Rgb, visible_width};
+use agent_scanline::config::ColorConfig;
+use agent_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
+use agent_scanline::style::cascade::PaintProps;
+use agent_scanline::style::value::{BorderStyle, TextAlign};
+use agent_scanline::values::*;
+use agent_scanline::widgets::api_status::{ApiSparklineWidget, ApiStatusWidget};
+use agent_scanline::widgets::bar::{BarSpec, paint_bar};
+use agent_scanline::widgets::cache_stats::{CacheChurnWidget, CacheHitWidget};
+use agent_scanline::widgets::context::{ContextBarWidget, ModelWidget};
+use agent_scanline::widgets::git::{GitBranchWidget, GitChangesWidget};
+use agent_scanline::widgets::messages::MessagesWidget;
+use agent_scanline::widgets::rate::{Rate5hWidget, Rate7dWidget};
+use agent_scanline::widgets::renderable::RenderableWidget;
+use agent_scanline::widgets::session_bar::SessionBarWidget;
+use agent_scanline::widgets::template::TemplateWidget;
+use agent_scanline::widgets::vim_mode::VimModeWidget;
+use agent_scanline::widgets::workspace::{ClaudeChangesWidget, CwdWidget};
+use agent_scanline::widgets::{Avail, PaintCtx, Size2, Widget, native};
 
 // ─── test helpers ───────────────────────────────────────────────────────────
 
@@ -1742,7 +1742,7 @@ fn cache_miss_cause_labels() {
         (None, "miss"),
     ] {
         assert_eq!(
-            claude_scanline::values::miss_label(cause),
+            agent_scanline::values::miss_label(cause),
             want,
             "{cause:?}"
         );

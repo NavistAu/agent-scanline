@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Report privately via GitHub Security Advisories:
-`https://github.com/navistau/claude-scanline/security/advisories/new`
+`https://github.com/navistau/agent-scanline/security/advisories/new`
 
 Do not open a public issue for a suspected vulnerability.
 
@@ -13,7 +13,7 @@ Only the latest release is supported. Please upgrade before reporting, if possib
 
 ## In scope
 
-- The `claude-scanline` binary (stdin/transcript parsing, config/layout/CSS loading, comb publishing, and background cache refreshes).
+- The `agent-scanline` binary (stdin/transcript parsing, config/layout/CSS loading, comb publishing, and background cache refreshes).
 - The plugin install hook (`plugin/hooks/ensure-binary.sh`) binary-download path.
 
 ## Out of scope

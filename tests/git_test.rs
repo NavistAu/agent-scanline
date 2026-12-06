@@ -1,4 +1,4 @@
-use claude_scanline::git::{GitInfo, branch_parent, parse_porcelain_v2};
+use agent_scanline::git::{GitInfo, branch_parent, parse_porcelain_v2};
 
 #[test]
 fn parse_clean_repo() {
@@ -67,7 +67,7 @@ fn parse_empty_output() {
 
 // ─── worktree detection ──────────────────────────────────────────────────────
 
-use claude_scanline::git::{detect_worktree_name, worktree_name_from_gitdir};
+use agent_scanline::git::{detect_worktree_name, worktree_name_from_gitdir};
 
 #[test]
 fn gitdir_linked_worktree() {
@@ -126,7 +126,7 @@ fn detect_no_repo_is_none() {
 
 // --- activity locus tests ---
 
-use claude_scanline::git::{main_repo_from_gitdir, resolve_activity_locus};
+use agent_scanline::git::{main_repo_from_gitdir, resolve_activity_locus};
 
 /// Builds tmp/repo (main repo with src/) and tmp/repo/.worktrees/feat
 /// (linked worktree with src/columns/), returning (tmp, repo_path).

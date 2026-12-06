@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `claude-scanline` will be documented in this file.
+All notable changes to `agent-scanline` will be documented in this file.
 
 ## [Unreleased]
 

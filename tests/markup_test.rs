@@ -1,4 +1,4 @@
-use claude_scanline::markup::{NodeKind, parse_layout};
+use agent_scanline::markup::{NodeKind, parse_layout};
 
 // ─── Test: NodeKind tag round-trip ──────────────────────────────────────────
 

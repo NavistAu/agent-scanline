@@ -1,18 +1,18 @@
 // Shared style-engine test file: Task 4 lands the typed-value tests below;
 // Task 5 appends the selector/stylesheet-parser tests under its own header.
 
-use claude_scanline::color::Rgb;
-use claude_scanline::style::value::{
+use agent_scanline::color::Rgb;
+use agent_scanline::style::value::{
     ALL, Align, BorderStyle, ColorSpec, Justify, Length, LengthAuto, Property, PropertyClass,
     Shorthand, Value, classify_property, expand_shorthand, parse_color, parse_length, parse_value,
 };
 
-use claude_scanline::markup::{Node, NodeKind, parse_layout};
-use claude_scanline::style::container::{Cond, ContainerCondition, parse_container_prelude};
-use claude_scanline::style::parse::{
+use agent_scanline::markup::{Node, NodeKind, parse_layout};
+use agent_scanline::style::container::{Cond, ContainerCondition, parse_container_prelude};
+use agent_scanline::style::parse::{
     DeclTarget, StyleError, StyleSource, parse_declaration_list, parse_stylesheet,
 };
-use claude_scanline::style::select::{Selector, parse_selector_list};
+use agent_scanline::style::select::{Selector, parse_selector_list};
 use cssparser::{Parser, ParserInput};
 
 // ─── Task 4: values ─────────────────────────────────────────────────────────

@@ -9,17 +9,17 @@
 
 use std::path::Path;
 
-use claude_scanline::ansi::parse_rows;
-use claude_scanline::bind::{CombBinder, NativeBinder};
-use claude_scanline::collect;
-use claude_scanline::color::{Rgb, visible_width};
-use claude_scanline::comb::{MapDaemon, Memo};
-use claude_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
-use claude_scanline::grid::Cell;
-use claude_scanline::layout::statusline_width;
-use claude_scanline::render::{RenderInput, render};
-use claude_scanline::template::Templates;
-use claude_scanline::values::ScanlineValues;
+use agent_scanline::ansi::parse_rows;
+use agent_scanline::bind::{CombBinder, NativeBinder};
+use agent_scanline::collect;
+use agent_scanline::color::{Rgb, visible_width};
+use agent_scanline::comb::{MapDaemon, Memo};
+use agent_scanline::config::{self, AppConfig, DEFAULT_LAYOUT, DEFAULT_STYLE};
+use agent_scanline::grid::Cell;
+use agent_scanline::layout::statusline_width;
+use agent_scanline::render::{RenderInput, render};
+use agent_scanline::template::Templates;
+use agent_scanline::values::ScanlineValues;
 
 /// `$COLUMNS` values Task 0's `capture.sh` swept — the root width the engine
 /// sees is `statusline_width(N)` (`N - 4`).
@@ -318,7 +318,7 @@ fn color_fixture_cell_assertions() {
     let cells = parse_rows(&rows);
 
     let expected_border_fg =
-        claude_scanline::color::named_session_color("orange").expect("\"orange\" is a named color");
+        agent_scanline::color::named_session_color("orange").expect("\"orange\" is a named color");
     let border_cell = &cells[0][0];
     assert_eq!(
         border_cell.ch, '▐',
@@ -394,7 +394,7 @@ fn missing_plan3_fields_deserialize_to_defaults() {
     );
     assert_eq!(
         values.session.color_source,
-        claude_scanline::values::SessionColorSource::Hash,
+        agent_scanline::values::SessionColorSource::Hash,
         "session.color_source should default to Hash"
     );
     assert!(values.pr.is_none(), "pr should default to None");

@@ -2,14 +2,14 @@
 
 use std::collections::HashMap;
 
-use claude_scanline::color::{Rgb, visible_width};
-use claude_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
-use claude_scanline::layout::solve;
-use claude_scanline::markup::parse_layout;
-use claude_scanline::paint::paint;
-use claude_scanline::style::cascade::{ContainerWidths, StyledTree, compute};
-use claude_scanline::style::parse::parse_stylesheet;
-use claude_scanline::widgets::{Avail, PaintCtx, Size2, Widget, WidgetMap};
+use agent_scanline::color::{Rgb, visible_width};
+use agent_scanline::grid::{Canvas, CellGrid, CellStyle, Rect};
+use agent_scanline::layout::solve;
+use agent_scanline::markup::parse_layout;
+use agent_scanline::paint::paint;
+use agent_scanline::style::cascade::{ContainerWidths, StyledTree, compute};
+use agent_scanline::style::parse::parse_stylesheet;
+use agent_scanline::widgets::{Avail, PaintCtx, Size2, Widget, WidgetMap};
 
 fn root_widths(w: usize) -> ContainerWidths {
     let mut m = HashMap::new();

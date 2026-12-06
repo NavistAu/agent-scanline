@@ -3,8 +3,8 @@ set -euo pipefail
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
 DATA_DIR="${CLAUDE_PLUGIN_DATA}"
-BINARY="claude-scanline"
-REPO="navistau/claude-scanline"
+BINARY="agent-scanline"
+REPO="navistau/agent-scanline"
 INSTALLER_URL="https://raw.githubusercontent.com/navistau/claude-plugins/main/install-gh-release.sh"
 
 VERSION=$(python3 -c "import json; print(json.load(open('${PLUGIN_ROOT}/.claude-plugin/plugin.json'))['version'])")

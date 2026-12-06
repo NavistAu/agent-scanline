@@ -19,11 +19,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use claude_scanline::bind::{Binder, CombBinder, DeferredOutcome, Resolution};
-use claude_scanline::comb::Memo;
-use claude_scanline::config::ColorConfig;
-use claude_scanline::template::Templates;
-use claude_scanline::values::ScanlineValues;
+use agent_scanline::bind::{Binder, CombBinder, DeferredOutcome, Resolution};
+use agent_scanline::comb::Memo;
+use agent_scanline::config::ColorConfig;
+use agent_scanline::template::Templates;
+use agent_scanline::values::ScanlineValues;
 use libbeachcomber::engine::{EngineCtx, engine_env, with_ctx};
 use libbeachcomber::eval::eval_line;
 use serde_json::{Map, Value, json};
@@ -45,7 +45,7 @@ fn fixture(name: &str) -> Value {
 
 /// The drop-in's daemon line at `path`, as the generated file holds it.
 fn daemon_line(path: &str) -> String {
-    let doc: toml::Table = claude_scanline::materialise::generate(&[], &ColorConfig::default())
+    let doc: toml::Table = agent_scanline::materialise::generate(&[], &ColorConfig::default())
         .parse()
         .unwrap();
     let json = serde_json::to_value(doc).unwrap();
