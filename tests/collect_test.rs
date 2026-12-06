@@ -384,10 +384,7 @@ fn shorten_path_home() {
 
 #[test]
 fn shorten_path_deep() {
-    let result = shorten_path(
-        "/Users/alice/ws/deep/nested/project",
-        "/Users/alice",
-    );
+    let result = shorten_path("/Users/alice/ws/deep/nested/project", "/Users/alice");
     assert_eq!(result, "~/\u{2026}/nested/project");
 }
 
@@ -406,10 +403,7 @@ fn shorten_path_no_home() {
 fn substitute_home_deep_path_stays_unshortened() {
     // Unlike `shorten_path_deep` above, no last-two-components truncation:
     // this is `path_full`'s job, not `path`'s.
-    let result = substitute_home(
-        "/Users/alice/ws/deep/nested/project",
-        "/Users/alice",
-    );
+    let result = substitute_home("/Users/alice/ws/deep/nested/project", "/Users/alice");
     assert_eq!(result, "~/ws/deep/nested/project");
 }
 

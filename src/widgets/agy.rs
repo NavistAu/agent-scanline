@@ -74,8 +74,14 @@ fn mode_badge(mode: &str, wide: bool, palette: &ColorConfig) -> Option<Run> {
     }
     let (label, bg) = match m.to_ascii_lowercase().as_str() {
         "plan" => (if wide { "PLAN" } else { "PLN" }.to_string(), palette.blue),
-        "accept-edits" => (if wide { "EDITS" } else { "EDT" }.to_string(), palette.yellow),
-        "auto" => (if wide { "AUTO" } else { "AUT" }.to_string(), palette.orange),
+        "accept-edits" => (
+            if wide { "EDITS" } else { "EDT" }.to_string(),
+            palette.yellow,
+        ),
+        "auto" => (
+            if wide { "AUTO" } else { "AUT" }.to_string(),
+            palette.orange,
+        ),
         other => {
             let up = other.to_ascii_uppercase();
             let text = if wide {
@@ -105,7 +111,11 @@ fn activity_runs(agy: &AgyValues, wide: bool, palette: &ColorConfig) -> Vec<Run>
         parts.push((label.to_string(), style_fg(palette.yellow, true, false)));
     }
 
-    if let Some(mode) = agy.cycle_mode.as_deref().and_then(|m| mode_badge(m, wide, palette)) {
+    if let Some(mode) = agy
+        .cycle_mode
+        .as_deref()
+        .and_then(|m| mode_badge(m, wide, palette))
+    {
         parts.push(mode);
     }
 

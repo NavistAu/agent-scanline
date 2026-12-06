@@ -93,7 +93,9 @@ fn the_vendored_fixture_is_beachcombers() {
         // The vendored drop-in carries `schema.version = 2` as its first
         // line, which beachcomber's fixture (stamped by comb, not written) lacks.
         let vendored = fs::read_to_string(fixtures().join(name)).unwrap();
-        let vendored = vendored.strip_prefix("schema.version = 2\n").unwrap_or(&vendored);
+        let vendored = vendored
+            .strip_prefix("schema.version = 2\n")
+            .unwrap_or(&vendored);
         assert_eq!(
             vendored.as_bytes(),
             fs::read(upstream.join(name)).unwrap(),

@@ -27,11 +27,11 @@ fn extract_injected_value(source: &str, var_name: &str) -> Option<String> {
         let trimmed = line.trim();
         if trimmed.contains(var_name) && trimmed.contains('=') {
             // Find the quoted string value
-            if let Some(start) = trimmed.find('"') {
-                if let Some(end) = trimmed[start + 1..].find('"') {
-                    let value = &trimmed[start + 1..start + 1 + end];
-                    return Some(value.to_string());
-                }
+            if let Some(start) = trimmed.find('"')
+                && let Some(end) = trimmed[start + 1..].find('"')
+            {
+                let value = &trimmed[start + 1..start + 1 + end];
+                return Some(value.to_string());
             }
         }
     }

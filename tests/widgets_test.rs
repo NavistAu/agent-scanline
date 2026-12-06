@@ -1741,11 +1741,7 @@ fn cache_miss_cause_labels() {
         (Some("weird"), "weird"),
         (None, "miss"),
     ] {
-        assert_eq!(
-            agent_scanline::values::miss_label(cause),
-            want,
-            "{cause:?}"
-        );
+        assert_eq!(agent_scanline::values::miss_label(cause), want, "{cause:?}");
     }
 }
 

@@ -1,5 +1,7 @@
 use agent_scanline::bind::NativeBinder;
-use agent_scanline::collect::{self, format_model_name, map_agy_quotas_to_windows, normalize_agy_quotas};
+use agent_scanline::collect::{
+    self, format_model_name, map_agy_quotas_to_windows, normalize_agy_quotas,
+};
 use agent_scanline::comb::{Memo, NoDaemon, Store};
 use agent_scanline::config::{AppConfig, DEFAULT_AGY_LAYOUT, DEFAULT_STYLE};
 use agent_scanline::layout::{AGY_STATUSLINE_INSET, CC_STATUSLINE_INSET, statusline_width_for};
@@ -88,13 +90,19 @@ const AGY_SAMPLE_JSON: &str = r#"{
 fn parses_full_agy_stdin_and_detects_host() {
     let data: StdinData = serde_json::from_str(AGY_SAMPLE_JSON).expect("valid agy payload");
     assert_eq!(data.host(), Host::Antigravity);
-    assert_eq!(data.effective_session_id(), "12345678-abcd-ef01-2345-6789abcdef01");
+    assert_eq!(
+        data.effective_session_id(),
+        "12345678-abcd-ef01-2345-6789abcdef01"
+    );
     assert_eq!(data.terminal_width, Some(170));
     assert_eq!(data.model.effort.as_deref(), Some("medium"));
     assert_eq!(data.cycle_mode.as_deref(), Some("plan"));
     assert_eq!(data.subagents.as_ref().map(Vec::len), Some(2));
     assert_eq!(data.tool_confirmation_pending, Some(true));
-    assert_eq!(data.cost.as_ref().map(|c| c.effective_total_usd()), Some(0.4213));
+    assert_eq!(
+        data.cost.as_ref().map(|c| c.effective_total_usd()),
+        Some(0.4213)
+    );
 }
 
 #[test]
@@ -106,11 +114,19 @@ fn claude_payload_defaults_to_claude_host() {
 #[test]
 fn formats_gemini_and_claude_model_names() {
     assert_eq!(
-        format_model_name("Gemini 4 Neon (Medium)", "Gemini 4 Neon (Medium)", 1_048_576),
+        format_model_name(
+            "Gemini 4 Neon (Medium)",
+            "Gemini 4 Neon (Medium)",
+            1_048_576
+        ),
         "G4-Neon-1M"
     );
     assert_eq!(
-        format_model_name("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)", 1_048_576),
+        format_model_name(
+            "gemini-3.8-flash-high",
+            "Gemini 3.8 Flash (High)",
+            1_048_576
+        ),
         "G3.8-Flash-1M"
     );
     assert_eq!(
@@ -177,7 +193,10 @@ fn collects_agy_values_with_full_parity_and_extras() {
     assert_eq!(values.model.short, "G4-Neon-1M");
     assert_eq!(values.model.effort.as_deref(), Some("medium"));
     assert_eq!(values.model.output_style.as_deref(), Some("plan"));
-    assert_eq!(values.session.name.as_deref(), Some("Add agy statusline support"));
+    assert_eq!(
+        values.session.name.as_deref(),
+        Some("Add agy statusline support")
+    );
     assert_eq!(values.vim_mode.as_deref(), Some("INSERT"));
     assert_eq!(values.workspace.active_tool.as_deref(), Some("tool"));
     assert_eq!(values.workspace.running_agents, 1);
@@ -217,8 +236,14 @@ fn parses_agy_transcript_for_activity_locus_and_usage() {
 
 #[test]
 fn host_aware_statusline_width_insets() {
-    assert_eq!(statusline_width_for(120, Host::ClaudeCode), 120 - CC_STATUSLINE_INSET);
-    assert_eq!(statusline_width_for(120, Host::Antigravity), 120 - AGY_STATUSLINE_INSET);
+    assert_eq!(
+        statusline_width_for(120, Host::ClaudeCode),
+        120 - CC_STATUSLINE_INSET
+    );
+    assert_eq!(
+        statusline_width_for(120, Host::Antigravity),
+        120 - AGY_STATUSLINE_INSET
+    );
 }
 
 #[test]
@@ -248,10 +273,19 @@ fn renders_default_agy_layout_across_breakpoints() {
         let out = render(&mut input).expect("agy layout renders cleanly");
         assert_eq!(out.rows.len(), 2, "two rows at width {width}");
         let joined = out.rows.join("\n");
-        assert!(joined.contains("G4-Neon-1M"), "model name rendered at width {width}");
+        assert!(
+            joined.contains("G4-Neon-1M"),
+            "model name rendered at width {width}"
+        );
         if width >= 160 {
-            assert!(joined.contains("CONFIRM"), "confirmation badge rendered at wide width");
-            assert!(joined.contains("PLAN"), "cycle_mode badge rendered at wide width");
+            assert!(
+                joined.contains("CONFIRM"),
+                "confirmation badge rendered at wide width"
+            );
+            assert!(
+                joined.contains("PLAN"),
+                "cycle_mode badge rendered at wide width"
+            );
             assert!(joined.contains("~$0.42"), "cost rendered at wide width");
             assert!(joined.contains("Pro"), "plan tier rendered at wide width");
         }

@@ -213,10 +213,10 @@ pub fn parse_transcript_lines(lines: &[String], session_id: Option<&str>) -> Tra
 
         match line.line_type.as_deref() {
             Some("tool_use") => {
-                if line.status.as_deref() == Some("started") {
-                    if let (Some(id), Some(name)) = (line.id.clone(), line.name.clone()) {
-                        active_tools.insert(id, name);
-                    }
+                if line.status.as_deref() == Some("started")
+                    && let (Some(id), Some(name)) = (line.id.clone(), line.name.clone())
+                {
+                    active_tools.insert(id, name);
                 }
             }
             Some("tool_result") => {
@@ -274,10 +274,10 @@ pub fn parse_transcript_lines(lines: &[String], session_id: Option<&str>) -> Tra
         }
 
         // Fallback slug → session_name (only if not already set by a custom-title)
-        if session_name.is_none() {
-            if let Some(slug) = line.slug.clone() {
-                session_name = Some(slug);
-            }
+        if session_name.is_none()
+            && let Some(slug) = line.slug.clone()
+        {
+            session_name = Some(slug);
         }
     }
 

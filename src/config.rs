@@ -465,9 +465,7 @@ pub fn load_layout_sources_for(host: crate::stdin::Host) -> LayoutSources {
             let agy_file = match agy_layout_path().map(|p| read_source_file(&p)) {
                 Some(Ok(contents)) => contents,
                 Some(Err(e)) => {
-                    eprintln!(
-                        "agent-scanline: couldn't read agy-layout.html ({e}); falling back"
-                    );
+                    eprintln!("agent-scanline: couldn't read agy-layout.html ({e}); falling back");
                     None
                 }
                 None => None,

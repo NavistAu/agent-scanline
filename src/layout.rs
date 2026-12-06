@@ -452,12 +452,11 @@ fn border_to_rect_lp(e: Edges<u8>) -> taffy::Rect<taffy::LengthPercentage> {
 /// 5. Fallback: 80
 pub fn terminal_width() -> usize {
     // 1. $COLUMNS — Claude Code sets this for statusline commands.
-    if let Ok(val) = std::env::var("COLUMNS") {
-        if let Ok(w) = val.trim().parse::<usize>() {
-            if w > 0 {
-                return w;
-            }
-        }
+    if let Ok(val) = std::env::var("COLUMNS")
+        && let Ok(w) = val.trim().parse::<usize>()
+        && w > 0
+    {
+        return w;
     }
 
     // 2. Try via the crate's built-in probe (stdout → stderr → stdin).

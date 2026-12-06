@@ -289,8 +289,8 @@ fn consistent_text_align(
         marker_collides_with_text(&pct_str, left_width, marker)
     };
 
-    let fh_collides = five_hour.map_or(false, |(u, t)| check(u, t, "5H"));
-    let sd_collides = seven_day.map_or(false, |(u, t)| check(u, t, "7D"));
+    let fh_collides = five_hour.is_some_and(|(u, t)| check(u, t, "5H"));
+    let sd_collides = seven_day.is_some_and(|(u, t)| check(u, t, "7D"));
 
     if fh_collides || sd_collides {
         TextAlign::Left
@@ -301,7 +301,7 @@ fn consistent_text_align(
 
 /// Returns true if the right-aligned percentage text would collide with the marker.
 fn marker_collides_with_text(pct_str: &str, left_width: usize, marker: Option<usize>) -> bool {
-    marker.map_or(false, |m| {
+    marker.is_some_and(|m| {
         let text_len = pct_str.len();
         let start = left_width.saturating_sub(1).saturating_sub(text_len);
         let end = start + text_len;

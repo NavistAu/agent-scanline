@@ -73,9 +73,7 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
     } else {
         (None, None, None)
     };
-    let is_overage = five_hour_win
-        .as_ref()
-        .is_some_and(|w| w.used_pct >= 100.0);
+    let is_overage = five_hour_win.as_ref().is_some_and(|w| w.used_pct >= 100.0);
 
     // ── Transcript ────────────────────────────────────────────────────────────
     let (transcript_info, new_offset) = if let Some(ref path_str) = data.transcript_path {
@@ -121,7 +119,8 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
 
     if seed_color {
         if let Some(path_str) = data.transcript_path.as_deref() {
-            let (seed_info, _) = transcript::read_transcript(Path::new(path_str), 0, Some(session_id));
+            let (seed_info, _) =
+                transcript::read_transcript(Path::new(path_str), 0, Some(session_id));
             color_name = seed_info.agent_color;
         }
         if let Some(cache_p) = cache_path(&color_cache_key) {
@@ -366,11 +365,8 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
     };
 
     // ── Session border color ──────────────────────────────────────────────────
-    let (border_color, color_source) = resolve_session_color(
-        config.color.session,
-        color_name.as_deref(),
-        session_id,
-    );
+    let (border_color, color_source) =
+        resolve_session_color(config.color.session, color_name.as_deref(), session_id);
 
     // ── Worktree name resolution ───────────────────────────────────────────────
     // Worktree name: stdin (Claude-managed worktrees) first, else filesystem
@@ -481,7 +477,11 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
             .as_ref()
             .and_then(|c| c.subagent_usd)
             .filter(|&v| v > 0.0),
-        cost_estimated: data.cost.as_ref().and_then(|c| c.estimated).unwrap_or(false),
+        cost_estimated: data
+            .cost
+            .as_ref()
+            .and_then(|c| c.estimated)
+            .unwrap_or(false),
         quotas: agy_quotas,
     });
 
@@ -723,7 +723,11 @@ pub fn map_agy_quotas_to_windows(
     quotas: &BTreeMap<String, AgyQuotaBucket>,
     model_id: &str,
     model_display: &str,
-) -> (Option<WindowValues>, Option<WindowValues>, Option<QuotaValues>) {
+) -> (
+    Option<WindowValues>,
+    Option<WindowValues>,
+    Option<QuotaValues>,
+) {
     let id_lc = model_id.to_lowercase();
     let display_lc = model_display.to_lowercase();
     let is_gemini = id_lc.contains("gemini") || display_lc.contains("gemini");
@@ -783,13 +787,14 @@ pub fn map_agy_quotas_to_windows(
 
     // If a single bucket didn't match short/weekly heuristics, show it on the
     // 7D slot so the user still sees their quota bar.
-    if five_hour.is_none() && seven_day.is_none() {
-        if let Some((_, b)) = ranked.first() {
-            seven_day = Some(WindowValues {
-                used_pct: b.used_pct,
-                resets_at: b.resets_at.unwrap_or(0),
-            });
-        }
+    if five_hour.is_none()
+        && seven_day.is_none()
+        && let Some((_, b)) = ranked.first()
+    {
+        seven_day = Some(WindowValues {
+            used_pct: b.used_pct,
+            resets_at: b.resets_at.unwrap_or(0),
+        });
     }
 
     (five_hour, seven_day, model_quota)
@@ -849,9 +854,7 @@ fn format_gemini_model_name(
     let mut version = String::new();
     let mut variant: Option<String> = None;
     for &tok in tokens.iter().skip(1) {
-        let is_ver = tok
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '.')
+        let is_ver = tok.chars().all(|c| c.is_ascii_digit() || c == '.')
             && tok.chars().any(|c| c.is_ascii_digit());
         if is_ver && version.is_empty() {
             version = tok.to_string();
