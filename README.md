@@ -1,6 +1,6 @@
 # claude-scanline
 
-A Claude Code plugin that renders a rich, configurable ANSI statusline: context window usage, git status, rate limits, workspace path, and Anthropic API status — refreshed in the background so the statusline itself never blocks on the network.
+A statusline binary and plugin for **Claude Code** and **Antigravity CLI (`agy`)** that renders a rich, configurable ANSI statusline: context window usage, git status, rate/quota limits, workspace path, execution mode, and API/activity status — refreshed in the background so the statusline itself never blocks on the network.
 
 ## What it shows
 
@@ -10,7 +10,7 @@ By default, two rows:
 - **Rate limits** — 5-hour / 7-day usage bars with a pace marker, or an overage countdown bar once the 5-hour window is spent.
 - **Git** — diff stats and a dirty dot (or, on a clean tree, the branch's delta against its parent branch), plus branch name, ahead/behind counts, the parent branch, and a worktree indicator. Backed by comb's own `git` provider plus a small `gitstats` Source scanline generates for the one thing comb doesn't have yet (the worktree name) — see [Value reference](#value-reference).
 - **Workspace** — lines changed, the active tool (with a spinner) and running-agent count, and the project path — tracking the actual file being edited (the *activity locus*), not just the shell's cwd, so branch work in a worktree via absolute paths still shows the right place.
-- **API status** — an hourly incident sparkline plus claude.ai/API/CLI component status, from the Claude status page, which beachcomber fetches on its own schedule (a `claude_status` Source scanline generates) for every session at once.
+- **API status / Antigravity activity** — on Claude Code, an hourly incident sparkline plus claude.ai/API/CLI component status from the Claude status page (fetched by beachcomber's `claude_status` Source for every session at once). On Antigravity CLI (`agy`), automatically switches to the `agy` default layout showing execution mode (`PLAN` / `EDITS` / `AUTO`), tool confirmation alerts, sandbox badge, background tasks/artifacts/queued inputs, session cost, and plan tier.
 
 All of this is driven by two editable files (`layout.html`, `style.css`) rather than hardcoded — see [Customising the layout](#customising-the-layout). Under the hood each row above is one of eleven independent widget primitives (`scanline.context_bar`, `scanline.model`, `scanline.rate_5h`/`scanline.rate_7d`, `scanline.cwd`/`scanline.git_branch`, `scanline.claude_changes`/`scanline.git_changes`, `scanline.api_sparkline`/`scanline.api_status`, plus the full-height `scanline.session_bar`) — see the `<widget src="...">` table below and [Overriding a widget's rendering](#overriding-a-widgets-rendering) to replace one independently.
 
@@ -31,7 +31,11 @@ Install the plugin via the marketplace, then point Claude Code's statusline at t
 
    (The exact `${CLAUDE_PLUGIN_DATA}` path is printed by the install hook on first run.)
 
-Building from source instead: `cargo build --release`, then point `statusLine.command` at `target/release/claude-scanline`. (Interim note: until a libbeachcomber with one-tree's resolver is on crates.io, the build needs a `beachcomber` symlink at the repo root pointing at a checkout of beachcomber's `feat/one-tree` — `Cargo.toml` path-patches the dependency through it. scanline needs a one-tree `comb` daemon: an older daemon ignores the config scanline generates, and scanline then draws every widget natively.)
+Building from source instead: `cargo build --release`, then point `statusLine.command` at `target/release/claude-scanline`. Requires `beachcomber` (`comb` ≥ 0.11) for template resolution; without a running `comb` daemon, scanline still draws every built-in widget natively.
+
+### Antigravity CLI (`agy`)
+
+Point `statusLine.command` in `~/.gemini/antigravity-cli/settings.json` at the same `claude-scanline` binary. Host detection is automatic (`"product": "antigravity"`): scanline selects its built-in `agy` layout (`scanline.agy_activity` + `scanline.agy_meta`), maps `agy`'s quota buckets onto the 5h/7d rate bars, and publishes live telemetry to `agy_statusline.<conversation_id>` in comb.
 
 Unix-targeted (macOS/Linux). It builds and mostly runs elsewhere, but a couple of `terminal_width()`'s fallback probes (`/dev/tty`, borrowed-fd `stderr`) are `#[cfg(unix)]`-gated and silently skipped on other platforms, falling back further down the detection order (`$COLUMNS`, then the `terminal_size` crate, then a hardcoded 80).
 
@@ -97,7 +101,7 @@ writes the built-in defaults to `$XDG_CONFIG_HOME/claude-scanline/{layout.html,s
 |---|---|
 | `<statusline>` | The root. Exactly one, forced to the terminal's usable width; `flex-direction: column` by default. |
 | `<row>` / `<box>` | Flex containers, functionally identical (`flex-direction: row` by default, like everything but `<statusline>`) — pick whichever name reads better. |
-| `<widget src="...">` | A native widget, or any other `src` resolved through [beachcomber](https://beachcomber.sh). Built-in `src` values: `scanline.session_bar`, `scanline.context_bar`, `scanline.model`, `scanline.rate_5h`, `scanline.rate_7d`, `scanline.git_changes`, `scanline.git_branch`, `scanline.claude_changes`, `scanline.cwd`, `scanline.api_sparkline`, `scanline.api_status`, `scanline.vim_mode`, `scanline.messages`, `scanline.cache_hit`, `scanline.cache_churn`. Anything else is looked up through beachcomber — see [Writing a widget](#writing-a-widget). `scanline.cache_hit`/`scanline.cache_churn` (prompt-cache hit rate + churn, a coupled column pair) aren't placed in the default layout — add `<widget src="scanline.cache_hit"/>` and `<widget src="scanline.cache_churn"/>` (one per row) to place them. |
+| `<widget src="...">` | A native widget, or any other `src` resolved through [beachcomber](https://beachcomber.sh). Built-in `src` values: `scanline.session_bar`, `scanline.context_bar`, `scanline.model`, `scanline.rate_5h`, `scanline.rate_7d`, `scanline.git_changes`, `scanline.git_branch`, `scanline.claude_changes`, `scanline.cwd`, `scanline.api_sparkline`, `scanline.api_status`, `scanline.agy_activity`, `scanline.agy_meta`, `scanline.vim_mode`, `scanline.messages`, `scanline.cache_hit`, `scanline.cache_churn`. Anything else is looked up through beachcomber — see [Writing a widget](#writing-a-widget). `scanline.cache_hit`/`scanline.cache_churn` (prompt-cache hit rate + churn, a coupled column pair) aren't placed in the default layout — add `<widget src="scanline.cache_hit"/>` and `<widget src="scanline.cache_churn"/>` (one per row) to place them. |
 | `<text>` | Literal text, or a `{{ }}` template evaluated through beachcomber's expression syntax — see [Writing a widget](#writing-a-widget). |
 
 `style.css` is a small CSS dialect: standard selectors (`#id`, `.class`, type, descendant/child combinators), flexbox properties (`flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `gap`, ...), box properties (`width`, `min-width`, `max-width`, `padding`, `margin`, `border`), colors (named, `#rrggbb`, `var(--custom-property)`), and `@container` queries.
@@ -313,16 +317,14 @@ Every fact a render gathers before painting (`collect::collect`'s `ScanlineValue
 | `scanline.cache.prompt` | stdin's `prompt_cache`, reduced (`warm`, `caching_observed`, `ttl_secs`, `expires_at`, `cold_tokens`, `misses`, `last_miss_at`, `miss_label`); absent until the first API response. `cache_hit` appends `⏲ 47m` (time left, green; yellow in the last fifth of the TTL) while warm, else `❄ 220.0k` (tokens a cold start would rewrite, blue); `cache_churn` appends `✗ tools` (orange) for a miss in the last 10 minutes. |
 | `scanline.pr.number` / `.url` / `.review_state` / `.kind` | The current branch's pull/merge request, when known (`kind` is GitLab-only, `"mr"`; absent for GitHub). No default widget. |
 | `scanline.remote_session_id` | Remote session id, when Claude Code reports one. No default widget. |
+| `scanline.agy.*` | Antigravity CLI telemetry (`agent_state`, `cycle_mode`, `sandbox_enabled`, `tool_confirmation_pending`, `task_count`, `artifact_count`, `pending_input_count`, `subagents_running`, `cost_usd`, `subagent_cost_usd`, `plan_tier`, `vcs_type`), rendered by `scanline.agy_activity` and `scanline.agy_meta`. |
 
 Run `claude-scanline eject`, uncomment that block in the ejected `style.css`, and every widget gets a bordered frame in the session's dimmed accent color.
 
-## Publishing session facts for claude-comb
+## Publishing session facts for comb consumers
 
-After each render scanline puts the statusline-only facts to the global
-entry `claude_statusline.<session_id>` (ttl `5m`, renewed by every render),
-for the claude-comb plugin's `claude.*` templates. The object holds,
-verbatim when present in the statusline input, `prompt_cache`,
-`rate_limits`, `context_window`, `model`, `effort`, `output_style`,
-`thinking`, `fast_mode` and `vim`. It rides the render's own comb
-connection; a failed put is only debug-logged and never affects the
-rendered line.
+After each render scanline puts the statusline-only facts to comb (ttl `5m`, renewed by every render):
+- On Claude Code: `claude_statusline.<session_id>` (for `claude-comb` templates), carrying `prompt_cache`, `rate_limits`, `context_window`, `model`, `effort`, `output_style`, `thinking`, `fast_mode`, and `vim`.
+- On Antigravity CLI (`agy`): `agy_statusline.<conversation_id>` (for `pulse` and other comb consumers), carrying `conversation_title`, `agent_state`, `cycle_mode`, `tool_confirmation_pending`, `task_count`, `model`, `context_window`, `cost`, and `subagents`.
+
+Both ride the render's own comb connection; a failed put is only debug-logged and never affects the rendered line.

@@ -64,10 +64,69 @@ struct TranscriptLine {
     agent_color: Option<String>,
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
+    // Antigravity CLI (`PLANNER_RESPONSE`) fields:
+    tool_calls: Option<Vec<AgyToolCall>>,
+    input_tokens: Option<u64>,
+    cache_read_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyToolCall {
+    name: Option<String>,
+    args: Option<serde_json::Value>,
 }
 
 /// Tool names whose `file_path`-style input marks where work is happening.
 const FILE_TOUCH_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
+
+/// Antigravity CLI tool names whose `Path` / `TargetFile` arg marks where
+/// file-editing work is happening.
+const AGY_FILE_TOUCH_TOOLS: [&str; 5] = [
+    "edit_file",
+    "write_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "write_to_file",
+];
+
+/// Antigravity transcript `tool_calls[].args` values are often JSON-encoded
+/// strings inside JSON strings (e.g. `"\"/path/to/file.rs\""`). Unwrap one
+/// layer of JSON string quoting when present.
+fn extract_agy_path(args: &serde_json::Value) -> Option<String> {
+    let raw = args
+        .get("Path")
+        .or_else(|| args.get("TargetFile"))
+        .or_else(|| args.get("file_path"))
+        .and_then(|v| v.as_str())?;
+    let trimmed = raw.trim();
+    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        serde_json::from_str::<String>(trimmed).ok()
+    } else if !trimmed.is_empty() {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn collect_touched_in_agy_calls(calls: &[AgyToolCall], out: &mut Vec<String>) {
+    for call in calls {
+        if !call
+            .name
+            .as_deref()
+            .is_some_and(|n| AGY_FILE_TOUCH_TOOLS.contains(&n))
+        {
+            continue;
+        }
+        let Some(args) = call.args.as_ref() else {
+            continue;
+        };
+        if let Some(path) = extract_agy_path(args)
+            && out.last().map(String::as_str) != Some(path.as_str())
+        {
+            out.push(path);
+        }
+    }
+}
 
 /// Extracts [`UsageStats`] from an `assistant` line's `message.usage` block,
 /// if present. All three token counts default to `0` when the sub-key is
@@ -193,6 +252,22 @@ pub fn parse_transcript_lines(lines: &[String], session_id: Option<&str>) -> Tra
                     && line.session_id.as_deref() == Some(sid)
                 {
                     agent_color = Some(color);
+                }
+            }
+            Some("PLANNER_RESPONSE") => {
+                if let Some(calls) = line.tool_calls.as_deref() {
+                    collect_touched_in_agy_calls(calls, &mut touched_files);
+                }
+                if line.input_tokens.is_some() || line.cache_read_tokens.is_some() {
+                    let input = line.input_tokens.unwrap_or(0);
+                    let read = line.cache_read_tokens.unwrap_or(0);
+                    let denom = input + read;
+                    if denom > 0 {
+                        last_usage = Some(UsageStats {
+                            hit_pct: (read as f64 / denom as f64) * 100.0,
+                            churn: 0,
+                        });
+                    }
                 }
             }
             _ => {}

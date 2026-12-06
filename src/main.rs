@@ -6,7 +6,7 @@ use claude_scanline::{
     collect,
     comb::{self, Daemon, Memo},
     config, debug_log,
-    layout::{statusline_width, terminal_width},
+    layout::{statusline_width_for, terminal_width},
     materialise,
     render::{RenderInput, SourceFile, render},
     stdin,
@@ -193,10 +193,15 @@ fn main() {
     );
     let templates_us = t_templates.elapsed().as_micros();
 
-    let sources = config::load_layout_sources();
-    // Claude Code sets $COLUMNS to the full pane width but insets the
-    // statusline itself — see `layout::CC_STATUSLINE_INSET`.
-    let width = statusline_width(terminal_width());
+    let host = data.host();
+    let sources = config::load_layout_sources_for(host);
+    // Prefer `terminal_width` from stdin when the host provides it (agy);
+    // otherwise probe `$COLUMNS` / tty. Each host gets its own frame inset.
+    let raw_width = data
+        .terminal_width
+        .filter(|&w| w > 0)
+        .unwrap_or_else(terminal_width);
+    let width = statusline_width_for(raw_width, host);
 
     let mut defaults = config.custom_defaults();
     defaults.extend(config::session_color_defaults(values.session.color));

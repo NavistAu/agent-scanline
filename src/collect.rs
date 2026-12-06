@@ -3,6 +3,7 @@
 //! phase ahead of rendering. This is a straight move of logic that used to
 //! live inline in `main.rs`; see that file's git history for provenance.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::bridge;
@@ -12,21 +13,25 @@ use crate::comb::{self, Store};
 use crate::config::{AppConfig, SessionColorMode, SessionTheme};
 use crate::git;
 use crate::sources::cache_path;
-use crate::stdin::StdinData;
+use crate::stdin::{Host, QuotaBucket, StdinData};
 use crate::timeutil::parse_iso_to_unix_secs;
 use crate::transcript;
 use libbeachcomber::resolve::Fetch;
 
 use crate::values::{
-    ApiStatusValues, CacheValues, ContextValues, GitValues, ModelValues, OverageValues, PrValues,
-    PromptCacheValues, QuotaValues, RateValues, ScanlineValues, SessionColorSource, SessionValues,
-    WindowValues, WorkspaceValues,
+    AgyQuotaBucket, AgyValues, ApiStatusValues, CacheValues, ContextValues, GitValues, ModelValues,
+    OverageValues, PrValues, PromptCacheValues, QuotaValues, RateValues, ScanlineValues,
+    SessionColorSource, SessionValues, WindowValues, WorkspaceValues,
 };
 
 /// Everything one render knows. `daemon` is the render's memo: comb's `git`
 /// namespace and the daemon's `claude_status` are read through it at the
 /// locus root, the same reads the templates make.
 pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> ScanlineValues {
+    let host = data.host();
+    let session_id = data.effective_session_id();
+    let now_secs = cache::now_secs();
+
     // ── Context window data ───────────────────────────────────────────────────
     let (remaining_pct, used_pct, ctx_size) = if let Some(ref cw) = data.context_window {
         let rem = cw.remaining_percentage.unwrap_or(100.0);
@@ -36,43 +41,54 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
         (100.0, 0.0, 200_000u64)
     };
 
-    // Write context bridge file for GSD compaction hook
-    bridge::write_bridge(&data.session_id, remaining_pct, used_pct);
+    // Write context bridge file for GSD compaction hook (Claude Code only).
+    if host == Host::ClaudeCode {
+        bridge::write_bridge(session_id, remaining_pct, used_pct);
+    }
+
+    // ── Antigravity quota normalization ───────────────────────────────────────
+    let agy_quotas = normalize_agy_quotas(data.quota.as_ref(), now_secs);
 
     // ── Rate limits + overage detection ────────────────────────────────────────
-    let five_hour = data
-        .rate_limits
+    let (five_hour_win, seven_day_win, agy_model_quota) = if data.rate_limits.is_some() {
+        let fh = data
+            .rate_limits
+            .as_ref()
+            .and_then(|rl| rl.five_hour.as_ref())
+            .map(|w| WindowValues {
+                used_pct: w.used_percentage,
+                resets_at: w.resets_at,
+            });
+        let sd = data
+            .rate_limits
+            .as_ref()
+            .and_then(|rl| rl.seven_day.as_ref())
+            .map(|w| WindowValues {
+                used_pct: w.used_percentage,
+                resets_at: w.resets_at,
+            });
+        (fh, sd, None)
+    } else if host == Host::Antigravity && !agy_quotas.is_empty() {
+        map_agy_quotas_to_windows(&agy_quotas, &data.model.id, &data.model.display_name)
+    } else {
+        (None, None, None)
+    };
+    let is_overage = five_hour_win
         .as_ref()
-        .and_then(|rl| rl.five_hour.as_ref());
-    let is_overage = five_hour.is_some_and(|w| w.used_percentage >= 100.0);
-
-    let seven_day_pct = data
-        .rate_limits
-        .as_ref()
-        .and_then(|rl| rl.seven_day.as_ref())
-        .map(|w| w.used_percentage)
-        .unwrap_or(0.0);
-
-    let seven_day_resets_at = data
-        .rate_limits
-        .as_ref()
-        .and_then(|rl| rl.seven_day.as_ref())
-        .map(|w| w.resets_at)
-        .unwrap_or(0);
+        .is_some_and(|w| w.used_pct >= 100.0);
 
     // ── Transcript ────────────────────────────────────────────────────────────
     let (transcript_info, new_offset) = if let Some(ref path_str) = data.transcript_path {
         let path = Path::new(path_str);
 
         // Load cached offset for this session
-        let offset_cache_key = format!("transcript-pos-{}.json", data.session_id);
+        let offset_cache_key = format!("transcript-pos-{session_id}.json");
         let start_offset = cache_path(&offset_cache_key)
             .and_then(|p| cache::read_cache(&p))
             .and_then(|e| e.data.as_u64())
             .unwrap_or(0);
 
-        let (info, new_off) =
-            transcript::read_transcript(path, start_offset, Some(data.session_id.as_str()));
+        let (info, new_off) = transcript::read_transcript(path, start_offset, Some(session_id));
 
         // Save new offset back to cache
         if let Some(cache_p) = cache_path(&offset_cache_key) {
@@ -95,7 +111,7 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
     // delta must be remembered across renders. Seeding here (a full rescan
     // when no colour entry exists at all) is independent of activity seeding
     // below — it must never reset agent-pos or replay old subagent touches.
-    let color_cache_key = format!("session-color-{}.json", data.session_id);
+    let color_cache_key = format!("session-color-{session_id}.json");
     let color_entry = cache_path(&color_cache_key).and_then(|p| cache::read_cache(&p));
     let seed_color = color_entry.is_none();
     let mut color_name: Option<String> = color_entry
@@ -105,8 +121,7 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
 
     if seed_color {
         if let Some(path_str) = data.transcript_path.as_deref() {
-            let (seed_info, _) =
-                transcript::read_transcript(Path::new(path_str), 0, Some(data.session_id.as_str()));
+            let (seed_info, _) = transcript::read_transcript(Path::new(path_str), 0, Some(session_id));
             color_name = seed_info.agent_color;
         }
         if let Some(cache_p) = cache_path(&color_cache_key) {
@@ -143,7 +158,7 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
     // a session with no usage seen yet (fresh cache, empty delta) renders
     // the widget blank until the next assistant message — an accepted v1
     // gap (plan Task 4), not a bug.
-    let usage_cache_key = format!("cache-usage-{}.json", data.session_id);
+    let usage_cache_key = format!("cache-usage-{session_id}.json");
     let mut cache_usage: Option<transcript::UsageStats> = cache_path(&usage_cache_key)
         .and_then(|p| cache::read_cache(&p))
         .and_then(|e| serde_json::from_value(e.data).ok());
@@ -165,6 +180,7 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
         .workspace
         .as_ref()
         .and_then(|w| w.current_dir.as_deref())
+        .or(data.cwd.as_deref())
         .unwrap_or(".");
 
     // Where the agent last edited a file — fresh from this transcript delta,
@@ -173,8 +189,8 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
     // trail is the accurate signal for branch/worktree/path display.
     // Only accepted loci are persisted, so a stray edit outside the repo
     // family (e.g. ~/.claude/CLAUDE.md) doesn't evict a good worktree locus.
-    let touched_cache_key = format!("activity-{}.json", data.session_id);
-    let agent_pos_key = format!("agent-pos-{}.json", data.session_id);
+    let touched_cache_key = format!("activity-{session_id}.json");
+    let agent_pos_key = format!("agent-pos-{session_id}.json");
 
     let activity_entry = cache_path(&touched_cache_key).and_then(|p| cache::read_cache(&p));
     // No activity entry means this session's earlier transcript lines were
@@ -294,11 +310,13 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
         .effort
         .as_ref()
         .and_then(|e| e.level.as_deref())
+        .or(data.model.effort.as_deref())
         .map(str::to_lowercase);
     let output_style = data
         .output_style
         .as_ref()
         .and_then(|o| o.name.clone())
+        .or_else(|| data.cycle_mode.clone())
         .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("default"));
     let exceeds_200k = data.exceeds_200k_tokens.unwrap_or(false);
     let pr = data.pr.as_ref().map(|p| PrValues {
@@ -309,50 +327,49 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
     });
     let remote_session_id = data.remote.as_ref().and_then(|r| r.session_id.clone());
 
-    // ── Cached data sources ───────────────────────────────────────────────────
-    let exchange_data = cache_path("exchange.json")
-        .and_then(|p| read_or_refresh(&p, "exchange"))
-        .map(|e| e.data);
+    // ── Cached data sources (Claude Code only) ────────────────────────────────
+    let (aud_rate, claude_usage_data, oauth_usage_data, api_status) = if host == Host::ClaudeCode {
+        let exchange_data = cache_path("exchange.json")
+            .and_then(|p| read_or_refresh(&p, "exchange"))
+            .map(|e| e.data);
 
-    // Trigger auth refresh if needed
-    if let Some(auth_path) = cache_path("auth.json") {
-        let _ = read_or_refresh(&auth_path, "auth");
-    }
+        // Trigger auth refresh if needed
+        if let Some(auth_path) = cache_path("auth.json") {
+            let _ = read_or_refresh(&auth_path, "auth");
+        }
 
-    // ── AUD rate ──────────────────────────────────────────────────────────────
-    let aud_rate: f64 = exchange_data
-        .as_ref()
-        .and_then(|d| d["rate"].as_f64())
-        .unwrap_or(1.55);
+        let aud_rate: f64 = exchange_data
+            .as_ref()
+            .and_then(|d| d["rate"].as_f64())
+            .unwrap_or(1.55);
 
-    // ── Claude Usage script data (if available) ───────────────────────────────
-    let claude_usage_data = cache_path("claude-usage.json")
-        .and_then(|p| read_or_refresh(&p, "claude-usage"))
-        .map(|e| e.data);
+        let claude_usage_data = cache_path("claude-usage.json")
+            .and_then(|p| read_or_refresh(&p, "claude-usage"))
+            .map(|e| e.data);
 
-    // ── OAuth usage data (per-model quota meters) ─────────────────────────────
-    let oauth_usage_data = cache_path("oauth-usage.json")
-        .and_then(|p| read_or_refresh(&p, "oauth-usage"))
-        .map(|e| e.data);
+        let oauth_usage_data = cache_path("oauth-usage.json")
+            .and_then(|p| read_or_refresh(&p, "oauth-usage"))
+            .map(|e| e.data);
 
-    // ── The status page: the daemon's `claude_status` ─────────────────────────
-    let api_status = ApiStatusValues {
-        status: comb::read(daemon, "claude_status.status", Some(&root))
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default(),
-        incidents: comb::read(daemon, "claude_status.incidents", Some(&root))
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default(),
+        let api_status = ApiStatusValues {
+            status: comb::read(daemon, "claude_status.status", Some(&root))
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default(),
+            incidents: comb::read(daemon, "claude_status.incidents", Some(&root))
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default(),
+        };
+
+        (aud_rate, claude_usage_data, oauth_usage_data, api_status)
+    } else {
+        (1.55, None, None, ApiStatusValues::default())
     };
-
-    // ── Current time ─────────────────────────────────────────────────────────
-    let now_secs = cache::now_secs();
 
     // ── Session border color ──────────────────────────────────────────────────
     let (border_color, color_source) = resolve_session_color(
         config.color.session,
         color_name.as_deref(),
-        &data.session_id,
+        session_id,
     );
 
     // ── Worktree name resolution ───────────────────────────────────────────────
@@ -372,10 +389,12 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
     let model_meter = oauth_usage_data
         .as_ref()
         .and_then(|d| find_model_meter(d, &data.model.id, &data.model.display_name));
-    let quota = model_meter.map(|meter| QuotaValues {
-        pct: meter.pct,
-        resets_at: meter.resets_at_secs,
-    });
+    let quota = model_meter
+        .map(|meter| QuotaValues {
+            pct: meter.pct,
+            resets_at: meter.resets_at_secs,
+        })
+        .or(agy_model_quota);
 
     // ── Overage amount ───────────────────────────────────────────────────────
     let overage_amount = if is_overage {
@@ -403,7 +422,11 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
                 currency: currency_code.clone(),
             })
         } else {
-            let cost_usd = data.cost.as_ref().map(|c| c.total_cost_usd).unwrap_or(0.0);
+            let cost_usd = data
+                .cost
+                .as_ref()
+                .map(|c| c.effective_total_usd())
+                .unwrap_or(0.0);
             if cost_usd > 0.0 {
                 Some(OverageValues {
                     kind: "spent".to_string(),
@@ -417,6 +440,50 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
     } else {
         None
     };
+
+    // ── Antigravity-specific values ──────────────────────────────────────────
+    let subagents_running = data
+        .subagents
+        .as_ref()
+        .map(|list| list.iter().filter(|s| s.status == "running").count())
+        .unwrap_or(0);
+    let subagents_total = data.subagents.as_ref().map(Vec::len).unwrap_or(0);
+
+    let active_tool = transcript_info
+        .active_tool
+        .or_else(|| agy_state_label(data.agent_state.as_deref()));
+    let running_agents = subagents_running.max(transcript_info.running_agents);
+    let session_name = data
+        .conversation_title
+        .clone()
+        .filter(|t| !t.is_empty())
+        .or_else(|| transcript_info.session_name.clone());
+
+    let agy = (host == Host::Antigravity).then(|| AgyValues {
+        agent_state: data.agent_state.clone(),
+        cycle_mode: data.cycle_mode.clone(),
+        sandbox_enabled: data.sandbox.as_ref().is_some_and(|s| s.enabled),
+        artifact_count: data.artifact_count.unwrap_or(0),
+        task_count: data.task_count.unwrap_or(0),
+        pending_input_count: data.pending_input_count.unwrap_or(0),
+        tool_confirmation_pending: data.tool_confirmation_pending.unwrap_or(false),
+        subagents_running,
+        subagents_total,
+        plan_tier: data.plan_tier.clone().filter(|p| !p.is_empty()),
+        vcs_type: data.vcs.as_ref().and_then(|v| v.vcs_type.clone()),
+        cost_usd: data
+            .cost
+            .as_ref()
+            .and_then(|c| c.total_usd)
+            .filter(|&v| v > 0.0),
+        subagent_cost_usd: data
+            .cost
+            .as_ref()
+            .and_then(|c| c.subagent_usd)
+            .filter(|&v| v > 0.0),
+        cost_estimated: data.cost.as_ref().and_then(|c| c.estimated).unwrap_or(false),
+        quotas: agy_quotas,
+    });
 
     // ── Path display ─────────────────────────────────────────────────────────
     // Path display does two jobs: which project (main-repo root), and where
@@ -441,6 +508,7 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
 
     ScanlineValues {
         now: now_secs,
+        host,
         context: ContextValues {
             used_pct,
             remaining_pct,
@@ -458,26 +526,16 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
             output_style,
         },
         session: SessionValues {
-            id: data.session_id.clone(),
-            name: transcript_info.session_name.clone(),
+            id: session_id.to_string(),
+            name: session_name,
             agent: data.agent.as_ref().map(|a| a.name.clone()),
             color: border_color,
             color_name,
             color_source,
         },
         rate: RateValues {
-            five_hour: five_hour.map(|w| WindowValues {
-                used_pct: w.used_percentage,
-                resets_at: w.resets_at,
-            }),
-            seven_day: data
-                .rate_limits
-                .as_ref()
-                .and_then(|rl| rl.seven_day.as_ref())
-                .map(|_| WindowValues {
-                    used_pct: seven_day_pct,
-                    resets_at: seven_day_resets_at,
-                }),
+            five_hour: five_hour_win,
+            seven_day: seven_day_win,
             overage: is_overage,
             overage_amount,
         },
@@ -507,8 +565,8 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
             in_worktree,
             lines_added,
             lines_removed,
-            active_tool: transcript_info.active_tool,
-            running_agents: transcript_info.running_agents,
+            active_tool,
+            running_agents,
         },
         api_status,
         vim_mode: data.vim.as_ref().map(|v| v.mode.clone()),
@@ -516,6 +574,7 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
         cache: cache_values(data, cache_usage),
         pr,
         remote_session_id,
+        agy,
     }
 }
 
@@ -603,16 +662,155 @@ pub fn autocompact_adjusted_usage(remaining_pct: f64) -> f64 {
     adjusted.round()
 }
 
+/// Maps Antigravity CLI's `agent_state` to a compact spinner label, or `None`
+/// when idle.
+fn agy_state_label(state: Option<&str>) -> Option<String> {
+    match state {
+        Some("tool_use") => Some("tool".to_string()),
+        Some("working") => Some("working".to_string()),
+        Some("reviewing") => Some("review".to_string()),
+        Some("authenticating") => Some("auth".to_string()),
+        Some("initializing") => Some("init".to_string()),
+        Some("error") => Some("error".to_string()),
+        _ => None,
+    }
+}
+
+/// Normalizes Antigravity CLI's `quota` map into [`AgyQuotaBucket`] entries.
+pub fn normalize_agy_quotas(
+    raw: Option<&BTreeMap<String, QuotaBucket>>,
+    now_secs: u64,
+) -> BTreeMap<String, AgyQuotaBucket> {
+    let mut out = BTreeMap::new();
+    let Some(map) = raw else {
+        return out;
+    };
+    for (key, b) in map {
+        let Some(rem_frac) = b.remaining_fraction else {
+            continue;
+        };
+        let remaining_pct = (rem_frac * 100.0).clamp(0.0, 100.0);
+        let used_pct = (100.0 - remaining_pct).clamp(0.0, 100.0);
+        let resets_at = b
+            .reset_time
+            .as_deref()
+            .and_then(parse_iso_to_unix_secs)
+            .and_then(|s| u64::try_from(s).ok())
+            .or_else(|| b.reset_in_seconds.map(|d| now_secs.saturating_add(d)));
+        out.insert(
+            key.clone(),
+            AgyQuotaBucket {
+                used_pct,
+                remaining_pct,
+                resets_at,
+                reset_in_seconds: b.reset_in_seconds,
+                disabled: b.disabled.unwrap_or(false),
+            },
+        );
+    }
+    out
+}
+
+/// Maps normalized Antigravity quota buckets onto scanline's 5h / 7d rate
+/// windows and optional per-model quota meter.
+///
+/// `agy` can report multiple model-family buckets at once (e.g. `3p-5h`,
+/// `3p-weekly`, `gemini-5h`, `gemini-weekly`). Because `BTreeMap` sorts
+/// `"3p-*"` before `"gemini-*"`, we prefer buckets matching the active model
+/// family (`"gemini-"` for Gemini models, `"3p-"` for third-party models)
+/// and deprioritize untouched epoch-0 buckets (`resets_at == 0`).
+pub fn map_agy_quotas_to_windows(
+    quotas: &BTreeMap<String, AgyQuotaBucket>,
+    model_id: &str,
+    model_display: &str,
+) -> (Option<WindowValues>, Option<WindowValues>, Option<QuotaValues>) {
+    let id_lc = model_id.to_lowercase();
+    let display_lc = model_display.to_lowercase();
+    let is_gemini = id_lc.contains("gemini") || display_lc.contains("gemini");
+    let preferred_prefix = if is_gemini { "gemini-" } else { "3p-" };
+
+    // Rank candidates: preferred family prefix first, then active (non-epoch-0)
+    // reset timestamps, then everything else.
+    let mut ranked: Vec<(&String, &AgyQuotaBucket)> =
+        quotas.iter().filter(|(_, b)| !b.disabled).collect();
+    ranked.sort_by_key(|(k, b)| {
+        let kl = k.to_lowercase();
+        let family_rank: u8 = if kl.starts_with(preferred_prefix) {
+            0
+        } else {
+            1
+        };
+        let active_rank: u8 = if b.resets_at.unwrap_or(0) > 0 || b.used_pct > 0.0 {
+            0
+        } else {
+            1
+        };
+        (family_rank, active_rank, kl)
+    });
+
+    let mut five_hour: Option<WindowValues> = None;
+    let mut seven_day: Option<WindowValues> = None;
+    let mut model_quota: Option<QuotaValues> = None;
+
+    for (key, b) in &ranked {
+        let k = key.to_lowercase();
+        let win = WindowValues {
+            used_pct: b.used_pct,
+            resets_at: b.resets_at.unwrap_or(0),
+        };
+        let is_short = k.contains("5h")
+            || k.contains("hour")
+            || k.contains("short")
+            || b.reset_in_seconds.is_some_and(|s| s > 0 && s <= 86400);
+        let is_weekly = k.contains("weekly")
+            || k.contains("7d")
+            || b.reset_in_seconds.is_some_and(|s| s > 86400);
+
+        if is_short && five_hour.is_none() {
+            five_hour = Some(win);
+        } else if is_weekly && seven_day.is_none() {
+            seven_day = Some(win);
+        } else if model_quota.is_none()
+            && !k.is_empty()
+            && (id_lc.contains(&k) || display_lc.contains(&k))
+        {
+            model_quota = Some(QuotaValues {
+                pct: b.used_pct,
+                resets_at: b.resets_at.map(|r| r as i64),
+            });
+        }
+    }
+
+    // If a single bucket didn't match short/weekly heuristics, show it on the
+    // 7D slot so the user still sees their quota bar.
+    if five_hour.is_none() && seven_day.is_none() {
+        if let Some((_, b)) = ranked.first() {
+            seven_day = Some(WindowValues {
+                used_pct: b.used_pct,
+                resets_at: b.resets_at.unwrap_or(0),
+            });
+        }
+    }
+
+    (five_hour, seven_day, model_quota)
+}
+
 /// Formats a short model identifier.
 pub fn format_model_name(model_id: &str, display_name: &str, context_size: u64) -> String {
-    let version = extract_version(model_id);
-
     let tier = if context_size >= 1_000_000 {
-        "1M".to_string()
+        Some("1M".to_string())
+    } else if context_size > 0 {
+        Some(format!("{}K", context_size / 1_000))
     } else {
-        let k = context_size / 1_000;
-        format!("{}K", k)
+        None
     };
+
+    if let Some(gemini) = format_gemini_model_name(model_id, display_name, tier.as_deref()) {
+        return gemini;
+    }
+
+    let version = extract_version(model_id);
+    let tier = tier.unwrap_or_else(|| "0K".to_string());
 
     let family = display_name
         .split_whitespace()
@@ -620,6 +818,67 @@ pub fn format_model_name(model_id: &str, display_name: &str, context_size: u64) 
         .unwrap_or(display_name);
 
     format!("{}{}-{}", family, version, tier)
+}
+
+/// Compact formatter for Gemini / Antigravity model names such as
+/// `"Gemini 4 Argon (Medium)"` -> `"G4-Argon-1M"` or
+/// `"Gemini 3.8 Flash (High)"` -> `"G3.8-Flash-1M"`.
+fn format_gemini_model_name(
+    model_id: &str,
+    display_name: &str,
+    tier: Option<&str>,
+) -> Option<String> {
+    let source = if !display_name.is_empty() {
+        display_name
+    } else {
+        model_id
+    };
+    let lower = source.to_lowercase();
+    if !lower.starts_with("gemini") {
+        return None;
+    }
+
+    // Strip any trailing parenthetical like "(Medium)" or "(1M context)".
+    let base = source.split('(').next().unwrap_or(source).trim();
+    let tokens: Vec<&str> = base
+        .split(|c: char| c.is_whitespace() || c == '-')
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    // tokens[0] is "Gemini"/"gemini". Find version token(s) and variant word.
+    let mut version = String::new();
+    let mut variant: Option<String> = None;
+    for &tok in tokens.iter().skip(1) {
+        let is_ver = tok
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.')
+            && tok.chars().any(|c| c.is_ascii_digit());
+        if is_ver && version.is_empty() {
+            version = tok.to_string();
+        } else if !is_ver && variant.is_none() {
+            // Skip bare effort words if they appear in raw IDs like `gemini-4-neon-medium`.
+            let tl = tok.to_lowercase();
+            if !matches!(tl.as_str(), "low" | "medium" | "high" | "xhigh" | "max") {
+                let mut chars = tok.chars();
+                let capitalized = chars
+                    .next()
+                    .map(|c| c.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default();
+                variant = Some(capitalized);
+            }
+        }
+    }
+
+    let mut out = format!("G{version}");
+    if let Some(v) = variant {
+        out.push('-');
+        out.push_str(&v);
+    }
+    if let Some(t) = tier {
+        out.push('-');
+        out.push_str(t);
+    }
+    Some(out)
 }
 
 fn extract_version(model_id: &str) -> String {
@@ -734,27 +993,57 @@ const STATUSLINE_FIELDS: [&str; 9] = [
     "vim",
 ];
 
+/// Extra statusline fields Antigravity CLI provides, published to
+/// `agy_statusline.<sid>` so consumers like `pulse` get live telemetry
+/// (confirmations, subagents, tasks, cost, agent state).
+const AGY_STATUSLINE_EXTRA_FIELDS: [&str; 9] = [
+    "agent_state",
+    "tool_confirmation_pending",
+    "subagents",
+    "task_count",
+    "cost",
+    "conversation_title",
+    "cycle_mode",
+    "sandbox",
+    "artifact_count",
+];
+
 /// How long a session's statusline facts outlive its last render. Renders come
 /// at least every `refreshInterval` (15s), so this is a few missed ones;
 /// liveness itself is claude-comb's `claude.sessions` check, not this.
 const STATUSLINE_TTL: &str = "5m";
 
 /// Puts the statusline's own facts, verbatim from `raw` (the stdin JSON), to
-/// the global entry `claude_statusline.<session_id>`. Whether it was put;
+/// the global entry `claude_statusline.<session_id>` (or
+/// `agy_statusline.<session_id>` for Antigravity). Whether it was put;
 /// false for a missing or empty session id, or a failed put (debug-logged).
 pub fn publish_statusline(store: &mut dyn Store, raw: &serde_json::Value) -> bool {
     let Some(sid) = raw
         .get("session_id")
+        .or_else(|| raw.get("conversation_id"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
     else {
         return false;
     };
-    let facts: serde_json::Map<_, _> = STATUSLINE_FIELDS
+    let is_agy = raw.get("product").and_then(|v| v.as_str()) == Some("antigravity");
+    let mut facts: serde_json::Map<_, _> = STATUSLINE_FIELDS
         .iter()
         .filter_map(|k| raw.get(*k).map(|v| (k.to_string(), v.clone())))
         .collect();
-    let key = libbeachcomber::key::push("claude_statusline", sid);
+    if is_agy {
+        for k in AGY_STATUSLINE_EXTRA_FIELDS {
+            if let Some(v) = raw.get(k) {
+                facts.insert(k.to_string(), v.clone());
+            }
+        }
+    }
+    let ns = if is_agy {
+        "agy_statusline"
+    } else {
+        "claude_statusline"
+    };
+    let key = libbeachcomber::key::push(ns, sid);
     store.put(
         &key,
         serde_json::Value::Object(facts),

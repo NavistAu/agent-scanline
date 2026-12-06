@@ -301,6 +301,8 @@ fn busy_values() -> ScanlineValues {
         },
         pr: None,
         remote_session_id: None,
+        host: Default::default(),
+        agy: None,
     }
 }
 
@@ -396,6 +398,8 @@ fn overage_values() -> ScanlineValues {
         },
         pr: None,
         remote_session_id: None,
+        host: Default::default(),
+        agy: None,
     }
 }
 
@@ -437,6 +441,8 @@ fn quiet_values() -> ScanlineValues {
         cache: CacheValues::default(),
         pr: None,
         remote_session_id: None,
+        host: Default::default(),
+        agy: None,
     }
 }
 

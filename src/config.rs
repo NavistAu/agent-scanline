@@ -400,12 +400,19 @@ pub fn load_config() -> AppConfig {
 
 /// The built-in default layout markup — see `src/defaults/layout.html`.
 pub const DEFAULT_LAYOUT: &str = include_str!("defaults/layout.html");
+/// The built-in default Antigravity CLI layout markup — see `src/defaults/agy_layout.html`.
+pub const DEFAULT_AGY_LAYOUT: &str = include_str!("defaults/agy_layout.html");
 /// The built-in default stylesheet — see `src/defaults/style.css`.
 pub const DEFAULT_STYLE: &str = include_str!("defaults/style.css");
 
 pub fn layout_path() -> Option<PathBuf> {
     let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-scanline");
     Some(xdg_dirs.get_config_home()?.join("layout.html"))
+}
+
+pub fn agy_layout_path() -> Option<PathBuf> {
+    let xdg_dirs = xdg::BaseDirectories::with_prefix("claude-scanline");
+    Some(xdg_dirs.get_config_home()?.join("agy-layout.html"))
 }
 
 pub fn style_path() -> Option<PathBuf> {
@@ -447,17 +454,47 @@ fn read_source_file(path: &Path) -> ReadSourceResult {
 }
 
 pub fn load_layout_sources() -> LayoutSources {
-    let layout_result = layout_path().map(|p| read_source_file(&p));
-    let style_result = style_path().map(|p| read_source_file(&p));
+    load_layout_sources_for(crate::stdin::Host::ClaudeCode)
+}
 
-    let layout_file = match layout_result {
-        Some(Ok(contents)) => contents,
-        Some(Err(e)) => {
-            eprintln!("claude-scanline: using built-in default (couldn't read layout.html: {e})");
-            None
+/// Host-aware layout/style loader. For Antigravity, checks `agy-layout.html`
+/// first, then `layout.html`, then falls back to [`DEFAULT_AGY_LAYOUT`].
+pub fn load_layout_sources_for(host: crate::stdin::Host) -> LayoutSources {
+    let layout_file = match host {
+        crate::stdin::Host::Antigravity => {
+            let agy_file = match agy_layout_path().map(|p| read_source_file(&p)) {
+                Some(Ok(contents)) => contents,
+                Some(Err(e)) => {
+                    eprintln!(
+                        "claude-scanline: couldn't read agy-layout.html ({e}); falling back"
+                    );
+                    None
+                }
+                None => None,
+            };
+            agy_file.or_else(|| match layout_path().map(|p| read_source_file(&p)) {
+                Some(Ok(contents)) => contents,
+                Some(Err(e)) => {
+                    eprintln!(
+                        "claude-scanline: using built-in default (couldn't read layout.html: {e})"
+                    );
+                    None
+                }
+                None => None,
+            })
         }
-        None => None,
+        crate::stdin::Host::ClaudeCode => match layout_path().map(|p| read_source_file(&p)) {
+            Some(Ok(contents)) => contents,
+            Some(Err(e)) => {
+                eprintln!(
+                    "claude-scanline: using built-in default (couldn't read layout.html: {e})"
+                );
+                None
+            }
+            None => None,
+        },
     };
+    let style_result = style_path().map(|p| read_source_file(&p));
     let style_file = match style_result {
         Some(Ok(contents)) => contents,
         Some(Err(e)) => {
@@ -467,12 +504,17 @@ pub fn load_layout_sources() -> LayoutSources {
         None => None,
     };
 
+    let default_layout = match host {
+        crate::stdin::Host::Antigravity => DEFAULT_AGY_LAYOUT,
+        crate::stdin::Host::ClaudeCode => DEFAULT_LAYOUT,
+    };
+
     LayoutSources {
         layout_from_file: layout_file.is_some(),
         style_from_file: style_file.is_some(),
         layout: layout_file
             .map(Cow::Owned)
-            .unwrap_or(Cow::Borrowed(DEFAULT_LAYOUT)),
+            .unwrap_or(Cow::Borrowed(default_layout)),
         style: style_file
             .map(Cow::Owned)
             .unwrap_or(Cow::Borrowed(DEFAULT_STYLE)),

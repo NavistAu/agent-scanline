@@ -267,6 +267,8 @@ fn values_round_trip_serde() {
         cache: CacheValues::default(),
         pr: None,
         remote_session_id: None,
+        host: Default::default(),
+        agy: None,
     };
 
     let json = serde_json::to_string(&values).unwrap();

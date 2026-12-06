@@ -1,0 +1,25 @@
+<!--
+  Default Antigravity CLI (agy) statusline layout.
+  Mirrors layout.html's two-row structure, replacing the Claude-specific API
+  status column with scanline.agy_activity (confirmations, sandbox, tasks,
+  artifacts, queued inputs, state) and scanline.agy_meta (cost, tier, vcs).
+-->
+<statusline>
+  <widget id="session_bar" src="scanline.session_bar"/>
+  <box id="body">
+    <row>
+      <widget id="context_bar" src="scanline.context_bar"/>
+      <widget id="rate_5h" src="scanline.rate_5h"/>
+      <widget id="cwd" src="scanline.cwd"/>
+      <widget id="claude_changes" src="scanline.claude_changes"/>
+      <widget id="agy_activity" src="scanline.agy_activity"/>
+    </row>
+    <row>
+      <widget id="model" src="scanline.model"/>
+      <widget id="rate_7d" src="scanline.rate_7d"/>
+      <widget id="git_branch" src="scanline.git_branch"/>
+      <widget id="git_changes" src="scanline.git_changes"/>
+      <widget id="agy_meta" src="scanline.agy_meta"/>
+    </row>
+  </box>
+</statusline>

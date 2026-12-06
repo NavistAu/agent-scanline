@@ -1,4 +1,15 @@
-use serde::Deserialize;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// Which CLI host piped this statusline payload.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Host {
+    #[default]
+    ClaudeCode,
+    Antigravity,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct StdinData {
@@ -6,6 +17,18 @@ pub struct StdinData {
     pub model: Model,
     #[serde(default, deserialize_with = "or_default")]
     pub session_id: String,
+    /// Antigravity CLI conversation ID (fallback when `session_id` is empty).
+    #[serde(default, deserialize_with = "lenient")]
+    pub conversation_id: Option<String>,
+    /// Antigravity CLI conversation title.
+    #[serde(default, deserialize_with = "lenient")]
+    pub conversation_title: Option<String>,
+    /// Antigravity CLI top-level `cwd` (fallback when `workspace.current_dir` is absent).
+    #[serde(default, deserialize_with = "lenient")]
+    pub cwd: Option<String>,
+    /// Application identifier (`"antigravity"` when invoked by `agy`).
+    #[serde(default, deserialize_with = "lenient")]
+    pub product: Option<String>,
     #[serde(default, deserialize_with = "or_default")]
     pub version: String,
     #[serde(default, deserialize_with = "lenient")]
@@ -14,6 +37,9 @@ pub struct StdinData {
     pub context_window: Option<ContextWindow>,
     #[serde(default, deserialize_with = "lenient")]
     pub rate_limits: Option<RateLimits>,
+    /// Antigravity CLI quota buckets keyed by bucket ID (e.g. `"gemini-weekly"`).
+    #[serde(default, deserialize_with = "lenient")]
+    pub quota: Option<BTreeMap<String, QuotaBucket>>,
     #[serde(default, deserialize_with = "lenient")]
     pub cost: Option<Cost>,
     #[serde(default, deserialize_with = "lenient")]
@@ -58,6 +84,63 @@ pub struct StdinData {
     /// today.
     #[serde(default, deserialize_with = "lenient")]
     pub remote: Option<RemoteInfo>,
+    /// Antigravity CLI live agent state (`idle`, `working`, `tool_use`,
+    /// `reviewing`, `authenticating`, `initializing`, `error`).
+    #[serde(default, deserialize_with = "lenient")]
+    pub agent_state: Option<String>,
+    /// Antigravity CLI version control info (`git`, `jj`, `hg`).
+    #[serde(default, deserialize_with = "lenient")]
+    pub vcs: Option<VcsInfo>,
+    /// Antigravity CLI execution mode (`accept-edits`, `auto`, `plan`).
+    #[serde(default, deserialize_with = "lenient")]
+    pub cycle_mode: Option<String>,
+    /// Antigravity CLI terminal sandbox status.
+    #[serde(default, deserialize_with = "lenient")]
+    pub sandbox: Option<SandboxInfo>,
+    /// Antigravity CLI running and completed subagents.
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub subagents: Option<Vec<SubagentInfo>>,
+    /// Antigravity CLI generated artifact count.
+    #[serde(default, deserialize_with = "lenient")]
+    pub artifact_count: Option<u64>,
+    /// Antigravity CLI subscription tier (e.g. `"Pro"`).
+    #[serde(default, deserialize_with = "lenient")]
+    pub plan_tier: Option<String>,
+    /// Antigravity CLI authenticated account email.
+    #[serde(default, deserialize_with = "lenient")]
+    pub email: Option<String>,
+    /// Antigravity CLI queued user messages count.
+    #[serde(default, deserialize_with = "lenient")]
+    pub pending_input_count: Option<u64>,
+    /// Antigravity CLI pending tool confirmation indicator.
+    #[serde(default, deserialize_with = "lenient")]
+    pub tool_confirmation_pending: Option<bool>,
+    /// Antigravity CLI running background task count.
+    #[serde(default, deserialize_with = "lenient")]
+    pub task_count: Option<u64>,
+    /// Antigravity CLI live interactive terminal width in columns.
+    #[serde(default, deserialize_with = "lenient")]
+    pub terminal_width: Option<usize>,
+}
+
+impl StdinData {
+    /// Detects which CLI host produced this payload.
+    pub fn host(&self) -> Host {
+        if self.product.as_deref() == Some("antigravity") {
+            Host::Antigravity
+        } else {
+            Host::ClaudeCode
+        }
+    }
+
+    /// Effective session identifier (`session_id`, falling back to `conversation_id`).
+    pub fn effective_session_id(&self) -> &str {
+        if !self.session_id.is_empty() {
+            &self.session_id
+        } else {
+            self.conversation_id.as_deref().unwrap_or("")
+        }
+    }
 }
 
 /// [`lenient`] for fields with no `Option`: a bad or absent value becomes
@@ -89,6 +172,23 @@ where
         return Ok(None);
     }
     Ok(serde_json::from_value::<T>(value).ok())
+}
+
+/// Lenient deserializer for fields whose valid JSON shape IS an array.
+fn lenient_vec<'de, D, T>(d: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    let serde_json::Value::Array(items) = value else {
+        return Ok(None);
+    };
+    let parsed: Vec<T> = items
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<T>(v).ok())
+        .collect();
+    Ok(Some(parsed))
 }
 
 /// Reasoning effort level requested for the active model, when it has one.
@@ -135,6 +235,9 @@ pub struct Model {
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub display_name: String,
+    /// Antigravity CLI reasoning effort level nested under `model` (`"low"`..`"max"`).
+    #[serde(default, deserialize_with = "lenient")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -225,10 +328,67 @@ pub struct RateWindow {
 pub struct Cost {
     #[serde(default)]
     pub total_cost_usd: f64,
+    /// Antigravity CLI total estimated spend in USD (including subagents).
+    #[serde(default)]
+    pub total_usd: Option<f64>,
+    /// Antigravity CLI subagent spend in USD.
+    #[serde(default)]
+    pub subagent_usd: Option<f64>,
+    /// Antigravity CLI flag indicating list-price estimates.
+    #[serde(default)]
+    pub estimated: Option<bool>,
     #[serde(default)]
     pub total_lines_added: u64,
     #[serde(default)]
     pub total_lines_removed: u64,
+}
+
+impl Cost {
+    /// Effective total cost in USD across Claude Code (`total_cost_usd`) and
+    /// Antigravity (`total_usd`).
+    pub fn effective_total_usd(&self) -> f64 {
+        self.total_usd.unwrap_or(self.total_cost_usd)
+    }
+}
+
+/// One quota bucket from Antigravity CLI's `quota` map.
+#[derive(Debug, Clone, Deserialize)]
+pub struct QuotaBucket {
+    #[serde(default)]
+    pub remaining_fraction: Option<f64>,
+    #[serde(default)]
+    pub remaining_amount: Option<f64>,
+    #[serde(default)]
+    pub reset_time: Option<String>,
+    #[serde(default)]
+    pub reset_in_seconds: Option<u64>,
+    #[serde(default)]
+    pub disabled: Option<bool>,
+}
+
+/// Version control metadata from Antigravity CLI (`vcs.type`: `"git"`, `"jj"`, `"hg"`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct VcsInfo {
+    #[serde(rename = "type", default)]
+    pub vcs_type: Option<String>,
+}
+
+/// Terminal sandbox state from Antigravity CLI (`sandbox.enabled`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SandboxInfo {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// One subagent entry from Antigravity CLI (`subagents[]`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SubagentInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub status: String,
 }
 
 #[derive(Debug, Deserialize)]

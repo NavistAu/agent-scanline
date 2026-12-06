@@ -3,11 +3,21 @@
 //! live in the collect phase today and that plan 2's templates want as-is:
 //! `model.short` and `workspace.path` — their raw inputs sit beside them.
 
+use std::collections::BTreeMap;
+
 use crate::color::Rgb;
+use crate::stdin::Host;
+
+fn is_claude_code(h: &Host) -> bool {
+    *h == Host::ClaudeCode
+}
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ScanlineValues {
     pub now: u64,
+    /// Which CLI host produced this render (`claude_code` or `antigravity`).
+    #[serde(default, skip_serializing_if = "is_claude_code")]
+    pub host: Host,
     pub context: ContextValues,
     pub model: ModelValues,
     pub session: SessionValues,
@@ -31,6 +41,59 @@ pub struct ScanlineValues {
     /// no default widget.
     #[serde(default)]
     pub remote_session_id: Option<String>,
+    /// Antigravity CLI-specific telemetry (sandbox, artifacts, tasks, cost,
+    /// quota buckets, agent state, cycle mode, plan tier). `None` for Claude
+    /// Code sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy: Option<AgyValues>,
+}
+
+/// Extra telemetry provided by Antigravity CLI (`agy`).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AgyValues {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle_mode: Option<String>,
+    #[serde(default)]
+    pub sandbox_enabled: bool,
+    #[serde(default)]
+    pub artifact_count: u64,
+    #[serde(default)]
+    pub task_count: u64,
+    #[serde(default)]
+    pub pending_input_count: u64,
+    #[serde(default)]
+    pub tool_confirmation_pending: bool,
+    #[serde(default)]
+    pub subagents_running: usize,
+    #[serde(default)]
+    pub subagents_total: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcs_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_estimated: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub quotas: BTreeMap<String, AgyQuotaBucket>,
+}
+
+/// Normalized quota bucket from Antigravity CLI's `quota` map.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AgyQuotaBucket {
+    pub used_pct: f64,
+    pub remaining_pct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_in_seconds: Option<u64>,
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]

@@ -17,7 +17,7 @@ terminal_size = "0.4"
 taffy = { version = "0.14", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 roxmltree = "0.21"
 cssparser = "0.37"
-libbeachcomber = "0.10"
+libbeachcomber = "0.11"
 
 [dev-dependencies]
 tempfile = "3"
@@ -35,8 +35,3 @@ path = "src/main.rs"
 opt-level = "z"
 lto = true
 strip = true
-
-# Schema-2 templates (`_.lup()`) need a libbeachcomber newer than the published
-# 0.10.1; drop this patch (and the symlink note in .gitignore) when one ships.
-[patch.crates-io]
-libbeachcomber = { path = "beachcomber/libbeachcomber" }

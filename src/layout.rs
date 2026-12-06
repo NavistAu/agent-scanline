@@ -499,10 +499,24 @@ pub fn terminal_width() -> usize {
 /// right-most column is cut off if the render path spends the full width.
 pub const CC_STATUSLINE_INSET: usize = 4;
 
-/// Usable statusline width for a terminal of `terminal_width` columns.
+/// Columns Antigravity CLI's statusline frame consumes (1-column left/right
+/// margin inside the prompt footer).
+pub const AGY_STATUSLINE_INSET: usize = 2;
+
+/// Usable statusline width for a terminal of `terminal_width` columns
+/// (Claude Code default).
 ///
 /// Kept separate from [`terminal_width`] so the budget arithmetic is testable
 /// without touching `$COLUMNS`.
 pub fn statusline_width(terminal_width: usize) -> usize {
-    terminal_width.saturating_sub(CC_STATUSLINE_INSET)
+    statusline_width_for(terminal_width, crate::stdin::Host::ClaudeCode)
+}
+
+/// Host-aware usable statusline width.
+pub fn statusline_width_for(terminal_width: usize, host: crate::stdin::Host) -> usize {
+    let inset = match host {
+        crate::stdin::Host::ClaudeCode => CC_STATUSLINE_INSET,
+        crate::stdin::Host::Antigravity => AGY_STATUSLINE_INSET,
+    };
+    terminal_width.saturating_sub(inset)
 }

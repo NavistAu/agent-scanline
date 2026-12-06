@@ -87,15 +87,15 @@ row {
   flex-shrink: 0;
 }
 
-#api_sparkline, #api_status {
+#api_sparkline, #api_status, #agy_activity, #agy_meta {
   width: 24;
   flex-shrink: 0;
 }
 
 /* tunable: below this root width, the status column shrinks to its compact form */
-@container (max-width: 159) { #api_sparkline, #api_status { width: 7; } }
+@container (max-width: 159) { #api_sparkline, #api_status, #agy_activity, #agy_meta { width: 7; } }
 /* tunable: below this root width, the status column is hidden entirely */
-@container (max-width: 142) { #api_sparkline, #api_status { display: none; } }
+@container (max-width: 142) { #api_sparkline, #api_status, #agy_activity, #agy_meta { display: none; } }
 /* tunable: below this root width, the stats column (col4) is hidden entirely */
 @container (max-width: 130) { #claude_changes, #git_changes { display: none; } }
 

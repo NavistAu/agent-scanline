@@ -13,6 +13,7 @@ use crate::grid::Canvas;
 use crate::style::cascade::PaintProps;
 use crate::values::ScanlineValues;
 
+pub mod agy;
 pub mod api_status;
 pub mod bar;
 pub mod cache_stats;
@@ -134,6 +135,12 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
         "scanline.cache_churn" => Some(Box::new(cache_stats::CacheChurnWidget {
             cache: values.cache.clone(),
             now: values.now,
+        })),
+        "scanline.agy_activity" => Some(Box::new(agy::AgyActivityWidget {
+            agy: values.agy.clone(),
+        })),
+        "scanline.agy_meta" => Some(Box::new(agy::AgyMetaWidget {
+            agy: values.agy.clone(),
         })),
         _ => None,
     }
