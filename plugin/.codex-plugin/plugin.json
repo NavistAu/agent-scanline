@@ -1,0 +1,5 @@
+{
+  "name": "scanline",
+  "version": "0.1.0",
+  "description": "Rich ANSI statusline for Claude Code — context usage, workspace info, rate limits, API status, and notifications"
+}
