@@ -1,6 +1,23 @@
 # agent-scanline
 
-A statusline binary and plugin for **Claude Code** and **Antigravity CLI (`agy`)** that renders a rich, configurable ANSI statusline: context window usage, git status, rate/quota limits, workspace path, execution mode, and API/activity status — refreshed in the background so the statusline itself never blocks on the network.
+**A fast, HTML/CSS-driven ANSI statusline for Claude Code and Antigravity CLI (`agy`).**
+
+Context window usage, 5h/7d rate limits with pace markers, git diff & worktree status, live activity locus, API incident sparklines, and Antigravity execution telemetry — refreshed in the background via [beachcomber](https://beachcomber.sh) (`comb`) so your statusline never blocks on the network.
+
+![agent-scanline showing Claude Code, Antigravity CLI, and responsive container query layouts](docs/assets/scanline-hero.png)
+
+## Live Demo
+
+Context growth, Antigravity CLI (`agy`) mode detection, and responsive `@container` width breakpoints in action:
+
+![agent-scanline live demo](docs/assets/scanline-demo.gif)
+
+## Why agent-scanline?
+
+- **Never blocks your prompt** — heavy work (git stats, API status, rate quotas) refreshes asynchronously through `beachcomber`; without a daemon, every built-in widget still renders natively.
+- **Claude Code & Antigravity CLI (`agy`) out of the box** — automatically detects the host from stdin and switches to the `agy` layout (`PLAN`/`EDITS`/`AUTO`, confirmation alerts, sandbox badge, subagents, artifacts, cost, and plan tier).
+- **Real flexbox + `@container` queries in the terminal** — run `agent-scanline eject` to edit `layout.html` and `style.css` directly; narrow split panes shed low-priority widgets gracefully instead of wrapping or truncating.
+- **Composable telemetry** — publishes live session facts to `comb` so companion tools like [pulse](https://github.com/NavistAu/agent-pulse) and shell prompts can reuse them without re-parsing transcripts.
 
 ## What it shows
 
@@ -324,7 +341,16 @@ Run `agent-scanline eject`, uncomment that block in the ejected `style.css`, and
 ## Publishing session facts for comb consumers
 
 After each render scanline puts the statusline-only facts to comb (ttl `5m`, renewed by every render):
-- On Claude Code: `claude_statusline.<session_id>` (for `claude-comb` templates), carrying `prompt_cache`, `rate_limits`, `context_window`, `model`, `effort`, `output_style`, `thinking`, `fast_mode`, and `vim`.
+- On Claude Code: `claude_statusline.<session_id>` (for `beachcomber` templates and `pulse`), carrying `prompt_cache`, `rate_limits`, `context_window`, `model`, `effort`, `output_style`, `thinking`, `fast_mode`, and `vim`.
 - On Antigravity CLI (`agy`): `agy_statusline.<conversation_id>` (for `pulse` and other comb consumers), carrying `conversation_title`, `agent_state`, `cycle_mode`, `tool_confirmation_pending`, `task_count`, `model`, `context_window`, `cost`, and `subagents`.
 
 Both ride the render's own comb connection; a failed put is only debug-logged and never affects the rendered line.
+
+## Related projects
+
+- **[beachcomber (`comb`)](https://beachcomber.sh)** — local pub/sub state store and template engine powering background refresh and cross-tool widgets.
+- **[pulse](https://github.com/NavistAu/agent-pulse)** — live tmux sidebar, popup tree, and window badges for all running Claude Code and Antigravity CLI sessions.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
