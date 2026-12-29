@@ -304,7 +304,7 @@ fn renders_in_default_claude_and_agy_layouts_and_respects_breakpoints() {
             "{name} wide layout should show dirty_subdirs: {row1:?}"
         );
 
-        // Narrow (<= 130): hidden by @container (max-width: 130)
+        // Narrow (<= 130): dirty_subdirs lives inside #git_identity (col3) and stays visible
         let mut binder = NativeBinder { values: &values };
         let mut input = RenderInput {
             layout_src: layout,
@@ -316,8 +316,8 @@ fn renders_in_default_claude_and_agy_layouts_and_respects_breakpoints() {
         let out_narrow = render(&mut input).expect("narrow layout renders");
         let row1_narrow = strip_ansi(&out_narrow.rows[1]);
         assert!(
-            !row1_narrow.contains("29c"),
-            "{name} narrow layout (120 <= 130) should hide dirty_subdirs: {row1_narrow:?}"
+            row1_narrow.contains("● 29c +1"),
+            "{name} narrow layout (120) should keep dirty_subdirs visible: {row1_narrow:?}"
         );
 
         // Clean: completely absent at wide width

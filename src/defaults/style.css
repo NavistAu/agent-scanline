@@ -106,7 +106,7 @@ row {
 /* tunable: below this root width, the status column is hidden entirely */
 @container (max-width: 142) { #api_sparkline, #api_status, #agy_activity, #agy_meta { display: none; } }
 /* tunable: below this root width, the stats column (col4) is hidden entirely */
-@container (max-width: 130) { #claude_changes, #git_changes, #dirty_subdirs { display: none; } }
+@container (max-width: 130) { #claude_changes, #git_changes { display: none; } }
 
 /* The old [display] column_borders = true look, now CSS — uncomment:
 widget { border: 1; border-color: var(--session-color-dim) }
