@@ -150,6 +150,30 @@ fn document(colors: &ColorConfig) -> Vec<Table> {
         },
         Table {
             before: "\
+# ─── Daemon: dirty child git repositories ────────────────────────────────────
+# Scans subdirectories of the active cwd (depth 1..=3, never cwd itself) for
+# git repositories with uncommitted changes, skipping symlinks and heavy dirs
+# (.git, .worktrees, node_modules, target, _archive, .venv, dist, build) and
+# capping at 64 repos. Polled in the background so renders never block.
+",
+            header: "daemon.providers.gitstats.sources.dirty_subdirs",
+            leaves: vec![
+                leaf("root", Text::Toml(r#""{{ '.' | realpath }}""#)),
+                leaf(
+                    "data",
+                    Text::Template(include_str!("templates/gitstats.dirty_subdirs.data.jinja")),
+                ),
+                leaf("result.dirty_subdirs", Text::Toml(r#""{{ data }}""#)),
+                leaf(
+                    "return",
+                    Text::Toml(
+                        r#""{{ result | poll('20s') | failback('30s', 3) | timeout('5s') | nearest }}""#,
+                    ),
+                ),
+            ],
+        },
+        Table {
+            before: "\
 # ─── Daemon: the Claude status page ──────────────────────────────────────────
 # Fetched once for every session and client, on the daemon's schedule. `status`
 # is {component id: status}; `incidents` is [{impact, start, end}] in epoch
@@ -307,6 +331,7 @@ fn document(colors: &ColorConfig) -> Vec<Table> {
                 widget("rate_7d", include_str!("templates/rate_7d.jinja")),
                 widget("git_changes", include_str!("templates/git_changes.jinja")),
                 widget("git_branch", include_str!("templates/git_branch.jinja")),
+                widget("dirty_subdirs", include_str!("templates/dirty_subdirs.jinja")),
                 widget(
                     "claude_changes",
                     include_str!("templates/claude_changes.jinja"),
@@ -333,6 +358,7 @@ pub const WIDGETS: &[&str] = &[
     "rate_7d",
     "git_changes",
     "git_branch",
+    "dirty_subdirs",
     "claude_changes",
     "cwd",
     "api_sparkline",
@@ -442,7 +468,7 @@ pub fn generated_path() -> Option<PathBuf> {
 
 /// Bumped whenever the drop-in [`generate`] writes changes for the same
 /// inputs, so an upgraded binary rewrites a file an older one left.
-const GENERATOR_VERSION: u32 = 24;
+const GENERATOR_VERSION: u32 = 25;
 
 /// Persisted across renders (`state_path`) so `resync_if_needed` can tell,
 /// in one cheap comparison, whether anything that would change the

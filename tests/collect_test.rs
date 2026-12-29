@@ -102,6 +102,10 @@ fn collect_reads_git_and_the_status_page_through_comb() {
         json!({"branch": "feat/x", "ahead": 2, "dirty": true, "staged": 1, "unstaged": 2}),
     );
     daemon.data.insert(
+        "gitstats".into(),
+        json!({"dirty_subdirs": {"count": 1, "names": ["29c"]}}),
+    );
+    daemon.data.insert(
         "claude_status".into(),
         json!({
             "status": {"k8w3r06qmzrp": "major_outage"},
@@ -114,13 +118,20 @@ fn collect_reads_git_and_the_status_page_through_comb() {
     assert_eq!(values.git.branch.as_deref(), Some("feat/x"));
     assert_eq!((values.git.ahead, values.git.files_changed), (2, 3));
     assert!(values.git.dirty);
+    assert_eq!(values.dirty_subdirs.count, 1);
+    assert_eq!(values.dirty_subdirs.names, vec!["29c"]);
     assert_eq!(values.api_status.status["k8w3r06qmzrp"], "major_outage");
     assert_eq!(values.api_status.incidents[0].impact, "minor");
     assert_eq!(values.api_status.incidents[0].start, Some(100));
     assert_eq!(values.api_status.incidents[0].end, None);
     assert_eq!(
         comb.inner().gets,
-        ["git", "claude_status.status", "claude_status.incidents"]
+        [
+            "git",
+            "gitstats.dirty_subdirs",
+            "claude_status.status",
+            "claude_status.incidents"
+        ]
     );
     assert!(!values.workspace.root.is_empty(), "the locus root is known");
 }
@@ -269,6 +280,7 @@ fn values_round_trip_serde() {
         remote_session_id: None,
         host: Default::default(),
         agy: None,
+        dirty_subdirs: DirtySubdirsValues::default(),
     };
 
     let json = serde_json::to_string(&values).unwrap();

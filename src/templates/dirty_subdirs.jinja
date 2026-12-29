@@ -1,0 +1,16 @@
+{%- set w = env.SCANLINE_WIDTH | int -%}
+{%- set th = scanline.theme -%}
+{%- set ds = gitstats.dirty_subdirs -%}
+{%- set cnt = (ds.count | default(0) | int) if ds else 0 -%}
+{%- if cnt > 0 -%}
+    {%- set names = ds.names | default([]) -%}
+    {%- set has_br = ((git.branch | default("")) != "") or ((gitstats.worktree | default("")) != "") -%}
+    {%- set pre = "  " if has_br else "" -%}
+    {%- set first = names[0] if ((names | length) > 0) else "" -%}
+    {%- set full = (first if (cnt == 1) else (first ~ " +" ~ (cnt - 1))) if (first != "") else (cnt ~ " dirty") -%}
+    {%- set compact = cnt ~ " dirty" -%}
+    {%- set minimal = cnt ~ "" -%}
+    {%- set bw = (pre | width) + 2 -%}
+    {%- set lbl = full if ((bw + (full | width)) <= w) else (compact if ((bw + (compact | width)) <= w) else minimal) -%}
+    {{- pre ~ ("● " | fg(th.orange) | bold) ~ (lbl | fg(th.yellow)) -}}
+{%- endif -%}

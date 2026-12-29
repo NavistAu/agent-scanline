@@ -19,6 +19,7 @@ pub mod bar;
 pub mod cache_stats;
 pub mod context;
 pub mod deferred;
+pub mod dirty_subdirs;
 pub mod git;
 pub mod messages;
 pub mod rate;
@@ -100,6 +101,10 @@ pub fn native(src: &str, values: &ScanlineValues) -> Option<Box<dyn Widget>> {
             now: values.now,
         })),
         "scanline.git_branch" => Some(Box::new(git::GitBranchWidget {
+            git: values.git.clone(),
+        })),
+        "scanline.dirty_subdirs" => Some(Box::new(dirty_subdirs::DirtySubdirsWidget {
+            dirty_subdirs: values.dirty_subdirs.clone(),
             git: values.git.clone(),
         })),
         "scanline.claude_changes" => Some(Box::new(workspace::ClaudeChangesWidget {

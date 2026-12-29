@@ -8,6 +8,7 @@ pub mod comb;
 pub mod comb_config;
 pub mod config;
 pub mod debug;
+pub mod dirty_subdirs;
 pub mod git;
 pub mod grid;
 pub mod layout;

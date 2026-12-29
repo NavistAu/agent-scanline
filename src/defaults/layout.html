@@ -1,9 +1,10 @@
 <!--
   Available widget src values: scanline.context_bar, scanline.model,
   scanline.rate_5h, scanline.rate_7d, scanline.cwd, scanline.git_branch,
-  scanline.claude_changes, scanline.git_changes, scanline.api_sparkline,
-  scanline.api_status, scanline.vim_mode, scanline.messages,
-  scanline.session_bar, scanline.cache_hit, scanline.cache_churn. Reorder,
+  scanline.dirty_subdirs, scanline.claude_changes, scanline.git_changes,
+  scanline.api_sparkline, scanline.api_status, scanline.vim_mode,
+  scanline.messages, scanline.session_bar, scanline.cache_hit,
+  scanline.cache_churn. Reorder,
   drop, or duplicate <widget> elements below, or start new rows, to
   rearrange them; style.css controls their sizing. cwd/git_branch are the
   long identity pair (col3, flex-grow); claude_changes/git_changes are the
@@ -27,7 +28,10 @@
     <row>
       <widget id="model" src="scanline.model"/>
       <widget id="rate_7d" src="scanline.rate_7d"/>
-      <widget id="git_branch" src="scanline.git_branch"/>
+      <box id="git_identity">
+        <widget id="git_branch" src="scanline.git_branch"/>
+        <widget id="dirty_subdirs" src="scanline.dirty_subdirs"/>
+      </box>
       <widget id="git_changes" src="scanline.git_changes"/>
       <widget id="api_status" src="scanline.api_status"/>
     </row>

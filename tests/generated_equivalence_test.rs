@@ -70,7 +70,10 @@ fn daemon_for(values: &ScanlineValues) -> MapDaemon {
     daemon.data.insert("git".into(), git);
     daemon.data.insert(
         "gitstats".into(),
-        serde_json::json!({ "worktree": g.worktree }),
+        serde_json::json!({
+            "worktree": g.worktree,
+            "dirty_subdirs": values.dirty_subdirs,
+        }),
     );
     daemon.data.insert(
         "claude_status".into(),
@@ -303,6 +306,10 @@ fn busy_values() -> ScanlineValues {
         remote_session_id: None,
         host: Default::default(),
         agy: None,
+        dirty_subdirs: DirtySubdirsValues {
+            count: 2,
+            names: vec!["29c".to_string(), "pulse".to_string()],
+        },
     }
 }
 
@@ -400,6 +407,10 @@ fn overage_values() -> ScanlineValues {
         remote_session_id: None,
         host: Default::default(),
         agy: None,
+        dirty_subdirs: DirtySubdirsValues {
+            count: 1,
+            names: vec!["scanline".to_string()],
+        },
     }
 }
 
@@ -443,6 +454,7 @@ fn quiet_values() -> ScanlineValues {
         remote_session_id: None,
         host: Default::default(),
         agy: None,
+        dirty_subdirs: DirtySubdirsValues::default(),
     }
 }
 
@@ -597,6 +609,25 @@ fn git_changes_matches_native() {
 #[test]
 fn git_branch_matches_native() {
     check("git_branch", [40, 12]);
+}
+
+#[test]
+fn dirty_subdirs_matches_native() {
+    check("dirty_subdirs", [40, 12]);
+    // Also exercise narrow fallback widths (compact & minimal) and no-branch prefix.
+    let mut no_branch = quiet_values();
+    no_branch.git.branch = None;
+    no_branch.dirty_subdirs = DirtySubdirsValues {
+        count: 3,
+        names: vec![
+            "very-long-repo-name".to_string(),
+            "alpha".to_string(),
+            "beta".to_string(),
+        ],
+    };
+    for width in [30, 12, 5] {
+        assert_equivalent("dirty_subdirs", "no-branch-narrow", &no_branch, width);
+    }
 }
 
 /// Comb-model-correction plan Task 3's parent-branch delta fallback

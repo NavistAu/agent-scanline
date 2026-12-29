@@ -11,6 +11,7 @@ use crate::cache::{self, read_or_refresh};
 use crate::color::{Rgb, named_session_color, session_color};
 use crate::comb::{self, Store};
 use crate::config::{AppConfig, SessionColorMode, SessionTheme};
+use crate::dirty_subdirs;
 use crate::git;
 use crate::sources::cache_path;
 use crate::stdin::{Host, QuotaBucket, StdinData};
@@ -19,9 +20,9 @@ use crate::transcript;
 use libbeachcomber::resolve::Fetch;
 
 use crate::values::{
-    AgyQuotaBucket, AgyValues, ApiStatusValues, CacheValues, ContextValues, GitValues, ModelValues,
-    OverageValues, PrValues, PromptCacheValues, QuotaValues, RateValues, ScanlineValues,
-    SessionColorSource, SessionValues, WindowValues, WorkspaceValues,
+    AgyQuotaBucket, AgyValues, ApiStatusValues, CacheValues, ContextValues, DirtySubdirsValues,
+    GitValues, ModelValues, OverageValues, PrValues, PromptCacheValues, QuotaValues, RateValues,
+    ScanlineValues, SessionColorSource, SessionValues, WindowValues, WorkspaceValues,
 };
 
 /// Everything one render knows. `daemon` is the render's memo: comb's `git`
@@ -287,6 +288,13 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
 
     let comb_git = comb::read(daemon, "git", Some(&root));
     let git_info = git::get_git_info(git_dir, comb_git.as_ref());
+
+    // Dirty child git repositories under the workspace root: prefer the
+    // background comb `gitstats.dirty_subdirs` Source, falling back to a
+    // tightly bounded, XDG-cached native scan when comb is absent or cold.
+    let dirty_subdirs = comb::read(daemon, "gitstats.dirty_subdirs", Some(&root))
+        .and_then(|v| serde_json::from_value::<DirtySubdirsValues>(v).ok())
+        .unwrap_or_else(|| dirty_subdirs::get_dirty_subdirs_fallback(&root));
 
     // ── Lines changed from cost ───────────────────────────────────────────────
     let (lines_added, lines_removed) = data
@@ -575,6 +583,7 @@ pub fn collect(data: &StdinData, config: &AppConfig, daemon: &mut dyn Fetch) -> 
         pr,
         remote_session_id,
         agy,
+        dirty_subdirs,
     }
 }
 
@@ -916,7 +925,7 @@ fn extract_version(model_id: &str) -> String {
 pub fn put_payload(values: &ScanlineValues, raw_stdin: &str) -> serde_json::Value {
     let mut payload = serde_json::to_value(values).unwrap_or(serde_json::Value::Null);
     if let Some(obj) = payload.as_object_mut() {
-        for key in ["git", "now", "api_status"] {
+        for key in ["git", "now", "api_status", "dirty_subdirs"] {
             obj.remove(key);
         }
         obj.insert(

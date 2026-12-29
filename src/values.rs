@@ -46,6 +46,27 @@ pub struct ScanlineValues {
     /// Code sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agy: Option<AgyValues>,
+    /// Dirty child git repositories under the active workspace root.
+    #[serde(default, skip_serializing_if = "DirtySubdirsValues::is_empty")]
+    pub dirty_subdirs: DirtySubdirsValues,
+}
+
+/// Summary of child git repositories under the active workspace root that have
+/// uncommitted changes (staged, unstaged, or untracked).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DirtySubdirsValues {
+    /// Number of dirty child git repositories (0 when all are clean or none).
+    #[serde(default)]
+    pub count: usize,
+    /// Sorted basenames of dirty child git repositories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+}
+
+impl DirtySubdirsValues {
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
 }
 
 /// Extra telemetry provided by Antigravity CLI (`agy`).
