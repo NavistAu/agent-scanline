@@ -245,20 +245,23 @@ fn widget_hidden_when_clean_and_lights_up_when_dirty() {
     let clean = ScanlineValues::default();
     let w_clean = native("scanline.dirty_subdirs", &clean).expect("native registered");
     assert_eq!(
-        w_clean.measure(Avail {
-            width: None,
-            height: None
-        })
-        .w,
+        w_clean
+            .measure(Avail {
+                width: None,
+                height: None
+            })
+            .w,
         0
     );
     let clean_cells = support::paint_row(w_clean.as_ref(), 20, &ColorConfig::default());
     assert!(clean_cells.iter().all(|c| c.ch == ' '));
 
-    let mut dirty = ScanlineValues::default();
-    dirty.dirty_subdirs = DirtySubdirsValues {
-        count: 2,
-        names: vec!["29c".to_string(), "pulse".to_string()],
+    let dirty = ScanlineValues {
+        dirty_subdirs: DirtySubdirsValues {
+            count: 2,
+            names: vec!["29c".to_string(), "pulse".to_string()],
+        },
+        ..Default::default()
     };
     let w_dirty = native("scanline.dirty_subdirs", &dirty).expect("native registered");
     let measured = w_dirty.measure(Avail {

@@ -20,15 +20,8 @@ pub struct DirtySubdirsWidget {
 
 impl DirtySubdirsWidget {
     fn has_branch(&self) -> bool {
-        self.git
-            .branch
-            .as_deref()
-            .is_some_and(|b| !b.is_empty())
-            || self
-                .git
-                .worktree
-                .as_deref()
-                .is_some_and(|w| !w.is_empty())
+        self.git.branch.as_deref().is_some_and(|b| !b.is_empty())
+            || self.git.worktree.as_deref().is_some_and(|w| !w.is_empty())
     }
 }
 

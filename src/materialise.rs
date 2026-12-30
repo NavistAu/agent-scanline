@@ -331,7 +331,10 @@ fn document(colors: &ColorConfig) -> Vec<Table> {
                 widget("rate_7d", include_str!("templates/rate_7d.jinja")),
                 widget("git_changes", include_str!("templates/git_changes.jinja")),
                 widget("git_branch", include_str!("templates/git_branch.jinja")),
-                widget("dirty_subdirs", include_str!("templates/dirty_subdirs.jinja")),
+                widget(
+                    "dirty_subdirs",
+                    include_str!("templates/dirty_subdirs.jinja"),
+                ),
                 widget(
                     "claude_changes",
                     include_str!("templates/claude_changes.jinja"),
