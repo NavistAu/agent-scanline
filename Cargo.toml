@@ -2,6 +2,13 @@
 name = "agent-scanline"
 version = "0.1.0"
 edition = "2024"
+description = "Fast, HTML/CSS-driven ANSI statusline for Claude Code and Antigravity CLI"
+license = "MIT"
+repository = "https://github.com/NavistAu/agent-scanline"
+homepage = "https://github.com/NavistAu/agent-scanline"
+readme = "README.md"
+keywords = ["cli", "statusline", "claude-code", "antigravity", "ansi"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -35,3 +42,19 @@ path = "src/main.rs"
 opt-level = "z"
 lto = true
 strip = true
+
+[package.metadata.deb]
+maintainer = "NavistAu <github@navistau.io>"
+copyright = "2026, NavistAu"
+extended-description = "Fast, HTML/CSS-driven ANSI statusline for Claude Code and Antigravity CLI, with background refresh via beachcomber (glibc build)."
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/agent-scanline", "usr/bin/", "755"],
+]
+
+[package.metadata.generate-rpm]
+summary = "Fast, HTML/CSS-driven ANSI statusline for Claude Code and Antigravity CLI"
+assets = [
+    { source = "target/release/agent-scanline", dest = "/usr/bin/agent-scanline", mode = "0755" },
+]

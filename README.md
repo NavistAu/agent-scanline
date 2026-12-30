@@ -4,6 +4,8 @@
 
 Context window usage, 5h/7d rate limits with pace markers, git diff & worktree status, live activity locus, API incident sparklines, and Antigravity execution telemetry — refreshed in the background via [beachcomber](https://beachcomber.sh) (`comb`) so your statusline never blocks on the network.
 
+*Named **scanline** after a CRT's horizontal sweep across the bottom of the screen — painting live session telemetry across a fixed-width row on every tick without ever stalling the prompt.*
+
 ![agent-scanline showing Claude Code, Antigravity CLI, and responsive container query layouts](docs/assets/scanline-hero.png)
 
 ## Live Demo
@@ -33,9 +35,21 @@ All of this is driven by two editable files (`layout.html`, `style.css`) rather 
 
 ## Installation
 
-Install the plugin via the marketplace, then point Claude Code's statusline at the binary it installs:
+### Multi-harness plugin manifests
 
-1. Add the plugin (see the workspace's marketplace setup) and start a session — the `SessionStart` hook (`plugin/hooks/ensure-binary.sh`) downloads the `agent-scanline` binary from GitHub Releases into `${CLAUDE_PLUGIN_DATA}/bin/agent-scanline`.
+`plugin/` ships native manifests for five agent harnesses:
+
+| Harness | Manifest | Install / setup |
+| --- | --- | --- |
+| **Claude Code** | `plugin/.claude-plugin/plugin.json` | Add via plugin marketplace; the `SessionStart` hook (`plugin/hooks/ensure-binary.sh`) downloads `agent-scanline` into `${CLAUDE_PLUGIN_DATA}/bin/agent-scanline` |
+| **Antigravity CLI (`agy`)** | `plugin/.antigravity-plugin/plugin.json` | Install the plugin directory and point `statusLine.command` in `~/.gemini/antigravity-cli/settings.json` at `agent-scanline` |
+| **Gemini CLI** | `plugin/gemini-extension.json` | `gemini extensions install https://github.com/NavistAu/agent-scanline` (or install from local `plugin/`) |
+| **Codex** | `plugin/.codex-plugin/plugin.json` | Register `plugin/` as a Codex plugin |
+| **Cursor** | `plugin/.cursor-plugin/plugin.json` | Register `plugin/` as a Cursor plugin |
+
+### Claude Code statusline wiring
+
+1. Install the plugin and start a session — the `SessionStart` hook (`plugin/hooks/ensure-binary.sh`) downloads the `agent-scanline` binary from GitHub Releases into `${CLAUDE_PLUGIN_DATA}/bin/agent-scanline`.
 2. Set `statusLine.command` in Claude Code's `settings.json` to that path:
 
    ```json
@@ -48,7 +62,11 @@ Install the plugin via the marketplace, then point Claude Code's statusline at t
 
    (The exact `${CLAUDE_PLUGIN_DATA}` path is printed by the install hook on first run.)
 
-Building from source instead: `cargo build --release`, then point `statusLine.command` at `target/release/agent-scanline`. Requires `beachcomber` (`comb` ≥ 0.11) for template resolution; without a running `comb` daemon, scanline still draws every built-in widget natively.
+### Prebuilt binaries & building from source
+
+Prebuilt tarballs (macOS arm64/x86\_64, Linux glibc/musl) plus `.deb` and `.rpm` packages (with `SHA256SUMS`) are attached to every [GitHub Release](https://github.com/NavistAu/agent-scanline/releases).
+
+Building from source instead: `cargo build --release`, then point `statusLine.command` at `target/release/agent-scanline`. Requires [beachcomber](https://beachcomber.sh) (`comb` ≥ 0.11) for template resolution; without a running `comb` daemon, scanline still draws every built-in widget natively.
 
 ### Antigravity CLI (`agy`)
 
@@ -350,6 +368,10 @@ Both ride the render's own comb connection; a failed put is only debug-logged an
 
 - **[beachcomber (`comb`)](https://beachcomber.sh)** — local pub/sub state store and template engine powering background refresh and cross-tool widgets.
 - **[pulse](https://github.com/NavistAu/agent-pulse)** — live tmux sidebar, popup tree, and window badges for all running Claude Code and Antigravity CLI sessions.
+
+---
+
+Built by **[Navist](https://navist.com.au)** — part of the [NavistAu](https://github.com/NavistAu) agent & terminal tooling suite.
 
 ## License
 
